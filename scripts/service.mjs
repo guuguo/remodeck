@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -291,18 +292,61 @@ function tryExec(bin, args, opts = {}) {
   }
 }
 
-function stopWindowsInstance(dataDir) {
-  const lease = readLease(dataDir);
-  if (lease?.pid && isProcessAlive(lease.pid)) {
-    const targetPid = Number(lease.pid);
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function isTcpPortAvailable(port, host = "0.0.0.0") {
+  const portNum = Number(port);
+  if (!Number.isInteger(portNum) || portNum <= 0) return true;
+  return new Promise((resolve) => {
+    const tester = net.createServer();
+    tester.once("error", () => resolve(false));
+    tester.once("listening", () => {
+      tester.close(() => resolve(true));
+    });
+    tester.listen({ port: portNum, host, exclusive: true });
+  });
+}
+
+export async function stopWindowsInstance(dataDir, {
+  port,
+  timeoutMs = 8000,
+  pollIntervalMs = 150,
+  readLeaseFn = readLease,
+  isAliveFn = isProcessAlive,
+  execFn = tryExec,
+  killFn = (pid) => process.kill(pid),
+  checkPortFn = isTcpPortAvailable,
+  ppid = process.ppid,
+} = {}) {
+  const lease = readLeaseFn(dataDir);
+  const targetPort = port || lease?.port || "";
+  const targetPid = lease?.pid ? Number(lease.pid) : 0;
+  if (targetPid && isAliveFn(targetPid)) {
     // Avoid /T when service.mjs was spawned by the target server itself (e.g. self-update restart),
     // otherwise taskkill /T terminates this restart helper before it can spawn the new server.
-    const args = targetPid === process.ppid
+    const args = targetPid === ppid
       ? ["/PID", String(targetPid), "/F"]
       : ["/PID", String(targetPid), "/T", "/F"];
-    tryExec("taskkill", args);
-    try { process.kill(targetPid); } catch {}
+    execFn("taskkill", args);
+    try { killFn(targetPid); } catch {}
   }
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const pidGone = !targetPid || !isAliveFn(targetPid);
+    const portFree = !targetPort || await checkPortFn(targetPort);
+    if (pidGone && portFree) {
+      return { stopped: true, pid: targetPid || null, port: targetPort || null };
+    }
+    await sleep(pollIntervalMs);
+  }
+  return {
+    stopped: (!targetPid || !isAliveFn(targetPid)) && (!targetPort || await checkPortFn(targetPort)),
+    pid: targetPid || null,
+    port: targetPort || null,
+  };
 }
 
 export function restartLaunchAgent({
@@ -424,7 +468,7 @@ async function runCommand(cmd = "run") {
             : `提示: 未能注册开机自启任务（不影响本次使用，将继续直接启动后台服务）。原因: ${err?.message || err}\n`,
         );
       }
-      stopWindowsInstance(dataDir);
+      await stopWindowsInstance(dataDir, { port });
       const pid = spawnDetachedWindowsServer({ port, dataDir, logDir });
       process.stdout.write(
         taskInstalled
@@ -437,13 +481,13 @@ async function runCommand(cmd = "run") {
       mkdirSync(dirname(scripts.cmdPath), { recursive: true });
       mkdirSync(logDir, { recursive: true });
       writeWindowsRunScripts(scripts);
-      stopWindowsInstance(dataDir);
+      await stopWindowsInstance(dataDir, { port });
       const pid = spawnDetachedWindowsServer({ port, dataDir, logDir });
       process.stdout.write(`已重启 Windows 后台服务: ${WIN_TASK_NAME} (pid=${pid})\n`);
       return;
     }
     if (cmd === "uninstall") {
-      stopWindowsInstance(dataDir);
+      await stopWindowsInstance(dataDir, { port });
       tryExec("schtasks", ["/Delete", "/TN", WIN_TASK_NAME, "/F"]);
       rmSync(scripts.cmdPath, { force: true });
       rmSync(scripts.vbsPath, { force: true });
