@@ -869,6 +869,16 @@ export async function createAgentControlServer({
           }, { requestId });
           return;
         }
+        if (url.searchParams.get("lite") === "1") {
+          sendJson(response, 200, {
+            ok: true,
+            service: "agent-control",
+            instanceId: identity.instanceId,
+            label: identity.label,
+            url: `http://${host}:${actualPort}`,
+          }, { requestId });
+          return;
+        }
         const providerSummary = await hub.listProvidersAndProfiles();
         const remoteSnap = bridge.statusSnapshot();
         sendJson(response, 200, {

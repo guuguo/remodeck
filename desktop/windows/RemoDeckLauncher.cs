@@ -155,17 +155,52 @@ namespace RemoDeckLauncher
       _actionsPanel.Visible = false;
       _statusLabel.Text = forceRestart
         ? "正在重启本地 RemoDeck 服务..."
-        : "正在自动拉起本地 RemoDeck 服务...";
+        : string.Format("正在检查 RemoDeck 服务 ({0})...", _config.Url);
 
       Thread worker = new Thread(delegate()
       {
+        if (!forceRestart && Program.ProbeHealth(_config.HealthUrl, 2500))
+        {
+          if (IsDisposed)
+          {
+            return;
+          }
+          try
+          {
+            BeginInvoke((MethodInvoker)delegate
+            {
+              _busy = false;
+              Program.LaunchAppWindow(_config);
+              Close();
+            });
+          }
+          catch
+          {
+          }
+          return;
+        }
+
+        if (!forceRestart && !IsDisposed)
+        {
+          try
+          {
+            BeginInvoke((MethodInvoker)delegate
+            {
+              _statusLabel.Text = "正在自动拉起本地 RemoDeck 服务...";
+            });
+          }
+          catch
+          {
+          }
+        }
+
         string action = forceRestart ? "restart" : "install";
         Program.RunServiceScript(_config, action);
 
         bool healthy = false;
         for (int i = 0; i < 30; i++)
         {
-          if (Program.ProbeHealth(_config.HealthUrl, 900))
+          if (Program.ProbeHealth(_config.HealthUrl, 1200))
           {
             healthy = true;
             break;
@@ -231,7 +266,7 @@ namespace RemoDeckLauncher
         }
       }
 
-      if (!restartService && ProbeHealth(config.HealthUrl, 900))
+      if (!restartService && ProbeHealth(config.HealthUrl, 2500))
       {
         LaunchAppWindow(config);
         return;
@@ -355,8 +390,14 @@ namespace RemoDeckLauncher
     {
       try
       {
-        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(healthUrl);
+        string probeUrl = healthUrl;
+        if (!string.IsNullOrEmpty(probeUrl) && probeUrl.IndexOf('?') < 0)
+        {
+          probeUrl = probeUrl + "?lite=1";
+        }
+        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(probeUrl);
         req.Method = "GET";
+        req.Proxy = null;
         req.Timeout = timeoutMs;
         req.ReadWriteTimeout = timeoutMs;
         req.Headers["Cache-Control"] = "no-cache";

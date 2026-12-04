@@ -130,8 +130,8 @@ final class AgentControlAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
     }
     var comps = URLComponents(url: targetURL, resolvingAgainstBaseURL: false) ?? URLComponents()
     comps.path = "/health"
-    comps.query = nil
-    healthURL = comps.url ?? URL(string: "http://127.0.0.1:\(port)/health")!
+    comps.query = "lite=1"
+    healthURL = comps.url ?? URL(string: "http://127.0.0.1:\(port)/health?lite=1")!
   }
 
   // MARK: - UI Construction
@@ -352,7 +352,7 @@ final class AgentControlAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
 
   private func probeHealth(completion: @escaping (Bool) -> Void) {
     var request = URLRequest(url: healthURL)
-    request.timeoutInterval = 0.9
+    request.timeoutInterval = 2.5
     request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
     URLSession.shared.dataTask(with: request) { _, response, error in
       let ok = error == nil && (response as? HTTPURLResponse)?.statusCode == 200

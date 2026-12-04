@@ -241,13 +241,30 @@ function printLogs(dataDir) {
   }
 }
 
-function printStatus(dataDir) {
+async function probeLocalHealth(port) {
+  const healthUrl = `http://127.0.0.1:${port}/health?lite=1`;
+  try {
+    const resp = await fetch(healthUrl, {
+      method: "GET",
+      headers: { "Cache-Control": "no-cache" },
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!resp.ok) return { httpHealthy: false, status: resp.status, healthUrl };
+    const body = await resp.json().catch(() => null);
+    return { httpHealthy: Boolean(body?.ok), status: resp.status, healthUrl, instanceId: body?.instanceId || "", label: body?.label || "" };
+  } catch {
+    return { httpHealthy: false, status: 0, healthUrl };
+  }
+}
+
+async function printStatus(dataDir, port = "43310") {
   const lease = readLease(dataDir);
   const leaseFile = join(dataDir, "control-runtime.json");
   const logDir = join(dataDir, "logs");
-  if (!lease) {
+  const probe = await probeLocalHealth(lease?.port || port);
+  if (!lease && !probe.httpHealthy) {
     process.stderr.write([
-      `未检测到运行中的 Agent Control 租约 (${leaseFile})`,
+      `未检测到运行中的 Agent Control 租约 (${leaseFile})，且 ${probe.healthUrl} 不可达`,
       `排查路径:`,
       `  源码目录: ${ROOT_DIR}`,
       `  日志目录: ${logDir}`,
@@ -257,10 +274,10 @@ function printStatus(dataDir) {
     ].join("\n"));
     process.exit(1);
   }
-  const alive = isProcessAlive(lease.pid);
-  process.stdout.write(`${JSON.stringify({ ...lease, alive, dataDir, logDir, rootDir: ROOT_DIR }, null, 2)}\n`);
-  if (!alive) {
-    process.stderr.write(`进程 pid=${lease.pid} 已退出，请执行 node scripts/service.mjs logs 或查看 ${join(logDir, "stderr.log")}\n`);
+  const alive = lease?.pid ? isProcessAlive(lease.pid) : false;
+  process.stdout.write(`${JSON.stringify({ ...(lease || {}), alive, httpHealthy: probe.httpHealthy, healthUrl: probe.healthUrl, dataDir, logDir, rootDir: ROOT_DIR }, null, 2)}\n`);
+  if (!alive && !probe.httpHealthy) {
+    process.stderr.write(`进程 pid=${lease?.pid} 已退出且健康检查失败，请执行 node scripts/service.mjs logs 或查看 ${join(logDir, "stderr.log")}\n`);
     process.exit(1);
   }
 }
@@ -295,7 +312,7 @@ export function restartLaunchAgent({
   execute("launchctl", ["kickstart", "-k", `gui/${uid}/${LAUNCHD_LABEL}`], { stdio: "inherit" });
 }
 
-function runCommand(cmd = "run") {
+async function runCommand(cmd = "run") {
   const platform = normalizePlatform(process.platform);
   const port = String(process.env.PORT || "43310");
   const homeDir = resolveUserHome(process.env, platform, os.homedir());
@@ -321,7 +338,7 @@ function runCommand(cmd = "run") {
   }
 
   if (cmd === "status") {
-    printStatus(dataDir);
+    await printStatus(dataDir, port);
     return;
   }
 
@@ -448,5 +465,5 @@ const isMain = Boolean(
   && (process.platform === "win32" ? entryArg.toLowerCase() === entrySelf.toLowerCase() : entryArg === entrySelf),
 );
 if (isMain) {
-  runCommand(process.argv[2] || "run");
+  await runCommand(process.argv[2] || "run");
 }
