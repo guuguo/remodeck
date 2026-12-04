@@ -12732,6 +12732,11 @@ function bindEvents() {
       e.preventDefault();
       return;
     }
+    if (e.target.closest("[data-provider-tabs-config]")) {
+      clearProviderTabsLongPress();
+      setProviderTabsSettingsOpen($("providerTabsSettings")?.hidden);
+      return;
+    }
     const btn = e.target.closest("[data-provider]");
     if (!btn) return;
     setProviderFilter(btn.dataset.provider);
@@ -12739,7 +12744,7 @@ function bindEvents() {
   document.addEventListener("pointerdown", (e) => {
     const panel = $("providerTabsSettings");
     if (!panel || panel.hidden) return;
-    if (panel.contains(e.target)) return;
+    if (panel.contains(e.target) || e.target.closest("[data-provider-tabs-config]")) return;
     setProviderTabsSettingsOpen(false);
   });
   document.addEventListener("keydown", (e) => {

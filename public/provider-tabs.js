@@ -46,18 +46,27 @@ export function hasSavedProviderTabsPref(storage) {
   } catch { return false; }
 }
 
+function isProviderTabProfileAvailable(profile) {
+  if (!profile) return false;
+  if (profile.installed === false) return false;
+  if (profile.online === false) return false;
+  if (profile.health?.disabled) return false;
+  if (profile.health?.status === "unavailable") return false;
+  if (profile.quota?.status === "unavailable") return false;
+  if (profile.authenticated === false) return false;
+  if (profile.account?.signedIn === false) return false;
+  return (
+    Boolean(profile?.account?.signedIn || profile?.authenticated)
+    || (Boolean(profile?.autoDiscovered || profile?.customConfigured) && Boolean(profile?.installed && profile?.online))
+    || (profile?.provider === "qoder" && Boolean(profile?.installed && profile?.online))
+  );
+}
+
 export function computeDefaultHiddenProviderTabs(profiles = [], activeProviders = null) {
   if (!Array.isArray(profiles) || profiles.length === 0) return [];
   const providers = resolveActiveProviderList(activeProviders);
   return providers.filter((id) => !profiles.some(
-    (profile) => (
-      profile?.provider === id
-      && (
-        Boolean(profile?.account?.signedIn || profile?.authenticated)
-        || (Boolean(profile?.autoDiscovered || profile?.customConfigured) && Boolean(profile?.installed && profile?.online))
-        || (profile?.provider === "qoder" && Boolean(profile?.installed && profile?.online))
-      )
-    ),
+    (profile) => profile?.provider === id && isProviderTabProfileAvailable(profile),
   ));
 }
 
@@ -79,13 +88,16 @@ export function saveHiddenProviderTabs(hidden, storage, activeProviders = null) 
   } catch {}
 }
 
+const PROVIDER_TABS_CONFIG_ICON_SVG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.4M8 12.8v1.4M2.9 4.9l1.2.7M11.9 10.4l1.2.7M13.1 4.9l-1.2.7M4.1 10.4l-1.2.7"/></svg>`;
+
 export function renderProviderTabsHtml(hidden = [], selected = "all", activeProviders = null) {
   const providers = resolveActiveProviderList(activeProviders);
-  return ["all", ...providers.filter((id) => !hidden.includes(id))].map((id) => {
+  const tabButtons = ["all", ...providers.filter((id) => !hidden.includes(id))].map((id) => {
     const label = id === "all" ? "全部" : providerDisplayName(id);
     const short = id === "all" ? "全部" : providerShortBadge(id);
     return `<button type="button" role="tab" aria-selected="${id === selected}" class="provider-tab${id === selected ? " is-active" : ""}" data-provider="${escapeHtml(id)}" title="${escapeHtml(label)}">${escapeHtml(short)}</button>`;
   }).join("");
+  return `${tabButtons}<button type="button" class="provider-tab-config-btn" data-provider-tabs-config title="配置显示的智能体" aria-label="配置显示的智能体">${PROVIDER_TABS_CONFIG_ICON_SVG}</button>`;
 }
 
 export function renderProviderTabsSettingsHtml(hidden = [], activeProviders = null) {

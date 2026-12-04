@@ -27,6 +27,7 @@ test("Agent 筛选入口可隐藏并保存，全部固定保留且隐藏选中�
   assert.doesNotMatch(html, /data-provider="(?:claude|grok)"/);
   assert.match(html, /data-provider="all"/);
   assert.match(html, /data-provider="qoder"/);
+  assert.match(html, /data-provider-tabs-config/);
   assert.equal(visibleProviderFilter("claude", hidden), "all");
   assert.equal(visibleProviderFilter("qoder", hidden), "qoder");
   assert.match(renderProviderTabsSettingsHtml(hidden), /data-provider-tab-visible="claude">/);
@@ -73,6 +74,7 @@ test("未保存偏好时按登录态默认隐藏无账号智能体", () => {
     { provider: "claude", account: { signedIn: false } },
     { provider: "antigravity", account: { signedIn: true } },
     { provider: "grok", authenticated: true },
+    { provider: "zcode", authenticated: true, health: { status: "unavailable" } },
   ]);
   assert.deepEqual(hidden, ["claude", "qoder", "zcode"]);
   saveHiddenProviderTabs(hidden, storage);

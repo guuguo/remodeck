@@ -506,6 +506,27 @@ body.is-resizing-sidebar * {
 }
 
 .provider-tab[data-provider="all"] { flex: 0 0 auto; padding-inline: 8px; }
+.provider-tab-config-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin-left: 2px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.provider-tab-config-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+  color: var(--text);
+}
 .provider-tabs-settings { position: absolute; top: calc(100% + 4px); left: 10px; z-index: 60; }
 .provider-tabs-settings[hidden] { display: none; }
 .provider-tabs-settings-menu { width: 205px; padding: 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-surface); box-shadow: 0 10px 30px #0006; }
