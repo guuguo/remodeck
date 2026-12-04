@@ -1,6 +1,6 @@
 import { t } from "./i18n.js";
 import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261203v";
-import { createSharedEventSource } from "./shared-events.js?v=20261204c";
+import { createSharedEventSource } from "./shared-events.js?v=20261205a";
 import {
   findTaskForThread,
   getTaskAncestors,
@@ -25,13 +25,13 @@ import {
   renderProviderTabsHtml,
   renderProviderTabsSettingsHtml,
   visibleProviderFilter,
-} from "./provider-tabs.js?v=20261204c";
+} from "./provider-tabs.js?v=20261205a";
 import {
   getNextExecutionSort,
   renderExecutionStatsHtml,
   resolveActiveTrendSeriesKeys,
   updateExecutionTrendHover,
-} from "./execution-stats.js?v=20261204c";
+} from "./execution-stats.js?v=20261205a";
 import { hydrateMermaidBlocks, prepareMermaidSvgForPreview } from "./mermaid-renderer.js?v=20261119mermaidzoom";
 import {
   buildReleaseVersionTabs,
@@ -52,7 +52,7 @@ import {
   initComposerCustomSelects,
   syncAllCustomSelects,
 } from "./custom-select.js?v=20261203q";
-import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261204c";
+import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261205a";
 import {
   cleanClipboardTextForPastedImages,
   composePromptWithAttachedFiles,
@@ -121,7 +121,7 @@ import {
   renderMessageCopyButton,
   renderTurnHtml,
   turnEndsWithProcessGroup,
-} from "./markdown.js?v=20261204c";
+} from "./markdown.js?v=20261205a";
 import {
   SIDEBAR_MANUAL_HOLD_MS,
   THREAD_EXPAND_STEP,
@@ -149,7 +149,7 @@ import {
   renderNewThreadCwdListHtml,
 } from "./new-thread-cwd.js?v=20261125cwd1";
 import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261204b";
-import { createTycoon3DWorld } from "./tycoon-3d.js?v=20261204c";
+import { createTycoon3DWorld } from "./tycoon-3d.js?v=20261205a";
 import {
   createInitialSpriteState,
   createSpriteController,
@@ -179,9 +179,9 @@ import {
   stripMarkdownForSpeech,
   uint8ArrayToBase64,
 } from "./voice-copilot.js?v=20261124drive";
-import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261204c";
-import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261204c";
-import { createIqBenchController } from "./iq-bench.js?v=20261204c";
+import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261205a";
+import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261205a";
+import { createIqBenchController } from "./iq-bench.js?v=20261205a";
 import { createUsageTracker } from "./usage-tracker.js?v=20261203t";
 import { buildUsageAgentPrompt, renderUsageModalHtml } from "./usage-modal.js?v=20261203t";
 
