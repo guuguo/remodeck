@@ -355,6 +355,7 @@ export class AntigravityAcpClient extends EventEmitter {
   #stderrTail = [];
   #replayingSessions = new Set();
   #loadedSessions = new Set();
+  #initResult = null;
   #skipPermissions = false;
   #closed = false;
   #launch;
@@ -390,6 +391,10 @@ export class AntigravityAcpClient extends EventEmitter {
 
   get isConnected() {
     return Boolean(this.#process && this.#process.exitCode === null);
+  }
+
+  get initializeResult() {
+    return this.#initResult;
   }
 
   async ensureReady() {
@@ -442,6 +447,7 @@ export class AntigravityAcpClient extends EventEmitter {
       if (this.#process === proc) {
         this.#process = null;
         this.#ready = null;
+        this.#initResult = null;
       }
       this.#loadedSessions.clear();
       this.#replayingSessions.clear();
@@ -450,7 +456,7 @@ export class AntigravityAcpClient extends EventEmitter {
     });
 
     try {
-      await this.#sendRequest("initialize", {
+      this.#initResult = await this.#sendRequest("initialize", {
         protocolVersion: ACP_PROTOCOL_VERSION,
         clientCapabilities: this.#clientCapabilities,
         clientInfo: CLIENT_INFO,
@@ -459,6 +465,7 @@ export class AntigravityAcpClient extends EventEmitter {
       if (this.#process === proc) {
         this.#process = null;
         this.#ready = null;
+        this.#initResult = null;
       }
       killProcessTreeCrossPlatform(proc, { signal: "SIGTERM", platform: this.#platform });
       throw error;
@@ -677,6 +684,7 @@ export class AntigravityAcpClient extends EventEmitter {
     const proc = this.#process;
     this.#process = null;
     this.#ready = null;
+    this.#initResult = null;
     this.#loadedSessions.clear();
     this.#replayingSessions.clear();
     this.#failAll(new Error(`${this.#agentName} ACP 客户端已关闭`));

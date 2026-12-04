@@ -1,4 +1,9 @@
-export const PROVIDERS = Object.freeze(["codex", "claude", "antigravity", "grok", "qoder"]);
+import {
+  BUILTIN_ACP_PROVIDER_IDS,
+  BUILTIN_ACP_PROVIDER_LABELS,
+} from "./providers/generic-acp-catalog.mjs";
+
+export const PROVIDERS = Object.freeze(["codex", "claude", "antigravity", "grok", "qoder", "zcode"]);
 
 export const PROVIDER_LABELS = Object.freeze({
   codex: "Codex",
@@ -6,12 +11,41 @@ export const PROVIDER_LABELS = Object.freeze({
   antigravity: "Antigravity",
   grok: "Grok",
   qoder: "Qoder",
+  zcode: "ZCode",
 });
 
+const DYNAMIC_PROVIDERS = new Map();
 const PROFILE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,48}$/;
 
+export function registerDynamicProvider(providerId, meta = {}) {
+  const clean = String(providerId || "").trim().toLowerCase();
+  if (!clean || PROVIDERS.includes(clean)) return;
+  const fallbackLabel = BUILTIN_ACP_PROVIDER_LABELS[clean] || clean;
+  DYNAMIC_PROVIDERS.set(clean, {
+    label: String(meta?.label || "").trim() || fallbackLabel,
+    short: String(meta?.short || meta?.label || "").trim() || fallbackLabel,
+  });
+}
+
+export function unregisterDynamicProvider(providerId) {
+  const clean = String(providerId || "").trim().toLowerCase();
+  if (!clean) return;
+  DYNAMIC_PROVIDERS.delete(clean);
+}
+
+export function getProviderLabel(provider) {
+  const clean = String(provider || "").trim();
+  return PROVIDER_LABELS[clean]
+    || DYNAMIC_PROVIDERS.get(clean)?.label
+    || BUILTIN_ACP_PROVIDER_LABELS[clean]
+    || clean;
+}
+
 export function isValidProvider(provider) {
-  return PROVIDERS.includes(String(provider || ""));
+  const clean = String(provider || "");
+  return PROVIDERS.includes(clean)
+    || BUILTIN_ACP_PROVIDER_IDS.includes(clean)
+    || DYNAMIC_PROVIDERS.has(clean);
 }
 
 export function isValidProfileId(profileId) {

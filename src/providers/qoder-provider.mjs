@@ -268,6 +268,51 @@ export class QoderProvider {
     finally { await client.close(); this.#clients.delete("probe"); }
   }
 
+  async startProfileLogin(profileId = "default", {
+    mode = "embedded",
+    createLoginTerminal = null,
+  } = {}) {
+    const profile = this.#profile(profileId);
+    if (!profile.installed || !profile.executable) {
+      throw Object.assign(new Error("未安装 Qoder CLI，请先安装后再执行 qoder login"), {
+        status: 503,
+        code: "cli_not_installed",
+      });
+    }
+    if (typeof createLoginTerminal === "function" && mode !== "terminal") {
+      const session = await createLoginTerminal({
+        command: profile.executable,
+        args: ["login"],
+        cwd: resolveUserHome(this.#env),
+        title: "登录 Qoder CLI",
+        meta: { provider: "qoder", profileId },
+      });
+      return {
+        ok: true,
+        provider: "qoder",
+        profileId,
+        mode: "embedded",
+        terminalSessionId: session.id,
+        loginCommand: "qoder login",
+      };
+    }
+    return {
+      ok: true,
+      provider: "qoder",
+      profileId,
+      mode: "terminal",
+      openedTerminal: false,
+      loginCommand: "qoder login",
+    };
+  }
+
+  async closeThreadClient(rawId) {
+    const entry = this.#clients.get(rawId);
+    if (!entry) return;
+    this.#clients.delete(rawId);
+    await entry.client.close().catch(() => {});
+  }
+
   async close() {
     for (const pending of this.#operations.values()) pending.done(false);
     this.#operations.clear();

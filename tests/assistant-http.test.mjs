@@ -309,4 +309,45 @@ test("T1/T10/T11 HTTP 问答与 NDJSON 使用 Mock CLI，internal 不出现在�
   const ackRes = await request("/api/assistant/notices/ack", { ids: unreadBefore.body.notices.map((n) => n.id) });
   assert.equal(ackRes.body.ok, true);
   assert.equal((await request("/api/assistant/notices")).body.unreadCount, 0);
+
+  // Slim HTTP responses & lightweight overview_updated SSE invalidation.
+  const slimOverview = (await request("/api/overview")).body;
+  const allHttpThreads = [
+    ...(slimOverview.domains || []).flatMap((d) => (d.topics || []).flatMap((tp) => [...(tp.activeThreads || []), ...(tp.archivedThreads || [])])),
+    ...(slimOverview.unassignedActive || []),
+    ...(slimOverview.radar?.liveThreads || []),
+  ];
+  assert.equal(allHttpThreads.some((th) => th.assistantTail !== undefined), false);
+
+  const slimThreadsRes = (await request("/api/threads")).body;
+  assert.equal((slimThreadsRes.threads || []).some((th) => th.upstreamTitle !== undefined), false);
+
+  const sseOverviewAbort = new AbortController();
+  const sseOverviewRes = await fetch(`${srv.url}/api/events`, { signal: sseOverviewAbort.signal });
+  const sseReader = sseOverviewRes.body.getReader();
+  let sseBuf = "";
+  const pumpOverview = (async () => {
+    try {
+      for (;;) {
+        const { done, value } = await sseReader.read();
+        if (done) break;
+        sseBuf += new TextDecoder().decode(value);
+      }
+    } catch {}
+  })();
+  t.after(async () => { sseOverviewAbort.abort(); await pumpOverview; });
+
+  await waitFor(() => sseBuf.includes("event: ready"));
+  const sparkRes = await request("/api/overview/spark", { action: "add", text: "轻量广播回归测试" });
+  assert.equal(sparkRes.status, 200);
+  assert.equal(sparkRes.body.overview.domains.flatMap((d) => d.topics).flatMap((tp) => tp.activeThreads || []).some((th) => th.assistantTail !== undefined), false);
+  await waitFor(() => /event: overview_updated\ndata: [^\n]+\n/.test(sseBuf));
+  const matchEvt = sseBuf.match(/event: overview_updated\ndata: ([^\n]+)\n/);
+  assert.ok(matchEvt?.[1]);
+  assert.ok(matchEvt[1].length < 512, `overview_updated SSE payload too large (${matchEvt[1].length} bytes)`);
+  const parsedEvt = JSON.parse(matchEvt[1]);
+  assert.equal(parsedEvt.invalidated, true);
+  assert.equal(parsedEvt.domains, undefined);
+  sseOverviewAbort.abort();
+  await pumpOverview;
 });

@@ -1,7 +1,8 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isMainThread, parentPort } from "node:worker_threads";
+import { isMainThread, parentPort, workerData } from "node:worker_threads";
+import { executeSearchQuery, hasMessageFtsTable } from "./search-index-query.mjs";
 import { normalizeProjectCwd } from "./thread-meta-store.mjs";
 import {
   SEARCH_INDEX_SCHEMA_VERSION,
@@ -42,6 +43,10 @@ function initSchema(db) {
   const versionRow = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
   if (String(versionRow?.value || "") !== String(SEARCH_INDEX_SCHEMA_VERSION)) {
     db.exec(`
+      DROP TRIGGER IF EXISTS indexed_messages_ai;
+      DROP TRIGGER IF EXISTS indexed_messages_ad;
+      DROP TRIGGER IF EXISTS indexed_messages_au;
+      DROP TABLE IF EXISTS indexed_messages_fts;
       DROP TABLE IF EXISTS indexed_messages;
       DROP TABLE IF EXISTS indexed_threads;
       CREATE TABLE indexed_threads (
@@ -73,6 +78,22 @@ function initSchema(db) {
       );
       CREATE INDEX idx_indexed_messages_thread ON indexed_messages(thread_id);
       CREATE INDEX idx_indexed_messages_updated ON indexed_messages(updated_at DESC);
+      CREATE VIRTUAL TABLE indexed_messages_fts USING fts5(
+        body,
+        content='indexed_messages',
+        content_rowid='id',
+        tokenize='trigram'
+      );
+      CREATE TRIGGER indexed_messages_ai AFTER INSERT ON indexed_messages BEGIN
+        INSERT INTO indexed_messages_fts(rowid, body) VALUES (new.id, new.body);
+      END;
+      CREATE TRIGGER indexed_messages_ad AFTER DELETE ON indexed_messages BEGIN
+        INSERT INTO indexed_messages_fts(indexed_messages_fts, rowid, body) VALUES ('delete', old.id, old.body);
+      END;
+      CREATE TRIGGER indexed_messages_au AFTER UPDATE ON indexed_messages BEGIN
+        INSERT INTO indexed_messages_fts(indexed_messages_fts, rowid, body) VALUES ('delete', old.id, old.body);
+        INSERT INTO indexed_messages_fts(rowid, body) VALUES (new.id, new.body);
+      END;
       INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '${SEARCH_INDEX_SCHEMA_VERSION}');
     `);
   }
@@ -439,7 +460,74 @@ export function updateThreadMetaRecord(db, threadId, patch = {}) {
   return true;
 }
 
-if (!isMainThread && parentPort) {
+if (!isMainThread && parentPort && workerData?.role === "query") {
+  let readDb = null;
+  let readDbPath = "";
+  let readHasFts = false;
+
+  const closeReadDb = () => {
+    try { readDb?.close(); } catch {}
+    readDb = null;
+    readDbPath = "";
+    readHasFts = false;
+  };
+
+  const ensureReadDb = (dataDir) => {
+    const dbPath = resolve(String(dataDir || ""), "search-index.sqlite");
+    if (!existsSync(dbPath)) {
+      closeReadDb();
+      return null;
+    }
+    if (readDb && readDbPath === dbPath) {
+      return readDb;
+    }
+    closeReadDb();
+    try {
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      db.exec("PRAGMA busy_timeout = 1000;");
+      readDb = db;
+      readDbPath = dbPath;
+      readHasFts = hasMessageFtsTable(db);
+      return db;
+    } catch {
+      return null;
+    }
+  };
+
+  parentPort.on("message", (msg) => {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "close") {
+      closeReadDb();
+      parentPort.postMessage({ type: "closed" });
+      process.exit(0);
+    }
+    if (msg.type === "reset_read_db") {
+      closeReadDb();
+      return;
+    }
+    if (msg.type === "query") {
+      let hits = [];
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const db = ensureReadDb(msg.dataDir);
+        if (!db) break;
+        try {
+          hits = executeSearchQuery(db, {
+            ...(msg.params || {}),
+            useFts: readHasFts,
+          });
+          break;
+        } catch {
+          closeReadDb();
+        }
+      }
+      parentPort.postMessage({
+        type: "query_done",
+        requestId: msg.requestId,
+        hits,
+      });
+    }
+  });
+} else if (!isMainThread && parentPort) {
   let db = null;
   let currentDbPath = "";
   let opChain = Promise.resolve();

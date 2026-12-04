@@ -157,4 +157,28 @@ test("编辑排队消息模式：返回 update_queue 动作且高亮编辑中的
   ], { editingId: "q-1" });
   assert.match(html, /class="queued-item\s+[^"]*is-editing"/);
   assert.match(html, /编辑中/);
+
+  const fileOnlyActive = resolveComposerSubmission({
+    hasActiveThread: true,
+    isRunning: false,
+    isSubmitting: false,
+    isEditingQueue: false,
+    mode: "queue",
+    text: "   ",
+    imageCount: 0,
+    fileCount: 1,
+  });
+  assert.deepEqual(fileOnlyActive, { action: "turn", canSubmit: true, buttonLabel: "发送" });
+
+  const fileOnlyNew = resolveComposerSubmission({
+    hasActiveThread: false,
+    isRunning: false,
+    isSubmitting: false,
+    isEditingQueue: false,
+    mode: "queue",
+    text: "",
+    imageCount: 0,
+    fileCount: 2,
+  });
+  assert.deepEqual(fileOnlyNew, { action: "new", canSubmit: true, buttonLabel: "新建并发送" });
 });

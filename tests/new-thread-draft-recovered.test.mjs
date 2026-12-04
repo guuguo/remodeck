@@ -30,10 +30,14 @@ function harness(names) {
     renderModelOptionsHtml: () => "",
     resolveComposerSubmission, extractGoalDirective,
     normalizeUiPermissionMode: (s) => s, saveDefaultPermissionMode: (s) => s,
+    formatActionError: (err, fallback) => err?.message || fallback,
+    usageTracker: { track() {}, syncView() {} },
+    isCodexOfficialClientErrorText: () => false,
+    findFailoverCandidateProfile: () => null,
     activeEditingQueueItem: () => null, isActiveThreadRunning: () => false,
     history: { replaceState() {} }, location: { href: "http://localhost/?thread=old" },
   });
-  for (const name of ["syncCfgFieldVisibility", "renderComposerConfigChip", "syncAllCustomSelects", "setTopbarMenuOpen", "setComposerConfigOpen", "renderComposerImages", "renderTopbarAndControls", "setSidebarOpen", "syncComposerProfileSelect", "closeCustomSelectMenu", "clearComposerStatus", "closeSlashCommandMenu", "syncProfileSelectors", "renderThreadList", "renderAgentTelemetryBar", "renderActiveMessages", "renderPendingRequests", "renderQueuedTurns", "setComposerStatus", "renderComposerControls", "refreshThreads", "saveLocalThreadPrefs", "stopChatReplySpeech", "exitSpriteOverlayForNavigation", "unlockChatReplySpeechAudio", "stopComposerDictation", "refreshTasks"]) ctx[name] = () => {};
+  for (const name of ["syncCfgFieldVisibility", "renderComposerConfigChip", "syncAllCustomSelects", "setTopbarMenuOpen", "setComposerConfigOpen", "renderComposerImages", "renderTopbarAndControls", "setSidebarOpen", "syncComposerProfileSelect", "closeCustomSelectMenu", "clearComposerStatus", "resetExpandedTurnDetails", "closeSlashCommandMenu", "syncProfileSelectors", "renderThreadList", "renderAgentTelemetryBar", "renderActiveMessages", "renderPendingRequests", "renderQueuedTurns", "setComposerStatus", "renderComposerControls", "refreshThreads", "saveLocalThreadPrefs", "stopChatReplySpeech", "exitSpriteOverlayForNavigation", "unlockChatReplySpeechAudio", "stopComposerDictation", "refreshTasks", "showToastBanner", "renderCodexCompatBanner", "renderComposerEditBanner", "refreshProvidersAndModels"]) ctx[name] = name === "refreshProvidersAndModels" ? async () => {} : () => {};
   vm.runInContext(`const NEW_THREAD_PREFS_KEY = "test.newThreadPrefs"; let activeThreadReloadTimer = null; let lastActiveThreadReloadDoneAt = 0;\n${names.map(fn).join("\n")}`, ctx);
   return { ctx, el, store };
 }

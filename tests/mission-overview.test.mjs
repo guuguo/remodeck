@@ -6,8 +6,19 @@ import test from "node:test";
 import { createThreadMetaStore } from "../src/thread-meta-store.mjs";
 import {
   MissionOverviewService,
+  canonicalProjectAggregateKey,
   classifyThreadRuleBased,
+  extractBilingualNameCandidates,
+  humanizeRepoFolderName,
+  inferStageTag,
+  inferThreadsDominantLang,
+  inspectDiscoveryCwd,
+  isAutomatedSubagentThread,
+  isNonProjectDiscoveryCwd,
   isScratchNoiseCwd,
+  normalizeDiscoveryLocale,
+  readRepoMetadata,
+  resolveLocalizedWorkspaceNames,
 } from "../src/mission-overview-service.mjs";
 import { renderMissionOverviewHtml, renderTycoonHudHtml } from "../public/mission-overview.js";
 import { buildTycoonWorldLayout, computeStudioProgression, resolveStationArchetype, resolveWorkstationActivityState } from "../public/tycoon-3d.js";
@@ -1682,7 +1693,10 @@ test("Multi-repo topic exposes subProjects breakdown, cwdOverride dispatch, and 
     assert.match(topicCardHtml, /data-tycoon-inspector-back="1"/);
     const threadListIdx = topicCardHtml.indexOf('<div class="mo-thread-list">');
     assert.notEqual(threadListIdx, -1, "topic card should render thread list");
-    const threadListHtml = topicCardHtml.slice(threadListIdx);
+    const detailsIdx = topicCardHtml.indexOf('<details class="mo-inspector-details"');
+    const threadListHtml = detailsIdx > threadListIdx
+      ? topicCardHtml.slice(threadListIdx, detailsIdx)
+      : topicCardHtml.slice(threadListIdx);
     assert.match(threadListHtml, /扩展工具上线/);
     assert.doesNotMatch(threadListHtml, /主工具修复/, "selecting a subproject filters threads to that subproject");
     assert.equal(/\p{Extended_Pictographic}/u.test(topicCardHtml.replaceAll("🚧", "")), false);
@@ -1797,6 +1811,716 @@ test("dispatchTask resolves bare provider names and prefers healthy profiles ove
       service.dispatchTask({ text: "测试未登录渠道", topicId: "control-panel", agentKey: "grok", confirmOnly: true }),
       /不可用/,
     );
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+  }
+});
+
+test("Bilingual title extraction, folder humanization, and canonical aggregate key helpers handle real-world headings", () => {
+  assert.equal(normalizeDiscoveryLocale("zh-CN"), "zh");
+  assert.equal(normalizeDiscoveryLocale("zh_TW.UTF-8"), "zh");
+  assert.equal(normalizeDiscoveryLocale("en-US,en;q=0.9"), "en");
+  assert.equal(normalizeDiscoveryLocale("ja-JP"), "ja");
+  assert.equal(normalizeDiscoveryLocale("ko"), "ko");
+  assert.equal(normalizeDiscoveryLocale("C"), "");
+
+  assert.equal(humanizeRepoFolderName("my-saas-app"), "My SaaS App");
+  assert.equal(humanizeRepoFolderName("ai-cost-radar"), "AI Cost Radar");
+  assert.equal(humanizeRepoFolderName("cinema-hub"), "Cinema Hub");
+  assert.equal(humanizeRepoFolderName("persona-16"), "Persona 16");
+  assert.equal(humanizeRepoFolderName("BrowserSkill"), "BrowserSkill");
+  assert.equal(humanizeRepoFolderName("中文仓库"), "中文仓库");
+
+  assert.deepEqual(
+    extractBilingualNameCandidates("# AGENTS.md — Cinema Hub（海外影院放映室）"),
+    { zh: ["海外影院放映室"], en: ["Cinema Hub"] },
+  );
+  assert.deepEqual(
+    extractBilingualNameCandidates("# Demo Radar (演示雷达)"),
+    { zh: ["演示雷达"], en: ["Demo Radar"] },
+  );
+  assert.deepEqual(
+    extractBilingualNameCandidates("# Cinema Hub — 独立影院站（MVP）"),
+    { zh: ["独立影院站"], en: ["Cinema Hub"] },
+  );
+  assert.deepEqual(extractBilingualNameCandidates("# AGENTS.md"), { zh: [], en: [] });
+  assert.deepEqual(
+    extractBilingualNameCandidates('<h1 align="center">DeckHub</h1>'),
+    { zh: [], en: ["DeckHub"] },
+  );
+  assert.equal(
+    extractBilingualNameCandidates("白昼之光 · 深夜之影｜双面笔记本").zh[0],
+    "双面笔记本",
+  );
+  assert.equal(
+    extractBilingualNameCandidates("测测你的 16 型主角性格 · 校园停电 24 小时").zh[0],
+    "测测你的 16 型主角性格",
+  );
+  assert.deepEqual(
+    extractBilingualNameCandidates("Cinema Hub — 这是一个超过二十四个字并且带句号的完整说明句子，不应该被当成项目名称。"),
+    { zh: [], en: ["Cinema Hub"] },
+  );
+
+  assert.equal(canonicalProjectAggregateKey("Cinema Hub"), "cinemahub");
+  assert.equal(canonicalProjectAggregateKey("cinema-hub"), "cinemahub");
+  assert.equal(canonicalProjectAggregateKey("app"), "");
+  assert.equal(canonicalProjectAggregateKey("测试"), "");
+
+  assert.equal(isNonProjectDiscoveryCwd("/private/var/folders/ab/xyz/T"), true);
+  assert.equal(isNonProjectDiscoveryCwd("/var/folders/ab/xyz/T/sub"), true);
+  assert.equal(inferThreadsDominantLang([{ title: "修复样式" }, { title: "fix button" }]), "zh");
+  assert.equal(inferThreadsDominantLang([{ title: "fix bug" }, { title: "add test" }]), "en");
+});
+
+test("readRepoMetadata extracts bilingual names and aliases from AGENTS.md, README.md, project.config.json, package.json, and index.html", async () => {
+  const dir = await mkdtemp(join(os.tmpdir(), "ac-mo-repometa-"));
+  try {
+    const repoA = join(dir, "cinema-hub");
+    await mkdir(repoA, { recursive: true });
+    await writeFile(join(repoA, "AGENTS.md"), "# AGENTS.md — Cinema Hub（海外影院放映室）\n\n细节说明\n", "utf8");
+    await writeFile(join(repoA, "README.md"), "# Cinema Hub — 独立海外影院（MVP）\n", "utf8");
+    await writeFile(join(repoA, "package.json"), JSON.stringify({ name: "cinema-hub", private: true }), "utf8");
+
+    const metaA = await readRepoMetadata(repoA);
+    assert.equal(metaA.zh, "海外影院放映室");
+    assert.equal(metaA.en, "Cinema Hub");
+    assert.ok(metaA.aliases.includes("独立海外影院"));
+
+    const repoB = join(dir, "quiz-mini");
+    await mkdir(repoB, { recursive: true });
+    await writeFile(join(repoB, "project.config.json"), JSON.stringify({
+      projectname: encodeURIComponent("示例小测档案"),
+    }), "utf8");
+    await writeFile(join(repoB, "package.json"), JSON.stringify({
+      name: "quiz-mini",
+      displayName: "Quiz Mini Studio",
+    }), "utf8");
+    await writeFile(join(repoB, "index.html"), "<!doctype html><html><head><title>白昼之光 · 深夜之影｜双面笔记本</title></head></html>", "utf8");
+
+    const metaB = await readRepoMetadata(repoB);
+    assert.equal(metaB.zh, "示例小测档案");
+    assert.equal(metaB.en, "Quiz Mini Studio");
+    assert.ok(metaB.aliases.includes("双面笔记本"));
+
+    const repoC = join(dir, "deck-hub");
+    await mkdir(repoC, { recursive: true });
+    await writeFile(join(repoC, "AGENTS.md"), "# AGENTS.md\n", "utf8");
+    await writeFile(join(repoC, "README.md"), '<p align="center">intro</p>\n<h1 align="center">DeckHub</h1>\n', "utf8");
+    const metaC = await readRepoMetadata(repoC);
+    assert.equal(metaC.en, "DeckHub");
+    assert.equal(metaC.zh, "");
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+  }
+});
+
+test("MissionOverviewService applies locale-aware discovery, live locale switching, auto-aggregation, legacy upgrade, and manual rename preservation", async () => {
+  const dir = await mkdtemp(join(os.tmpdir(), "ac-mo-locale-agg-"));
+  try {
+    const vaultDir = join(dir, "vault");
+    const realWsRoot = join(dir, "workspaces");
+    const fakeWsRoot = "/Users/alice/workspaces";
+    const cinemaReal = join(realWsRoot, "cinema-hub");
+    const quizMiniReal = join(realWsRoot, "quiz-mini");
+    const quizWebReal = join(realWsRoot, "quiz-web");
+    const portalWebReal = join(realWsRoot, "cloud-portal");
+    const portalApiReal = join(realWsRoot, "cloud-portal-api");
+    const cliReal = join(realWsRoot, "my-cli-tool");
+
+    const cinemaDir = `${fakeWsRoot}/cinema-hub`;
+    const quizMiniDir = `${fakeWsRoot}/quiz-mini`;
+    const quizWebDir = `${fakeWsRoot}/quiz-web`;
+    const portalWebDir = `${fakeWsRoot}/cloud-portal`;
+    const portalApiDir = `${fakeWsRoot}/cloud-portal-api`;
+    const cliDir = `${fakeWsRoot}/my-cli-tool`;
+    const manualDir = `${fakeWsRoot}/manual-repo`;
+
+    await Promise.all([
+      mkdir(join(vaultDir, "项目", "quiz-suite"), { recursive: true }),
+      mkdir(cinemaReal, { recursive: true }),
+      mkdir(quizMiniReal, { recursive: true }),
+      mkdir(quizWebReal, { recursive: true }),
+      mkdir(portalWebReal, { recursive: true }),
+      mkdir(portalApiReal, { recursive: true }),
+      mkdir(cliReal, { recursive: true }),
+    ]);
+
+    await writeFile(join(dir, "memory.json"), JSON.stringify({ vaultPath: vaultDir }), "utf8");
+    await writeFile(join(vaultDir, "项目", "quiz-suite", "quiz-suite.md"), [
+      "---",
+      "kind: project",
+      "topic: quiz-suite",
+      "name: 示例小测档案",
+      "domain: 内容与创作工坊",
+      `cwd: [${quizMiniDir}, ${quizWebDir}]`,
+      "keywords: [quiz-suite, 示例小测]",
+      "---",
+      "",
+      "# 示例小测档案",
+      "",
+      "多端合盘性格测评项目",
+    ].join("\n"), "utf8");
+
+    await writeFile(join(cinemaReal, "AGENTS.md"), "# AGENTS.md — Cinema Hub（海外影院放映室）\n", "utf8");
+    await writeFile(join(portalWebReal, "README.md"), "# Cloud Portal — 云端门户\n", "utf8");
+    await writeFile(join(portalApiReal, "README.md"), "# Cloud Portal\n", "utf8");
+    await writeFile(join(cliReal, "README.md"), "# README.md\n", "utf8");
+
+    // Pre-seed legacy autoDiscovered kebab-case topic, noise /private/var/folders/.../T topic, and a manual topic
+    await writeFile(join(dir, "mission-domains.json"), JSON.stringify({
+      version: 3,
+      domains: [
+        { id: "indie-lab", code: "LAB 01", name: "软件研发室", shortName: "软件研发", order: 1 },
+        { id: "drama-studio", code: "STUDIO 02", name: "内容工坊", shortName: "内容工坊", order: 2 },
+        { id: "global-pub", code: "GLOBAL 03", name: "发布增长部", shortName: "发布部", order: 3 },
+        { id: "bounty-guild", code: "GUILD 04", name: "专项运维所", shortName: "专项所", order: 4 },
+      ],
+      topics: [
+        {
+          id: "cinema-hub",
+          domainId: "drama-studio",
+          name: "cinema-hub",
+          primaryCwd: cinemaDir,
+          cwdPrefixes: [cinemaDir],
+          keywords: ["cinema-hub"],
+          autoDiscovered: true,
+          order: 1,
+        },
+        {
+          id: "t",
+          domainId: "indie-lab",
+          name: "T",
+          primaryCwd: "/private/var/folders/ab/xyz/T",
+          cwdPrefixes: ["/private/var/folders/ab/xyz/T"],
+          keywords: ["t"],
+          autoDiscovered: true,
+          order: 2,
+        },
+        {
+          id: "manual-repo",
+          domainId: "indie-lab",
+          name: "手工命名不改",
+          primaryCwd: manualDir,
+          cwdPrefixes: [manualDir],
+          keywords: ["manual-repo"],
+          autoDiscovered: false,
+          order: 3,
+        },
+      ],
+    }), "utf8");
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const hub = createMockHub([
+      { id: "codex:default:c1", provider: "codex", cwd: cinemaDir, title: "同步片库", updatedAt: nowSec - 50 },
+      { id: "codex:default:p1", provider: "codex", cwd: portalWebDir, title: "前端门户", updatedAt: nowSec - 60 },
+      { id: "codex:default:p2", provider: "codex", cwd: portalApiDir, title: "门户接口", updatedAt: nowSec - 80 },
+      { id: "codex:default:cli1", provider: "codex", cwd: cliDir, title: "add cli flag", updatedAt: nowSec - 90 },
+      { id: "codex:default:noise", provider: "codex", cwd: "/private/var/folders/ab/xyz/T", title: "tmp", updatedAt: nowSec - 20 },
+    ]);
+
+    const service = new MissionOverviewService({
+      hub,
+      dataDir: dir,
+      projectValuePath: join(dir, "none.json"),
+      collectGitImpl: async () => null,
+      runAiImpl: async () => null,
+      readRepoMetaImpl: (cwd) => readRepoMetadata(
+        cwd.startsWith(`${fakeWsRoot}/`) ? join(realWsRoot, cwd.slice(fakeWsRoot.length + 1)) : cwd,
+      ),
+    });
+
+    const ovZh = await service.getOverview({ trigger: "view", locale: "zh-CN" });
+    const topicsZh = ovZh.domains.flatMap((d) => d.topics);
+
+    assert.equal(topicsZh.some((t) => t.id === "t"), false, "stale /private/var/folders/.../T noise must be pruned");
+    const cinemaZh = topicsZh.find((t) => t.id === "cinema-hub");
+    assert.equal(cinemaZh?.name, "海外影院放映室");
+    assert.deepEqual(cinemaZh?.names, { zh: "海外影院放映室", en: "Cinema Hub" });
+
+    const quizTopic = topicsZh.find((t) => t.id === "quiz-suite");
+    assert.equal(quizTopic?.name, "示例小测档案");
+    assert.ok(quizTopic?.cwdPrefixes.includes(quizMiniDir));
+    assert.ok(quizTopic?.cwdPrefixes.includes(quizWebDir));
+    assert.equal(topicsZh.filter((t) => t.cwdPrefixes?.includes(quizMiniDir) || t.cwdPrefixes?.includes(quizWebDir)).length, 1);
+
+    const portalTopics = topicsZh.filter((t) => t.cwdPrefixes?.includes(portalWebDir) || t.cwdPrefixes?.includes(portalApiDir));
+    assert.equal(portalTopics.length, 1, "same-name repos should auto-aggregate into one topic");
+    assert.equal(portalTopics[0].name, "云端门户");
+    assert.ok(portalTopics[0].cwdPrefixes.includes(portalWebDir));
+    assert.ok(portalTopics[0].cwdPrefixes.includes(portalApiDir));
+
+    const cliTopic = topicsZh.find((t) => t.primaryCwd === cliDir);
+    assert.equal(cliTopic?.name, "My CLI Tool");
+
+    const manualZh = topicsZh.find((t) => t.id === "manual-repo");
+    assert.equal(manualZh?.name, "手工命名不改");
+
+    // Switching UI locale to English immediately reflects English names without losing aggregated paths
+    const ovEn = await service.getOverview({ trigger: "view", locale: "en" });
+    const topicsEn = ovEn.domains.flatMap((d) => d.topics);
+    assert.equal(topicsEn.find((t) => t.id === "cinema-hub")?.name, "Cinema Hub");
+    assert.equal(topicsEn.find((t) => t.cwdPrefixes?.includes(portalWebDir))?.name, "Cloud Portal");
+    assert.equal(topicsEn.find((t) => t.primaryCwd === cliDir)?.name, "My CLI Tool");
+    assert.equal(topicsEn.find((t) => t.id === "manual-repo")?.name, "手工命名不改");
+
+    // Manual rename clears bilingual auto names and locks display name across locales
+    await service.planAndApplyBlueprintEdit({
+      operations: [{ type: "rename", topicId: "cinema-hub", toName: "我的专属影院" }],
+      confirmOnly: false,
+      locale: "en",
+    });
+    const ovAfterRename = await service.getOverview({ trigger: "view", locale: "en" });
+    const renamedTopic = ovAfterRename.domains.flatMap((d) => d.topics).find((t) => t.id === "cinema-hub");
+    assert.equal(renamedTopic?.name, "我的专属影院");
+    assert.equal(renamedTopic?.autoDiscovered, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+  }
+});
+
+test("Auto-discovery rejects noise/subagent job dirs, rolls up git subdirs to repo root, preserves doc workspaces, and prunes stale noise topics", async () => {
+  assert.equal(isNonProjectDiscoveryCwd("/Users/alice/batch/jobs/gu-1"), true);
+  assert.equal(isNonProjectDiscoveryCwd("/Users/alice/work/runs/exp-2"), true);
+  assert.equal(isNonProjectDiscoveryCwd("/Users/alice/proj/candidates/v2"), true);
+  assert.equal(isScratchNoiseCwd("/Users/alice/.cache/dispatch/task-1"), true);
+  assert.equal(isScratchNoiseCwd("/Users/alice/Library/Application Support/SomeApp/actors/npc-1"), true);
+  assert.equal(isNonProjectDiscoveryCwd("/Users/alice/Library/Application Support/SomeApp/actors/npc-1"), true);
+  assert.equal(isScratchNoiseCwd("/Users/alice/Claude/scratch/workspaces/abc"), true);
+  assert.equal(isNonProjectDiscoveryCwd("/Users/alice/Documents/Codex/2026-08-22/rh"), true);
+  assert.equal(isNonProjectDiscoveryCwd("/Volumes/Disk/dev/project///sub"), true);
+  assert.equal(isNonProjectDiscoveryCwd("\\\\fileserver\\share\\team\\project"), false);
+
+  assert.equal(isAutomatedSubagentThread({ title: "Use your built-in image generation tool (image_gen) to generate sprite" }), true);
+  assert.equal(isAutomatedSubagentThread({ firstUserText: "[AUTOMATED_SUBAGENT]\n请生图" }), true);
+  assert.equal(isAutomatedSubagentThread({ title: "修复登录态过期问题" }), false);
+
+  const dir = await mkdtemp(join(os.tmpdir(), "ac-mo-noise-filter-"));
+  try {
+    const realWsRoot = join(dir, "workspaces");
+    const fakeWsRoot = "/Users/alice/workspaces";
+
+    const studioRepoReal = join(realWsRoot, "studio-repo");
+    const studioSubReal = join(studioRepoReal, "assets", "cards", "batch-1");
+    const coreRepoReal = join(realWsRoot, "core-app");
+    const coreSubReal = join(coreRepoReal, "packages", "ui", "widgets");
+    const junkAssetReal = join(realWsRoot, "misc-out", "ab-1");
+    const docWorkspaceReal = join(realWsRoot, "年度复盘");
+
+    await Promise.all([
+      mkdir(join(studioRepoReal, ".git"), { recursive: true }),
+      mkdir(studioSubReal, { recursive: true }),
+      mkdir(join(coreRepoReal, ".git"), { recursive: true }),
+      mkdir(coreSubReal, { recursive: true }),
+      mkdir(junkAssetReal, { recursive: true }),
+      mkdir(docWorkspaceReal, { recursive: true }),
+    ]);
+
+    await Promise.all([
+      writeFile(join(studioRepoReal, "README.md"), "# Studio Repo\n", "utf8"),
+      writeFile(join(coreRepoReal, "README.md"), "# Core App\n", "utf8"),
+      writeFile(join(junkAssetReal, "prompt.txt"), "Use your built-in image generation tool", "utf8"),
+      writeFile(join(junkAssetReal, "gen-1.log"), "done", "utf8"),
+      writeFile(join(junkAssetReal, "raw-1.png"), "png", "utf8"),
+      writeFile(join(docWorkspaceReal, "季度目标复盘.md"), "# 复盘\n", "utf8"),
+    ]);
+
+    const directSubInfo = await inspectDiscoveryCwd(studioSubReal);
+    assert.equal(directSubInfo.exists, true);
+    assert.equal(directSubInfo.isGitRepo, true);
+    assert.equal(directSubInfo.resolvedCwd, studioRepoReal);
+
+    const directJunkInfo = await inspectDiscoveryCwd(junkAssetReal);
+    assert.equal(directJunkInfo.exists, true);
+    assert.equal(directJunkInfo.hasProjectMarker, false);
+    assert.equal(directJunkInfo.hasDocumentContent, false);
+
+    const directDocInfo = await inspectDiscoveryCwd(docWorkspaceReal);
+    assert.equal(directDocInfo.exists, true);
+    assert.equal(directDocInfo.hasProjectMarker, false);
+    assert.equal(directDocInfo.hasDocumentContent, true);
+
+    const studioRepoFake = `${fakeWsRoot}/studio-repo`;
+    const studioSubFake = `${fakeWsRoot}/studio-repo/assets/cards/batch-1`;
+    const coreRepoFake = `${fakeWsRoot}/core-app`;
+    const coreSubFake = `${fakeWsRoot}/core-app/packages/ui/widgets`;
+    const junkAssetFake = `${fakeWsRoot}/misc-out/ab-1`;
+    const docWorkspaceFake = `${fakeWsRoot}/年度复盘`;
+    const offlineDriveFake = "/Volumes/OfflineArchive/legacy-app";
+
+    await writeFile(join(dir, "mission-domains.json"), JSON.stringify({
+      version: 3,
+      domains: [
+        { id: "indie-lab", code: "LAB 01", name: "软件研发室", shortName: "软件研发", order: 1 },
+        { id: "drama-studio", code: "STUDIO 02", name: "内容工坊", shortName: "内容工坊", order: 2 },
+        { id: "global-pub", code: "GLOBAL 03", name: "发布增长部", shortName: "发布部", order: 3 },
+        { id: "bounty-guild", code: "GUILD 04", name: "专项运维所", shortName: "专项所", order: 4 },
+      ],
+      topics: [
+        {
+          id: "core-app",
+          domainId: "indie-lab",
+          name: "核心应用",
+          primaryCwd: coreRepoFake,
+          cwdPrefixes: [coreRepoFake],
+          keywords: ["core-app"],
+          autoDiscovered: false,
+          order: 1,
+        },
+        {
+          id: "task-1",
+          domainId: "indie-lab",
+          name: "Task 1",
+          primaryCwd: "/Users/alice/batch-run/jobs/task-1",
+          cwdPrefixes: ["/Users/alice/batch-run/jobs/task-1"],
+          keywords: ["task-1"],
+          autoDiscovered: true,
+          order: 2,
+        },
+        {
+          id: "ab-1",
+          domainId: "indie-lab",
+          name: "Ab 1",
+          primaryCwd: junkAssetFake,
+          cwdPrefixes: [junkAssetFake],
+          keywords: ["ab-1"],
+          autoDiscovered: true,
+          order: 3,
+        },
+        {
+          id: "core-widgets",
+          domainId: "indie-lab",
+          name: "Widgets",
+          primaryCwd: coreSubFake,
+          cwdPrefixes: [coreSubFake],
+          keywords: ["widgets"],
+          autoDiscovered: true,
+          order: 4,
+        },
+        {
+          id: "annual-review",
+          domainId: "bounty-guild",
+          name: "年度复盘",
+          primaryCwd: docWorkspaceFake,
+          cwdPrefixes: [docWorkspaceFake],
+          keywords: ["年度复盘"],
+          autoDiscovered: true,
+          order: 5,
+        },
+        {
+          id: "offline-drive",
+          domainId: "indie-lab",
+          name: "离线归档项目",
+          primaryCwd: offlineDriveFake,
+          cwdPrefixes: [offlineDriveFake],
+          keywords: ["legacy-app"],
+          autoDiscovered: true,
+          order: 6,
+        },
+      ],
+    }), "utf8");
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const hub = createMockHub([
+      { id: "codex:default:st1", provider: "codex", cwd: studioSubFake, title: "制作角色立绘卡片", updatedAt: nowSec - 40 },
+      { id: "codex:default:co1", provider: "codex", cwd: coreSubFake, title: "调整组件状态", updatedAt: nowSec - 50 },
+      { id: "codex:default:jk1", provider: "codex", cwd: junkAssetFake, title: "Use your built-in image generation tool (image_gen) to generate", updatedAt: nowSec - 20 },
+      { id: "codex:default:jk2", provider: "codex", cwd: junkAssetFake, title: "Use your built-in image generation tool (image_gen) to generate", updatedAt: nowSec - 30 },
+      { id: "codex:default:doc1", provider: "codex", cwd: docWorkspaceFake, title: "整理第三季度复盘结论", updatedAt: nowSec - 60 },
+      { id: "codex:default:job1", provider: "codex", cwd: "/Users/alice/batch-run/jobs/task-3", title: "Use your built-in image generation tool (image_gen) to generate", updatedAt: nowSec - 10 },
+    ]);
+
+    const mapFakeToReal = (cwd) => (cwd.startsWith(`${fakeWsRoot}/`) ? join(realWsRoot, cwd.slice(fakeWsRoot.length + 1)) : cwd);
+    const service = new MissionOverviewService({
+      hub,
+      dataDir: dir,
+      projectValuePath: join(dir, "none.json"),
+      collectGitImpl: async () => null,
+      runAiImpl: async () => null,
+      readRepoMetaImpl: (cwd) => readRepoMetadata(mapFakeToReal(cwd)),
+      inspectDiscoveryCwdImpl: async (cwd) => {
+        const info = await inspectDiscoveryCwd(mapFakeToReal(cwd));
+        if (info.resolvedCwd && info.resolvedCwd.startsWith(realWsRoot)) {
+          return {
+            ...info,
+            resolvedCwd: `${fakeWsRoot}${info.resolvedCwd.slice(realWsRoot.length)}`,
+          };
+        }
+        return info;
+      },
+    });
+
+    const ov = await service.getOverview({ trigger: "view", locale: "zh-CN" });
+    const topics = ov.domains.flatMap((d) => d.topics);
+
+    assert.equal(topics.some((t) => t.id === "task-1"), false, "jobs/task-1 must be pruned");
+    assert.equal(topics.some((t) => t.id === "ab-1" || t.primaryCwd === junkAssetFake), false, "markerless subagent image dir must be pruned and not re-discovered");
+    assert.equal(topics.some((t) => t.id === "core-widgets" || t.primaryCwd === coreSubFake), false, "git subdir already covered by core-app must be pruned");
+    assert.equal(topics.some((t) => t.primaryCwd === "/Users/alice/batch-run/jobs/task-3"), false, "jobs/task-3 must not be discovered");
+    assert.equal(topics.some((t) => t.primaryCwd === studioSubFake), false, "git subdir must roll up to repo root");
+    assert.equal(topics.some((t) => t.primaryCwd === studioRepoFake), true, "git repo root must be discovered once");
+    assert.equal(topics.some((t) => t.id === "core-app"), true, "manual topic must stay");
+    assert.equal(topics.some((t) => t.id === "annual-review"), true, "non-git document workspace must stay");
+    assert.equal(topics.some((t) => t.id === "offline-drive"), true, "missing-on-disk non-blacklisted autoDiscovered topic must not be deleted");
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+  }
+});
+
+test("compactMemoryScope and archiveAndSummarizeTopic automatically compact bloated project cards via mock AI", async () => {
+  const { MemoryVault, getSection, parseTable, writeMemoryConfig } = await import("../src/memory-vault.mjs");
+  const dir = await mkdtemp(join(os.tmpdir(), "ac-mo-compact-mem-"));
+  try {
+    const repoDir = join(dir, "repo");
+    const dataDir = join(dir, "data");
+    const vaultDir = join(dir, "vault");
+    await Promise.all([
+      mkdir(repoDir, { recursive: true }),
+      mkdir(dataDir, { recursive: true }),
+      mkdir(vaultDir, { recursive: true }),
+    ]);
+    await writeMemoryConfig(dataDir, { vaultPath: vaultDir });
+    await writeFile(join(dataDir, "mission-domains.json"), JSON.stringify({
+      version: 3,
+      domains: [{ id: "indie-lab", name: "软件研发室", shortName: "软件研发", order: 1 }],
+      topics: [{
+        id: "demo-line",
+        domainId: "indie-lab",
+        name: "示例产线",
+        primaryCwd: repoDir,
+        cwdPrefixes: [repoDir],
+        keywords: ["示例"],
+        yieldType: "growth",
+        order: 1,
+      }],
+    }), "utf8");
+
+    const vault = new MemoryVault(vaultDir);
+    for (let i = 1; i <= 16; i += 1) {
+      await vault.upsertFact("demo-line", `旧项_${i}`, `内容_${i}`, { source: "code" });
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const hub = createMockHub([
+      { id: "codex:default:stale-mem-1", provider: "codex", profileId: "default", cwd: repoDir, title: "整理配置", preview: "已完成", updatedAt: nowSec - 5 * 86400, live: false },
+    ]);
+    const service = new MissionOverviewService({
+      hub,
+      dataDir,
+      env: { ...process.env, AC_MEMORY_VAULT: vaultDir },
+      projectValuePath: join(dir, "none.json"),
+      collectGitImpl: async () => null,
+      runAiImpl: async ({ prompt }) => {
+        if (String(prompt).includes("keepFacts")) {
+          return {
+            summary: "精简合并 16 条旧事实为 2 条核心事实",
+            keepFacts: [
+              { key: "核心配置", value: "已整合16条历史配置", source: "code" },
+              { key: "当前进度", value: "完成归档整理", source: "agent", ttl: "14d" },
+            ],
+            dropFacts: [{ key: "旧项_1", reason: "已合并" }],
+            keepDecisions: [],
+            dropDecisions: [],
+            promotedLessons: [],
+          };
+        }
+        return {
+          summary: "归档 1 条会话并保持主卡精简",
+          facts: [],
+          decisions: [],
+          lessons: [],
+          wip: [],
+        };
+      },
+    });
+
+    const executed = await service.archiveAndSummarizeTopic({ topicId: "demo-line", staleDays: 3, confirmOnly: false });
+    assert.equal(executed.archivedCount, 1);
+    assert.equal(executed.digest.memory?.compacted?.semantic?.applied, true);
+
+    const card = await vault.read("项目/demo-line/demo-line.md");
+    const rows = parseTable(getSection(card.body, "事实")).rows;
+    assert.equal(rows.length, 2);
+
+    // Non-slugified scope matches candidate card correctly
+    for (let i = 1; i <= 16; i += 1) {
+      await vault.upsertFact("area:自媒体 运营", `指标_${i}`, `数值_${i}`, { source: "code" });
+    }
+    const areaRes = await service.compactMemoryScope({ scope: "area:自媒体 运营", apply: true, includeSemantic: true });
+    assert.equal(areaRes.semanticErrors, 0);
+    assert.equal(areaRes.semantic?.applied, true);
+
+    // AI failure surfaces structured error instead of silent null
+    const failService = new MissionOverviewService({
+      hub,
+      dataDir,
+      env: { ...process.env, AC_MEMORY_VAULT: vaultDir },
+      projectValuePath: join(dir, "none.json"),
+      collectGitImpl: async () => null,
+      runAiImpl: async () => { throw new Error("mock ai timeout"); },
+    });
+    const failRes = await failService.compactMemoryScope({ scope: "demo-line", apply: true, forceSemantic: true });
+    assert.equal(failRes.semanticErrors, 1);
+    assert.equal(failRes.semantic?.applied, false);
+    assert.match(failRes.semantic?.error || "", /mock ai timeout/);
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+  }
+});
+
+test("3D inspector renders slim status-filtered list with collapsed details, hides 0-count subprojects, and avoids release stage mislabels", () => {
+  assert.equal(inferStageTag({ title: "【后端】生产版本发布排查" }), "问题排查");
+  assert.equal(inferStageTag({ title: "第08集视频剪辑与成片发布" }), "媒体·动效");
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const pendingThread = {
+    id: "codex:default:p1",
+    provider: "codex",
+    profileId: "default",
+    cwd: "/Users/alice/dev/app-a",
+    title: "待确认权限工单",
+    pendingCount: 1,
+    live: false,
+    updatedAt: nowSec - 300,
+    stage: "媒体·动效",
+    footprints: ["线上排查"],
+  };
+  const liveThread = {
+    id: "claude:default:l1",
+    provider: "claude",
+    profileId: "default",
+    cwd: "/Users/alice/dev/app-a",
+    title: "运行中修复任务",
+    pendingCount: 0,
+    live: true,
+    updatedAt: nowSec - 120,
+    stage: "问题排查",
+    footprints: ["语音助手"],
+  };
+  const recentDoneThread = {
+    id: "antigravity:desktop:r1",
+    provider: "antigravity",
+    profileId: "desktop",
+    cwd: "/Users/alice/dev/app-a",
+    title: "新完成未继续会话",
+    pendingCount: 0,
+    live: false,
+    updatedAt: nowSec - 60,
+    stage: "研发",
+  };
+  const oldThread = {
+    id: "codex:default:o1",
+    provider: "codex",
+    profileId: "default",
+    cwd: "/Users/alice/dev/app-a",
+    title: "较早普通会话",
+    pendingCount: 0,
+    live: false,
+    updatedAt: nowSec - 10,
+    stage: "研发",
+    footprints: ["测试与CI"],
+  };
+  const recentCompletedByThread = new Map([
+    [recentDoneThread.id, { status: "completed", summary: "ok", at: Date.now(), updatedAt: recentDoneThread.updatedAt }],
+  ]);
+
+  const topic = {
+    id: "demo-app",
+    domainId: "indie-lab",
+    name: "示例产线",
+    primaryCwd: "/Users/alice/dev/app-a",
+    yieldType: "bounty",
+    pipeline: { stageIndex: 2, stageLabel: "研发", readyToHarvest: false },
+    subProjects: [
+      { name: "app-a", cwd: "/Users/alice/dev/app-a", activeCount: 4, liveCount: 1, pendingCount: 1 },
+      { name: "empty-sub", cwd: "/Users/alice/dev/empty-sub", activeCount: 0, liveCount: 0, pendingCount: 0 },
+    ],
+    activeThreads: [oldThread, recentDoneThread, liveThread, pendingThread],
+    archivedThreads: [],
+  };
+  const overview = {
+    domains: [{ id: "indie-lab", name: "软件研发室", shortName: "研发室", topics: [topic] }],
+    topics: [topic],
+    bossFocus: [],
+    incubator: { eggs: [], chilled: [], totalActive: 0, chilledCount: 0 },
+    unassignedActive: [],
+    radar: { liveThreads: [liveThread], pendingThreads: [pendingThread], totalActiveCount: 4, driftedCount: 0, harvestReadyCount: 0 },
+    meta: {},
+  };
+
+  const slimHud = renderTycoonHudHtml(overview, {
+    selectedTopicId: "demo-app",
+    inspectorMode: "topic",
+    inspectorFilter: "focus",
+    recentCompletedByThread,
+  });
+
+  assert.match(slimHud, /mo-inspector-filter-bar/);
+  assert.doesNotMatch(slimHud, /empty-sub/, "empty subprojects must stay hidden in slim inspector");
+  assert.doesNotMatch(slimHud, /mo-subprojects-bar/, "single active subproject needs no tab bar");
+  assert.match(slimHud, /<details class="mo-inspector-details"[^>]*>/);
+  assert.doesNotMatch(slimHud, /<details class="mo-inspector-details"[^>]*\sopen(?:\s|>)/);
+
+  const listStart = slimHud.indexOf('<div class="mo-thread-list">');
+  const detailsStart = slimHud.indexOf('<details class="mo-inspector-details"');
+  const listSection = slimHud.slice(listStart, detailsStart);
+  assert.doesNotMatch(listSection, /mo-stage-pill/, "compact inspector rows omit inline stage pills");
+  assert.doesNotMatch(listSection, /曾改:/, "compact inspector rows omit inline footprint pills");
+
+  const pIdx = listSection.indexOf("待确认权限工单");
+  const lIdx = listSection.indexOf("运行中修复任务");
+  const rIdx = listSection.indexOf("新完成未继续会话");
+  const oIdx = listSection.indexOf("较早普通会话");
+  assert.ok(pIdx !== -1 && lIdx !== -1 && rIdx !== -1 && oIdx !== -1);
+  assert.ok(pIdx < lIdx && lIdx < rIdx && rIdx < oIdx, "attention threads must sort before normal threads");
+
+  const liveHud = renderTycoonHudHtml(overview, {
+    selectedTopicId: "demo-app",
+    inspectorMode: "topic",
+    inspectorFilter: "live",
+    recentCompletedByThread,
+  });
+  const liveList = liveHud.slice(liveHud.indexOf('<div class="mo-thread-list">'), liveHud.indexOf('<details class="mo-inspector-details"'));
+  assert.match(liveList, /运行中修复任务/);
+  assert.match(liveList, /待确认权限工单/);
+  assert.doesNotMatch(liveList, /较早普通会话/);
+
+  // 2D overview card keeps full metadata layout intact
+  const overview2d = renderMissionOverviewHtml(overview, { recentCompletedByThread });
+  assert.match(overview2d, /曾改:线上排查/);
+  assert.match(overview2d, /mo-stage-pill/);
+  assert.match(overview2d, /empty-sub/);
+});
+
+test("Windows drive-letter casing and extended prefix variants collapse into a single auto-discovered topic", async () => {
+  const dir = await mkdtemp(join(os.tmpdir(), "ac-mo-wincase-"));
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const hub = createMockHub([
+      { id: "codex:default:w1", provider: "codex", profileId: "default", cwd: "e:\\dev\\video-assets", title: "视频资产梳理", updatedAt: nowSec - 30 },
+      { id: "codex:default:w2", provider: "codex", profileId: "default", cwd: "E:\\dev\\video-assets\\", title: "原片索引检查", updatedAt: nowSec - 60 },
+      { id: "codex:default:w3", provider: "codex", profileId: "default", cwd: "E:\\Dev\\Video-Assets", title: "音频轨道合并", updatedAt: nowSec - 90 },
+      { id: "codex:default:w4", provider: "codex", profileId: "default", cwd: "\\\\?\\e:\\dev\\video-assets", title: "长路径转码验证", updatedAt: nowSec - 120 },
+    ]);
+    const service = new MissionOverviewService({
+      hub,
+      dataDir: dir,
+      projectValuePath: join(dir, "none.json"),
+      collectGitImpl: async () => null,
+      runAiImpl: async () => null,
+      inspectDiscoveryCwdImpl: async (cwd) => ({
+        exists: true,
+        resolvedCwd: cwd,
+        isGitRepo: true,
+        hasProjectMarker: true,
+        hasDocumentContent: true,
+      }),
+    });
+
+    const ov = await service.getOverview({ trigger: "view" });
+    const topics = ov.domains.flatMap((d) => d.topics);
+    assert.equal(topics.length, 1, `expected 1 deduplicated topic, got ${topics.map((t) => `${t.id}:${t.primaryCwd}`).join(", ")}`);
+    assert.equal(topics[0].primaryCwd, "E:\\dev\\video-assets");
+    assert.equal(topics[0].activeThreads.length, 4);
+    assert.equal(ov.unassignedActive.length, 0);
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
   }

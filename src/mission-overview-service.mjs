@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
+import { isLooseTaskCwd, matchTopicByAlias, resolveTaskTopic as resolveTaskTopicRule } from "./task-placement.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { defaultDataDir } from "./instance-identity.mjs";
-import { MemoryVault, getSection, parseTable, resolveVaultPath, today as vaultToday } from "./memory-vault.mjs";
+import { isValidProvider } from "./composite-id.mjs";
+import { MemoryVault, getSection, parseTable, resolveEffectiveVaultPath, today as vaultToday } from "./memory-vault.mjs";
 import {
   execFileCrossPlatform,
   killProcessTreeCrossPlatform,
@@ -53,6 +55,85 @@ function inferLandmarkForTopic(topic = {}, index = 0) {
   if (/(web|site|hub|docs|blog|seo)/.test(hay)) return "lighthouse";
   if (/(cli|tool|sdk|lib|plugin|engine|core)/.test(hay)) return "gears";
   return GENERIC_LANDMARK_CYCLE[index % GENERIC_LANDMARK_CYCLE.length];
+}
+
+function slimActiveThreadForHttp(th) {
+  if (!th || typeof th !== "object") return th;
+  const { assistantTail: _tail, ...rest } = th;
+  return rest;
+}
+
+function slimArchivedThreadForHttp(th) {
+  if (!th || typeof th !== "object") return th;
+  const out = {
+    id: th.id,
+    provider: th.provider,
+    profileId: th.profileId || "",
+    title: th.title || "新会话",
+    preview: String(th.preview || "").slice(0, 80),
+    cwd: th.cwd || "",
+    pinned: Boolean(th.pinned),
+    followUp: Boolean(th.followUp),
+    ...(th.followUpNote ? { followUpNote: th.followUpNote } : {}),
+    ...(th.followUpUpdatedAt ? { followUpUpdatedAt: th.followUpUpdatedAt } : {}),
+    updatedAt: th.updatedAt || 0,
+    live: Boolean(th.live),
+    pendingCount: Number(th.pendingCount) || 0,
+    queuedCount: Number(th.queuedCount) || 0,
+    topicId: th.topicId || "",
+    stage: th.stage || "",
+    assignmentSource: th.assignmentSource || "",
+    isCrossWorkspace: Boolean(th.isCrossWorkspace),
+    isMultiTaskSession: Boolean(th.isMultiTaskSession),
+    isSlice: Boolean(th.isSlice),
+  };
+  if (th.goalState) out.goalState = th.goalState;
+  if (th.lastError) out.lastError = th.lastError;
+  if (th.lastTurnStatus) out.lastTurnStatus = th.lastTurnStatus;
+  if (th.livePhase) out.livePhase = th.livePhase;
+  if (th.driftedFrom) out.driftedFrom = th.driftedFrom;
+  if (th.sliceFromTopicId) out.sliceFromTopicId = th.sliceFromTopicId;
+  if (th.sliceFromTopicName) out.sliceFromTopicName = th.sliceFromTopicName;
+  if (Array.isArray(th.allFootprints) && th.allFootprints.length) out.allFootprints = th.allFootprints;
+  if (Array.isArray(th.footprints) && th.footprints.length) out.footprints = th.footprints;
+  if (Array.isArray(th.secondaryTopicIds) && th.secondaryTopicIds.length) out.secondaryTopicIds = th.secondaryTopicIds;
+  return out;
+}
+
+export function slimOverviewForHttp(overview) {
+  if (!overview || typeof overview !== "object") return overview;
+  const domains = Array.isArray(overview.domains)
+    ? overview.domains.map((dom) => ({
+        ...dom,
+        topics: Array.isArray(dom?.topics)
+          ? dom.topics.map((tp) => ({
+              ...tp,
+              activeThreads: Array.isArray(tp?.activeThreads) ? tp.activeThreads.map(slimActiveThreadForHttp) : [],
+              archivedThreads: Array.isArray(tp?.archivedThreads) ? tp.archivedThreads.map(slimArchivedThreadForHttp) : [],
+            }))
+          : [],
+      }))
+    : overview.domains;
+  const unassignedActive = Array.isArray(overview.unassignedActive)
+    ? overview.unassignedActive.map(slimActiveThreadForHttp)
+    : overview.unassignedActive;
+  const radar = overview.radar && typeof overview.radar === "object"
+    ? {
+        ...overview.radar,
+        ...(Array.isArray(overview.radar.liveThreads)
+          ? { liveThreads: overview.radar.liveThreads.map(slimActiveThreadForHttp) }
+          : {}),
+        ...(Array.isArray(overview.radar.pendingThreads)
+          ? { pendingThreads: overview.radar.pendingThreads.map(slimActiveThreadForHttp) }
+          : {}),
+      }
+    : overview.radar;
+  return {
+    ...overview,
+    domains,
+    unassignedActive,
+    radar,
+  };
 }
 
 export const OVERVIEW_MODEL_OPTIONS = Object.freeze([
@@ -177,10 +258,23 @@ function normPath(p) {
   return normalizeWorkspacePath(String(p || "").trim());
 }
 
+function isWindowsStyleWorkspacePath(p = "") {
+  return /^[A-Za-z]:(?:\\|$)|^\\\\/.test(p);
+}
+
+function cwdCompareKey(p = "") {
+  const clean = normPath(p);
+  return isWindowsStyleWorkspacePath(clean) ? clean.toLowerCase() : clean;
+}
+
 function pathMatchesPrefix(targetPath, prefix) {
-  const cleanTarget = normPath(targetPath);
-  const cleanPrefix = normPath(prefix);
+  let cleanTarget = normPath(targetPath);
+  let cleanPrefix = normPath(prefix);
   if (!cleanTarget || !cleanPrefix) return false;
+  if (isWindowsStyleWorkspacePath(cleanTarget) || isWindowsStyleWorkspacePath(cleanPrefix)) {
+    cleanTarget = cleanTarget.toLowerCase();
+    cleanPrefix = cleanPrefix.toLowerCase();
+  }
   if (cleanTarget === cleanPrefix) return true;
   const sep = cleanPrefix.includes("\\") ? "\\" : "/";
   const normalizedPrefix = cleanPrefix.endsWith(sep) ? cleanPrefix : `${cleanPrefix}${sep}`;
@@ -204,6 +298,7 @@ export function isNonProjectDiscoveryCwd(cwd = "", existingTopics = []) {
   const tmpNorm = normPath(os.tmpdir());
   if (tmpNorm && (clean === tmpNorm || pathMatchesPrefix(clean, tmpNorm))) return true;
   const slash = clean.replace(/\\/g, "/");
+  if (/(?!^)\/{2,}/.test(slash)) return true;
   if (
     /^\/(?:private\/)?tmp(?:\/|$)/i.test(slash)
     || /^\/var\/tmp(?:\/|$)/i.test(slash)
@@ -216,10 +311,17 @@ export function isNonProjectDiscoveryCwd(cwd = "", existingTopics = []) {
   if (/^\/(?:Users|home)\/[^/]+$/i.test(slash) || /^[a-z]:\\Users\\[^\\]+$/i.test(clean)) {
     return true;
   }
+  if (
+    /(?:^|\/)(?:jobs|runs|worktrees|actors|scratch|tmp|temp|candidates|候选)\/[^/]+/i.test(slash)
+    || /\/Documents\/Codex(?:\/|$)/i.test(slash)
+    || /\/\d{4}-\d{2}-\d{2}\/[^/]+$/i.test(slash)
+  ) {
+    return true;
+  }
   for (const topic of Array.isArray(existingTopics) ? existingTopics : []) {
     for (const p of [topic?.primaryCwd, ...(topic?.cwdPrefixes || [])]) {
       const existingPath = normPath(p);
-      if (existingPath && existingPath !== clean && pathMatchesPrefix(existingPath, clean)) {
+      if (existingPath && cwdCompareKey(existingPath) !== cwdCompareKey(clean) && pathMatchesPrefix(existingPath, clean)) {
         return true;
       }
     }
@@ -831,15 +933,151 @@ function textsDivergeSemantically(firstText = "", currentTitle = "") {
   return hits <= 1;
 }
 
+const PROJECT_MARKER_NAMES = new Set([
+  ".git",
+  "package.json",
+  "cargo.toml",
+  "pyproject.toml",
+  "setup.py",
+  "requirements.txt",
+  "go.mod",
+  "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "pubspec.yaml",
+  "gemfile",
+  "composer.json",
+  "makefile",
+  "cmakelists.txt",
+  "project.config.json",
+  "manifest.json",
+  "agents.md",
+  "claude.md",
+  "readme.md",
+  "readme.zh-cn.md",
+  "readme.zh.md",
+  "readme.en.md",
+  "index.html",
+  "tsconfig.json",
+  "vite.config.ts",
+  "vite.config.js",
+  "deno.json",
+  "dockerfile",
+  "docker-compose.yml",
+  "docker-compose.yaml",
+  ".obsidian",
+  ".vscode",
+  ".idea",
+]);
+
+const AUTOMATED_SUBAGENT_PROMPT_RE = /^(?:Use your built-in image generation tool\b|\[AUTOMATED_SUBAGENT\])/i;
+
 export function isScratchNoiseCwd(cwd = "") {
   const clean = String(cwd || "").trim().replace(/\\/g, "/");
   if (!clean) return false;
   return (
     /\/private\/tmp\/claude-\d+\/.*\/scratchpad(?:\/|$)/i.test(clean)
     || /\/\.gemini\/antigravity\/brain\/[^/]+\/scratch(?:\/|$)/i.test(clean)
-    || /\/Claude\/scratch-workspaces\//i.test(clean)
+    || /\/Claude\/scratch[-/]workspaces\//i.test(clean)
     || /\/overview-worker(?:\/|$)/i.test(clean)
+    || /(?:^|\/)\.cache(?:\/|$)/i.test(clean)
+    || /\/Library\/(?:Application[ /]Support|Caches|Containers|Group Containers)(?:\/|$)/i.test(clean)
+    || /(?:^|\/)AppData\/(?:Local|Roaming)(?:\/|$)/i.test(clean)
+    || /(?:^|\/)\.(?:codex|claude|gemini)(?:\/|$)/i.test(clean)
+    || /\/\.config\/superpowers\/worktrees(?:\/|$)/i.test(clean)
+    || /\/scratchpad(?:\/|$)/i.test(clean)
   );
+}
+
+export function isAutomatedSubagentThread(thread = {}) {
+  const samples = [thread?.firstUserText, thread?.title, thread?.preview]
+    .map((s) => String(s || "").trim())
+    .filter(Boolean);
+  if (!samples.length) return false;
+  return samples.some((s) => AUTOMATED_SUBAGENT_PROMPT_RE.test(s));
+}
+
+function isShortOpaqueSlugFolder(folderName = "") {
+  const clean = String(folderName || "").trim();
+  if (!clean || /[\u4e00-\u9fff]/.test(clean)) return false;
+  return /^(?:[a-z]{1,2}|[a-z]{1,3}[-_]?\d{1,3}|(?:gen|run|job|tmp|temp|test|step|part|batch|iter|attempt|shot|scene|ep|v)[-_]?\d+)$/i.test(clean);
+}
+
+function isStopDiscoveryAncestor(cwd = "") {
+  const clean = normPath(cwd);
+  if (!clean || clean === "/") return true;
+  const homeNorm = normPath(os.homedir());
+  if (homeNorm && clean === homeNorm) return true;
+  const slash = clean.replace(/\\/g, "/");
+  if (/^\/(?:Users|home|Volumes)$/i.test(slash)) return true;
+  if (/^\/Volumes\/[^/]+$/i.test(slash)) return true;
+  if (/^\/(?:Users|home)\/[^/]+$/i.test(slash)) return true;
+  if (/^[a-z]:(?:\\|\/)?$/i.test(clean) || /^[a-z]:[\\/]Users[\\/][^\\/]+$/i.test(clean)) return true;
+  return false;
+}
+
+export async function inspectDiscoveryCwd(cwd = "") {
+  const clean = normPath(cwd);
+  if (!clean) {
+    return {
+      exists: false,
+      resolvedCwd: "",
+      isGitRepo: false,
+      hasProjectMarker: false,
+      hasDocumentContent: false,
+    };
+  }
+  const st = await stat(clean).catch(() => null);
+  if (!st?.isDirectory()) {
+    return {
+      exists: false,
+      resolvedCwd: clean,
+      isGitRepo: false,
+      hasProjectMarker: false,
+      hasDocumentContent: false,
+    };
+  }
+
+  let cur = clean;
+  for (let depth = 0; depth < 12; depth += 1) {
+    if (!cur || isStopDiscoveryAncestor(cur)) break;
+    const gitStat = await stat(join(cur, ".git")).catch(() => null);
+    if (gitStat) {
+      return {
+        exists: true,
+        resolvedCwd: normPath(cur),
+        isGitRepo: true,
+        hasProjectMarker: true,
+        hasDocumentContent: true,
+      };
+    }
+    const parent = normPath(dirname(cur));
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+
+  const entries = await readdir(clean).catch(() => []);
+  let hasProjectMarker = false;
+  let hasDocumentContent = false;
+  for (const rawName of entries) {
+    const low = String(rawName || "").toLowerCase();
+    if (!low) continue;
+    if (PROJECT_MARKER_NAMES.has(low)) {
+      hasProjectMarker = true;
+      break;
+    }
+    if (!hasDocumentContent && /\.(?:md|markdown|pdf|docx|xlsx)$/i.test(low) && !low.endsWith(".result.md")) {
+      hasDocumentContent = true;
+    }
+  }
+
+  return {
+    exists: true,
+    resolvedCwd: clean,
+    isGitRepo: false,
+    hasProjectMarker,
+    hasDocumentContent,
+  };
 }
 
 export function isInternalOverviewThread(thread = {}) {
@@ -848,7 +1086,7 @@ export function isInternalOverviewThread(thread = {}) {
 
 export function inferStageTag(thread = {}, topic = null) {
   const text = `${thread?.title || ""} ${thread?.preview || ""} ${thread?.firstUserText || ""} ${thread?.cwd || ""}`.toLowerCase();
-  if (/宣传片|动画|动效|视频制作|成片|分镜|角色卡|发布/.test(text)) return "媒体·动效";
+  if (/宣传片|动画|动效|视频制作|视频剪辑|成片|分镜|角色卡|视频发布|成片发布/.test(text)) return "媒体·动效";
   if (/tiktok|youtube|出海|外挂字幕|运营/.test(text)) return "出海运营";
   if (/支付|seo|推广|商业化|赞助|定价/.test(text)) return "商业化·推广";
   if (/排查|报错|挂了|离线|失败|bug|异常|修复/.test(text)) return "问题排查";
@@ -940,6 +1178,11 @@ export function detectSecondaryTopicIds(thread = {}, primaryTopicId = "", topics
     thread?.preview || "",
   ].join(" ");
   const cwd = normPath(thread?.cwd || "");
+  const sharedCwdCounts = new Map();
+  for (const tp of topics) {
+    const key = cwdCompareKey(tp?.primaryCwd || "");
+    if (key) sharedCwdCounts.set(key, (sharedCwdCounts.get(key) || 0) + 1);
+  }
 
   for (const topic of topics) {
     if (!topic?.id || topic.id === primaryTopicId) continue;
@@ -948,15 +1191,15 @@ export function detectSecondaryTopicIds(thread = {}, primaryTopicId = "", topics
       secondary.add(topic.id);
       continue;
     }
-    // If session ran inside a concrete topic repo (not generic home/drama shared dir), and history has relevant footprints
+    // If session ran inside a concrete topic repo (not a shared multi-topic directory), and history has relevant footprints
     if (
       topic.primaryCwd
-      && topic.id !== "domestic-drama"
+      && (sharedCwdCounts.get(cwdCompareKey(topic.primaryCwd)) || 0) <= 1
       && pathMatchesPrefix(cwd, topic.primaryCwd)
       && (Boolean(thread?.firstUserText) || Boolean(thread?.autoTitleIsDrift))
     ) {
       const earlyScore = scoreTextAgainstTopic(`${thread?.firstUserText || ""} ${thread?.autoTitle || ""}`, topic);
-      if (earlyScore >= 100 || (topic.id === "agent-control" && /语音|面板|主题|隧道|实例|voice|overview/i.test(historyCorpus))) {
+      if (earlyScore >= 100) {
         secondary.add(topic.id);
       }
     }
@@ -1062,13 +1305,13 @@ export const DISPATCH_PRIORITY_STRATEGIES = Object.freeze([
 
 export const DEFAULT_DISPATCH_PROVIDER_ORDER = Object.freeze(["antigravity", "claude", "codex", "grok"]);
 
-const DISPATCH_PROVIDER_NAMES = new Set(["codex", "claude", "antigravity", "grok", "qoder"]);
+const DISPATCH_PROVIDER_NAMES = new Set(["codex", "claude", "antigravity", "grok", "qoder", "zcode"]);
 
 function normalizeDispatchProvider(value) {
   const lower = String(value || "").trim().toLowerCase();
   if (!lower || lower === "auto") return "";
   if (lower === "agy") return "antigravity";
-  return DISPATCH_PROVIDER_NAMES.has(lower) ? lower : "";
+  return (DISPATCH_PROVIDER_NAMES.has(lower) || isValidProvider(lower)) ? lower : "";
 }
 
 export const TASK_DIFFICULTY_LABELS = Object.freeze({
@@ -1098,6 +1341,11 @@ const MODEL_TIERS_BY_PROVIDER = Object.freeze({
     balanced: { models: ["grok-4", "grok-4-fast"], effort: "medium" },
     fast: { models: ["grok-4-fast", "grok-3-mini"], effort: "low" },
   },
+  zcode: {
+    heavy: { models: ["zai/GLM-5.3", "zai/GLM-5.1", "zai/GLM-5"], effort: "high" },
+    balanced: { models: ["zai/GLM-5.3", "zai/GLM-5-Turbo"], effort: "medium" },
+    fast: { models: ["zai/GLM-5.3-Flash", "zai/GLM-5-Turbo"], effort: "low" },
+  },
 });
 
 export function normalizeDispatchPrefs(raw = {}) {
@@ -1107,12 +1355,12 @@ export function normalizeDispatchPrefs(raw = {}) {
     ? String(src.strategy).trim()
     : "adaptive";
   const incomingOrder = Array.isArray(src.providerOrder) ? src.providerOrder : [];
-  const validProviders = new Set(["antigravity", "claude", "codex", "grok", "qoder"]);
+  const validProviders = new Set(["antigravity", "claude", "codex", "grok", "qoder", "zcode"]);
   const seen = new Set();
   const providerOrder = [];
   for (const item of [...incomingOrder, ...DEFAULT_DISPATCH_PROVIDER_ORDER]) {
     const clean = String(item || "").trim().toLowerCase();
-    if (!clean || !validProviders.has(clean) || seen.has(clean)) continue;
+    if (!clean || (!validProviders.has(clean) && !isValidProvider(clean)) || seen.has(clean)) continue;
     seen.add(clean);
     providerOrder.push(clean);
   }
@@ -1452,14 +1700,19 @@ export class MissionOverviewService {
   #runAiImpl;
   #collectGitImpl;
   #readRepoMetaImpl;
+  #inspectDiscoveryCwdImpl;
+  #hasCustomInspectDiscoveryCwd;
   #env;
+  #now;
 
   #domains = [...DEFAULT_MISSION_DOMAINS];
   #topics = [...DEFAULT_MISSION_TOPICS];
   #ignoredCwds = [];
+  #dismissedTaskClusters = [];
   #domainsMtimeMs = 0;
   #vaultCardsCache = { at: 0, cards: [] };
   #repoMetaCache = new Map();
+  #cwdInspectCache = new Map();
   #lastRequestedLocale = "";
   #lastSyncDiscoverAt = 0;
   #sparksState = {
@@ -1492,6 +1745,11 @@ export class MissionOverviewService {
   };
   #loaded = false;
   #inFlightPromise = null;
+  #overviewInFlight = new Map();
+  #overviewCache = null;
+  // threadId → { topicId, cwd } from the latest overview; survives cache
+  // invalidation so task placement can use rule-based thread membership.
+  #threadMembership = new Map();
   #gitCache = new Map();
   #valueLedgerCache = { at: 0, byId: new Map(), byRoot: new Map() };
   #autoMetricsCache = { at: 0, byTopicId: new Map() };
@@ -1506,9 +1764,14 @@ export class MissionOverviewService {
     runAiImpl = null,
     collectGitImpl = null,
     readRepoMetaImpl = null,
+    inspectDiscoveryCwdImpl = null,
     env = process.env,
+    now = null,
     assistantOptions = {},
   } = {}) {
+    this.#now = typeof now === "function"
+      ? now
+      : (typeof assistantOptions?.now === "function" ? assistantOptions.now : () => Date.now());
     this.#hub = hub;
     this.#dataDir = dataDir;
     this.#overviewPath = resolve(dataDir, "mission-overview.json");
@@ -1523,15 +1786,15 @@ export class MissionOverviewService {
     this.#runAiImpl = typeof runAiImpl === "function" ? runAiImpl : null;
     this.#collectGitImpl = typeof collectGitImpl === "function" ? collectGitImpl : collectRepoGitSnapshot;
     this.#readRepoMetaImpl = typeof readRepoMetaImpl === "function" ? readRepoMetaImpl : readRepoMetadata;
+    this.#hasCustomInspectDiscoveryCwd = typeof inspectDiscoveryCwdImpl === "function";
+    this.#inspectDiscoveryCwdImpl = this.#hasCustomInspectDiscoveryCwd ? inspectDiscoveryCwdImpl : inspectDiscoveryCwd;
     this.#env = env;
     this.voiceService = null;
     this.assistant = new AssistantService({
       hub, dataDir, env,
-      getOverview: () => this.getOverview({ trigger: "assistant" }),
-      onJudged: () => {
-        if (!this.#broadcast) return;
-        void this.getOverview({ trigger: "assistant" }).then((overview) => this.#broadcast?.("overview_updated", overview)).catch(() => {});
-      },
+      getOverview: (opts = {}) => this.getOverview({ trigger: "assistant", ...opts }),
+      onJudged: () => this.#broadcastOverviewChanged("assistant_judged"),
+      onCacheInvalidate: () => this.#invalidateOverviewCache(),
       dispatchImpl: (opts) => this.dispatchTask(opts),
       ...assistantOptions,
       // Tests never reach a real model: without an injected runner there is no channel at all.
@@ -1539,9 +1802,32 @@ export class MissionOverviewService {
     });
   }
 
+  #invalidateOverviewCache() {
+    this.#overviewCache = null;
+  }
+
+  invalidateCache() {
+    this.#invalidateOverviewCache();
+  }
+
+  #broadcastOverviewChanged(reason = "updated", { invalidate = true } = {}) {
+    if (invalidate !== false) {
+      this.#invalidateOverviewCache();
+    }
+    if (!this.#broadcast) return;
+    this.#broadcast("overview_updated", {
+      invalidated: true,
+      reason,
+      updatedAt: Date.now(),
+    });
+  }
+
   async #ensureLoaded() {
     const normalizeIgnoredList = (list) => [
       ...new Set((Array.isArray(list) ? list : []).map((p) => normPath(p)).filter(Boolean)),
+    ];
+    const normalizeDismissedClusters = (list) => [
+      ...new Set((Array.isArray(list) ? list : []).map((k) => String(k || "").trim()).filter(Boolean)),
     ];
     if (this.#loaded) {
       try {
@@ -1555,6 +1841,7 @@ export class MissionOverviewService {
             this.#topics = rawDomains.topics;
           }
           this.#ignoredCwds = normalizeIgnoredList(rawDomains?.ignoredCwds);
+          this.#dismissedTaskClusters = normalizeDismissedClusters(rawDomains?.dismissedTaskClusters);
           this.#domainsMtimeMs = st.mtimeMs;
           this.#gitCache.clear();
           this.#autoMetricsCache.at = 0;
@@ -1576,6 +1863,7 @@ export class MissionOverviewService {
         this.#topics = rawDomains.topics;
       }
       this.#ignoredCwds = normalizeIgnoredList(rawDomains?.ignoredCwds);
+      this.#dismissedTaskClusters = normalizeDismissedClusters(rawDomains?.dismissedTaskClusters);
       this.#domainsMtimeMs = st?.mtimeMs || 0;
     } catch {
       // Fresh install with no mission-domains.json yet: keep topics empty so
@@ -1583,6 +1871,7 @@ export class MissionOverviewService {
       this.#domains = [...DEFAULT_MISSION_DOMAINS];
       this.#topics = [];
       this.#ignoredCwds = [];
+      this.#dismissedTaskClusters = [];
       this.#domainsMtimeMs = 0;
     }
 
@@ -1648,6 +1937,7 @@ export class MissionOverviewService {
       domains: this.#domains,
       topics: this.#topics,
       ignoredCwds: this.#ignoredCwds,
+      dismissedTaskClusters: this.#dismissedTaskClusters,
     }).catch(() => {});
     const st = await stat(this.#domainsPath).catch(() => null);
     if (st?.mtimeMs) this.#domainsMtimeMs = st.mtimeMs;
@@ -1657,7 +1947,8 @@ export class MissionOverviewService {
     if (!force && this.#vaultCardsCache.at > 0 && (Date.now() - this.#vaultCardsCache.at) < 60_000) {
       return this.#vaultCardsCache.cards;
     }
-    const root = await resolveVaultPath({ env: this.#env, dataDir: this.#dataDir }).catch(() => "");
+    const enabled = this.#hub?.getSettings?.()?.sharedMemoryEnabled !== false;
+    const root = await resolveEffectiveVaultPath({ env: this.#env, dataDir: this.#dataDir, enabled }).catch(() => "");
     if (!root) {
       this.#vaultCardsCache = { at: Date.now(), cards: [] };
       return [];
@@ -1725,7 +2016,11 @@ export class MissionOverviewService {
       const cwd = normPath(topic.primaryCwd);
       if (!cwd) return;
       const isSharedCwd = (cwdTopicCounts.get(cwd) || 0) > 1;
-      const scopedRaw = await readFile(resolve(cwd, `.agent-metrics.${topic.id}.json`), "utf8").catch(() => "");
+      const safeTopicId = /^[a-z0-9\u4e00-\u9fa5_-]{1,64}$/i.test(String(topic.id || "")) ? topic.id : "";
+      const scopedPath = safeTopicId ? resolve(cwd, `.agent-metrics.${safeTopicId}.json`) : "";
+      const scopedRaw = scopedPath && dirname(scopedPath) === resolve(cwd)
+        ? await readFile(scopedPath, "utf8").catch(() => "")
+        : "";
       if (scopedRaw) {
         try {
           const parsed = JSON.parse(scopedRaw);
@@ -1870,6 +2165,60 @@ export class MissionOverviewService {
     return value;
   }
 
+  async #inspectDiscoveryCwdCached(cwd, { force = false } = {}) {
+    const clean = normPath(cwd);
+    if (!clean) {
+      return {
+        exists: false,
+        resolvedCwd: "",
+        isGitRepo: false,
+        hasProjectMarker: false,
+        hasDocumentContent: false,
+      };
+    }
+    const hit = this.#cwdInspectCache.get(clean);
+    if (!force && hit && (Date.now() - hit.at) < 5 * 60 * 1000) {
+      return hit.value;
+    }
+    const value = await this.#inspectDiscoveryCwdImpl(clean).catch(() => ({
+      exists: false,
+      resolvedCwd: clean,
+      isGitRepo: false,
+      hasProjectMarker: false,
+      hasDocumentContent: false,
+    }));
+    this.#cwdInspectCache.set(clean, { at: Date.now(), value });
+    return value;
+  }
+
+  #qualifiesForAutoDiscovery({
+    cwd = "",
+    info = null,
+    threads = [],
+    vaultCard = null,
+    repoMeta = null,
+  } = {}) {
+    if (vaultCard) return true;
+    if (isNonProjectDiscoveryCwd(cwd, [])) return false;
+    const threadList = Array.isArray(threads) ? threads : [];
+    const hasHumanThread = threadList.length === 0
+      ? true
+      : threadList.some((t) => !isAutomatedSubagentThread(t));
+    if (info?.exists === true) {
+      if (info.hasProjectMarker) return true;
+      return Boolean(
+        hasHumanThread
+        && info.hasDocumentContent
+        && !isShortOpaqueSlugFolder(basename(cwd) || ""),
+      );
+    }
+    const allowMissingOnDisk = isTestRuntime(this.#env) || this.#hasCustomInspectDiscoveryCwd;
+    if (!allowMissingOnDisk) return false;
+    if (threadList.length > 0 && !hasHumanThread) return false;
+    if (isShortOpaqueSlugFolder(basename(cwd) || "") && !repoMeta?.zh && !repoMeta?.en) return false;
+    return true;
+  }
+
   #resolveThreadAssignment(thread, threadMeta = null) {
     const manualTopicId = String(threadMeta?.topicId || "").trim();
     if (manualTopicId && this.#topics.some((t) => t.id === manualTopicId)) {
@@ -1921,7 +2270,7 @@ export class MissionOverviewService {
     return Object.fromEntries(entries.filter(([, snap]) => Boolean(snap)));
   }
 
-  #buildIncubator(cleanThreads = [], nowSec = Math.floor(Date.now() / 1000)) {
+  #buildIncubator(cleanThreads = [], nowSec = Math.floor(this.#now() / 1000), displayLang = "") {
     const chilledSet = new Set(this.#sparksState.chilledIds || []);
     const activeEggs = [];
     const chilledEggs = [];
@@ -1933,13 +2282,14 @@ export class MissionOverviewService {
       const ageHours = Math.max(0, (nowSec - toEpochSeconds(sp.createdAt || nowSec)) / 3600);
       const fresh = sparkFreshnessMeta(ageHours);
       const tp = sp.topicId ? topicMap.get(sp.topicId) : null;
+      const tpName = tp ? pickTopicDisplayName(tp, displayLang) : "";
       const item = {
         id: sp.id,
         kind: "manual",
         title: sp.text,
-        pitch: tp ? `定向孵化至「${tp.name}」产线` : "随手记录的灵光火种，破壳即可自动派发工位",
+        pitch: tpName ? `定向孵化至「${tpName}」产线` : "随手记录的灵光火种，破壳即可自动派发工位",
         topicId: sp.topicId || "",
-        topicName: tp?.name || "待分配产线",
+        topicName: tpName || "待分配产线",
         primaryCwd: tp?.primaryCwd || "",
         threadId: "",
         createdAt: toEpochSeconds(sp.createdAt || nowSec),
@@ -1976,6 +2326,7 @@ export class MissionOverviewService {
       const tp = (aiHit?.topicId && topicMap.get(aiHit.topicId))
         || (ruleAssign.topicId && topicMap.get(ruleAssign.topicId))
         || null;
+      const tpName = tp ? pickTopicDisplayName(tp, displayLang) : "";
       const ageHours = ageSec / 3600;
       const fresh = sparkFreshnessMeta(ageHours);
       candidateThreads.push({
@@ -1984,7 +2335,7 @@ export class MissionOverviewService {
         title: aiHit?.title || compactHeadline(t.title || t.firstUserText || "未命名灵感会话", 28),
         pitch: aiHit?.pitch || compactHeadline(t.preview || t.firstUserText || "搁置中的探索对话，可一键唤醒继续推进", 44),
         topicId: tp?.id || "",
-        topicName: tp?.name || "独立探索新物种",
+        topicName: tpName || "独立探索新物种",
         primaryCwd: tp?.primaryCwd || t.cwd || "",
         threadId: t.id,
         createdAt: updatedSec,
@@ -2045,8 +2396,9 @@ export class MissionOverviewService {
     }));
   }
 
-  #assembleSnapshot(rawThreads = [], { gitSnapshots = {}, ledger = null, metricsMap = null, nowMs = Date.now() } = {}) {
+  #assembleSnapshot(rawThreads = [], { gitSnapshots = {}, ledger = null, metricsMap = null, nowMs = this.#now(), locale = "" } = {}) {
     const nowSec = Math.floor(nowMs / 1000);
+    const displayLang = this.#resolveEffectiveLocale(locale, rawThreads);
     const metaMap = typeof this.#hub?.listThreadsMeta === "function" ? this.#hub.listThreadsMeta() : {};
     const topicById = new Map(this.#topics.map((t) => [t.id, t]));
 
@@ -2097,6 +2449,9 @@ export class MissionOverviewService {
         preview: t.preview || "",
         cwd: t.cwd || "",
         pinned: Boolean(t.pinned),
+        followUp: Boolean(t.followUp),
+        followUpNote: t.followUpNote || "",
+        followUpUpdatedAt: Number(t.followUpUpdatedAt) || 0,
         updatedAt: toEpochSeconds(t.updatedAt),
         live: Boolean(t.live),
         livePhase: t.livePhase || "",
@@ -2144,7 +2499,7 @@ export class MissionOverviewService {
             stage: inferStageTag(t, secTopic),
             isSlice: true,
             sliceFromTopicId: assignment.topicId,
-            sliceFromTopicName: targetTopic?.name || "其他会话",
+            sliceFromTopicName: pickTopicDisplayName(targetTopic, displayLang) || "其他会话",
             footprints: fp.allLabels.slice(0, 3),
           });
         }
@@ -2178,9 +2533,11 @@ export class MissionOverviewService {
             bucket.archived.sort(sortByRecency);
             const primaryOnly = bucket.active.filter((t) => !t.isSlice);
             const sliceCount = bucket.active.length - primaryOnly.length;
+            const displayName = pickTopicDisplayName(topic, displayLang);
+            const topicForView = displayName === topic.name ? topic : { ...topic, name: displayName };
             const gitSnap = gitSnapshots[normPath(topic.primaryCwd)] || null;
             const cachedSummary = this.#cache.topicSummaries?.[topic.id] || null;
-            const fallbackSummary = buildFallbackTopicSummary(topic, bucket.active, gitSnap);
+            const fallbackSummary = buildFallbackTopicSummary(topicForView, bucket.active, gitSnap);
             const summary = cachedSummary?.progress
               ? {
                   progress: cachedSummary.progress,
@@ -2195,7 +2552,7 @@ export class MissionOverviewService {
             const queuedCount = primaryOnly.reduce((sum, t) => sum + (t.queuedCount || 0), 0);
             const latestUpdatedAt = bucket.active[0]?.updatedAt || bucket.archived[0]?.updatedAt || 0;
 
-            const pipeline = inferPipelineStage(topic, primaryOnly, gitSnap, cachedSummary);
+            const pipeline = inferPipelineStage(topicForView, primaryOnly, gitSnap, cachedSummary);
             const workerPods = buildWorkerPods(bucket.active);
             const valueEntry = (topic.ledgerId && ledger?.byId?.get(topic.ledgerId))
               || (topic.primaryCwd && ledger?.byRoot?.get(normPath(topic.primaryCwd)))
@@ -2210,7 +2567,7 @@ export class MissionOverviewService {
               ? this.#topics.filter((t) => normPath(t.primaryCwd) === topicCwdNorm).length
               : 0;
             const metricsFileName = sharedCwdCount > 1 ? `.agent-metrics.${topic.id}.json` : ".agent-metrics.json";
-            const syncPrompt = `请尽可能全面采集「${topic.name}」所有能拿到的重要业务与创收指标（包含变现/收入/付费、阅读/播放/流量、粉丝/订阅/Star、转化率/完播/留存、发布与待办规模等各维度，尽量采集全量明细不要遗漏，且只采集「${topic.name}」自身口径，勿混入同目录其他产线）；将最核心的 3~6 项指标标为 "primary":true 并排在最前，其余次级或分平台指标按重要程度依次排在后面（最多 20 项），按 {"topicId":"${topic.id}","updatedAt":"YYYY-MM-DD HH:mm","kpis":[{"key":"main","label":"指标名","value":"数值","delta":"趋势或统计口径","tone":"coin|growth|bounty|shield","primary":true}]} 格式写入 ${topic.primaryCwd || "项目目录"}/${metricsFileName}`;
+            const syncPrompt = `请尽可能全面采集「${displayName}」所有能拿到的重要业务与创收指标（包含变现/收入/付费、阅读/播放/流量、粉丝/订阅/Star、转化率/完播/留存、发布与待办规模等各维度，尽量采集全量明细不要遗漏，且只采集「${displayName}」自身口径，勿混入同目录其他产线）；将最核心的 3~6 项指标标为 "primary":true 并排在最前，其余次级或分平台指标按重要程度依次排在后面（最多 20 项），按 {"topicId":"${topic.id}","updatedAt":"YYYY-MM-DD HH:mm","kpis":[{"key":"main","label":"指标名","value":"数值","delta":"趋势或统计口径","tone":"coin|growth|bounty|shield","primary":true}]} 格式写入 ${topic.primaryCwd || "项目目录"}/${metricsFileName}`;
             const metrics = {
               kpis: Array.isArray(rawMetrics?.kpis) ? rawMetrics.kpis : [],
               updatedAt: rawMetrics?.updatedAt || "",
@@ -2296,6 +2653,7 @@ export class MissionOverviewService {
 
             return {
               ...topic,
+              name: displayName,
               landmark,
               yieldType,
               yieldLabel,
@@ -2346,7 +2704,7 @@ export class MissionOverviewService {
 
     const flatTopics = domainsOut.flatMap((d) => d.topics);
     const bossFocus = this.#buildBossFocus(flatTopics);
-    const incubator = this.#buildIncubator(cleanThreads, nowSec);
+    const incubator = this.#buildIncubator(cleanThreads, nowSec, displayLang);
 
     const radar = {
       liveThreads: activePoolForFingerprint.filter((t) => t.live).sort(sortByRecency),
@@ -2363,7 +2721,8 @@ export class MissionOverviewService {
       domains: domainsOut,
       topics: this.#topics.map((t) => ({
         id: t.id,
-        name: t.name,
+        name: pickTopicDisplayName(t, displayLang),
+        ...(t.names ? { names: t.names } : {}),
         domainId: t.domainId,
         primaryCwd: t.primaryCwd,
         yieldType: t.yieldType || "growth",
@@ -2373,6 +2732,7 @@ export class MissionOverviewService {
       pipelineStages: PIPELINE_STAGES,
       unassignedActive,
       unassignedArchivedCount: unassignedArchived.length,
+      dismissedTaskClusters: [...this.#dismissedTaskClusters],
       radar,
       meta: {
         lastSummarizedAt: this.#cache.lastSummarizedAt || 0,
@@ -2389,7 +2749,8 @@ export class MissionOverviewService {
     };
   }
 
-  async #syncDiscoveredTopics(rawThreads = [], { forceRescan = false, clearExisting = false } = {}) {
+  async #syncDiscoveredTopics(rawThreads = [], { forceRescan = false, clearExisting = false, locale = "" } = {}) {
+    const effectiveLocale = this.#resolveEffectiveLocale(locale, rawThreads);
     const hadTopicsBefore = !clearExisting && this.#topics.length > 0;
     if (clearExisting) {
       this.#topics = [];
@@ -2397,22 +2758,214 @@ export class MissionOverviewService {
     }
 
     const metaMap = typeof this.#hub?.listThreadsMeta === "function" ? this.#hub.listThreadsMeta() : {};
-    const nowSec = Math.floor(Date.now() / 1000);
+    const projectsMeta = typeof this.#hub?.listProjectsMeta === "function" ? (this.#hub.listProjectsMeta() || {}) : {};
+    const nowSec = Math.floor(this.#now() / 1000);
     const ignoredSet = clearExisting ? [] : this.#ignoredCwds;
     const isIgnored = (cwd) => ignoredSet.some((ign) => pathMatchesPrefix(cwd, ign));
     const vaultCards = await this.#readVaultProjectCards({ force: forceRescan });
 
-    const byCwd = new Map();
+    const matchVaultCardForCwd = (cwd, topicId = "") => {
+      const folderLower = (basename(cwd) || "").toLowerCase();
+      return vaultCards.find((card) => (
+        (topicId && card.topic && card.topic === topicId)
+        || card.cwds.some((c) => pathMatchesPrefix(cwd, c))
+        || (folderLower && card.topic && card.topic.toLowerCase() === folderLower)
+      )) || null;
+    };
+
+    const collectTopicAggKeys = (item = {}) => {
+      const keys = new Set();
+      for (const cand of [item.name, item.names?.zh, item.names?.en]) {
+        const k = canonicalProjectAggregateKey(cand);
+        if (k) keys.add(k);
+      }
+      return keys;
+    };
+
+    const mergeUniqueKeywords = (...lists) => {
+      const seen = new Set();
+      const out = [];
+      for (const list of lists) {
+        for (const item of Array.isArray(list) ? list : []) {
+          const clean = String(item || "").trim();
+          if (!clean) continue;
+          const low = clean.toLowerCase();
+          if (!seen.has(low)) {
+            seen.add(low);
+            out.push(low);
+          }
+        }
+      }
+      return out;
+    };
+
+    let existingChanged = Boolean(clearExisting);
+    if (!clearExisting && this.#topics.length) {
+      const candidateRetained = [];
+      for (const topic of this.#topics) {
+        if (topic?.autoDiscovered === true && topic.primaryCwd && isNonProjectDiscoveryCwd(topic.primaryCwd, [])) {
+          existingChanged = true;
+          continue;
+        }
+        candidateRetained.push(topic);
+      }
+
+      const retained = [];
+      for (const topic of candidateRetained) {
+        if (topic?.autoDiscovered === true && topic.primaryCwd) {
+          const cleanPrimary = normPath(topic.primaryCwd);
+          const card = matchVaultCardForCwd(cleanPrimary, topic.id);
+          if (!card) {
+            const info = await this.#inspectDiscoveryCwdCached(cleanPrimary, { force: forceRescan });
+            if (info.exists) {
+              const topicThreads = (Array.isArray(rawThreads) ? rawThreads : []).filter((th) => {
+                if (!th || th.archived || th.internal || metaMap[th.id]?.internal || isInternalOverviewThread(th)) return false;
+                const tc = normPath(th.cwd);
+                if (!tc) return false;
+                return (topic.primaryCwd && pathMatchesPrefix(tc, topic.primaryCwd))
+                  || (Array.isArray(topic.cwdPrefixes) && topic.cwdPrefixes.some((p) => pathMatchesPrefix(tc, p)));
+              });
+              const otherTopics = candidateRetained.filter((t) => t !== topic);
+              if (
+                !this.#qualifiesForAutoDiscovery({
+                  cwd: cleanPrimary,
+                  info,
+                  threads: topicThreads,
+                  vaultCard: null,
+                })
+                || (
+                  info.resolvedCwd
+                  && cwdCompareKey(info.resolvedCwd) !== cwdCompareKey(cleanPrimary)
+                  && isCwdCoveredByTopics(info.resolvedCwd, otherTopics)
+                )
+              ) {
+                existingChanged = true;
+                continue;
+              }
+            }
+          }
+        }
+        retained.push(topic);
+      }
+      this.#topics = retained;
+
+      for (const topic of this.#topics) {
+        if (topic?.autoDiscovered !== true) continue;
+        const cwd = normPath(topic.primaryCwd);
+        const card = cwd ? matchVaultCardForCwd(cwd, topic.id) : null;
+        const projectAlias = cwd ? String(projectsMeta?.[cwd]?.alias || "").trim() : "";
+        const repoMeta = cwd ? await this.#getRepoMetadataCached(cwd, { force: forceRescan }) : { zh: "", en: "", aliases: [] };
+        const topicThreads = (Array.isArray(rawThreads) ? rawThreads : []).filter((th) => {
+          if (!th || th.archived || th.internal || metaMap[th.id]?.internal || isInternalOverviewThread(th)) return false;
+          const tc = normPath(th.cwd);
+          if (!tc) return false;
+          return (topic.primaryCwd && pathMatchesPrefix(tc, topic.primaryCwd))
+            || (Array.isArray(topic.cwdPrefixes) && topic.cwdPrefixes.some((p) => pathMatchesPrefix(tc, p)));
+        });
+        const folderName = basename(cwd) || topic.name || topic.id;
+        const resolved = resolveLocalizedWorkspaceNames({
+          folderName,
+          vaultCard: card,
+          projectAlias,
+          repoMeta,
+          threads: topicThreads,
+          locale: effectiveLocale,
+        });
+        const prevNamesJson = JSON.stringify(topic.names || {});
+        const nextNamesJson = JSON.stringify(resolved.names || {});
+        const nextKeywords = mergeUniqueKeywords(
+          topic.keywords,
+          [folderName],
+          Object.values(resolved.names || {}),
+          resolved.aliases,
+          card?.keywords,
+          card?.aliases,
+        );
+        const kwChanged = JSON.stringify(topic.keywords || []) !== JSON.stringify(nextKeywords);
+        if (topic.name !== resolved.name || prevNamesJson !== nextNamesJson || kwChanged) {
+          topic.name = resolved.name;
+          if (Object.keys(resolved.names || {}).length) topic.names = resolved.names;
+          else delete topic.names;
+          topic.keywords = nextKeywords;
+          existingChanged = true;
+        }
+        if (card?.description && String(topic.description || "").startsWith("自动发现本地")) {
+          topic.description = card.description;
+          existingChanged = true;
+        }
+      }
+    }
+
+    const rawCandidateCwds = [];
+    const seenRawCandidateKeys = new Set();
     for (const t of Array.isArray(rawThreads) ? rawThreads : []) {
       if (!t || t.archived || t.internal || metaMap[t.id]?.internal || isInternalOverviewThread(t)) continue;
       const cwd = normPath(t.cwd);
       if (!cwd || isNonProjectDiscoveryCwd(cwd, this.#topics) || isCwdCoveredByTopics(cwd, this.#topics) || isIgnored(cwd)) {
         continue;
       }
-      let bucket = byCwd.get(cwd);
+      const cwdKey = cwdCompareKey(cwd);
+      if (!seenRawCandidateKeys.has(cwdKey)) {
+        seenRawCandidateKeys.add(cwdKey);
+        rawCandidateCwds.push(cwd);
+      }
+    }
+
+    const inspectByRawCwd = new Map();
+    if (rawCandidateCwds.length) {
+      const inspectResults = await Promise.all(
+        rawCandidateCwds.map(async (cwd) => [cwdCompareKey(cwd), await this.#inspectDiscoveryCwdCached(cwd, { force: forceRescan })]),
+      );
+      for (const [cwdKey, info] of inspectResults) {
+        inspectByRawCwd.set(cwdKey, info);
+      }
+    }
+
+    const byCwd = new Map();
+    for (const t of Array.isArray(rawThreads) ? rawThreads : []) {
+      if (!t || t.archived || t.internal || metaMap[t.id]?.internal || isInternalOverviewThread(t)) continue;
+      const rawCwd = normPath(t.cwd);
+      const rawInfo = rawCwd ? inspectByRawCwd.get(cwdCompareKey(rawCwd)) : null;
+      if (!rawCwd || !rawInfo) continue;
+
+      let effectiveCwd = rawCwd;
+      let effectiveInfo = rawInfo;
+      if (
+        rawInfo.exists
+        && rawInfo.resolvedCwd
+        && cwdCompareKey(rawInfo.resolvedCwd) !== cwdCompareKey(rawCwd)
+        && !isNonProjectDiscoveryCwd(rawInfo.resolvedCwd, this.#topics)
+      ) {
+        if (isCwdCoveredByTopics(rawInfo.resolvedCwd, this.#topics) || isIgnored(rawInfo.resolvedCwd)) {
+          continue;
+        }
+        effectiveCwd = normPath(rawInfo.resolvedCwd);
+        effectiveInfo = rawInfo.isGitRepo
+          ? {
+              exists: true,
+              resolvedCwd: effectiveCwd,
+              isGitRepo: true,
+              hasProjectMarker: true,
+              hasDocumentContent: true,
+            }
+          : await this.#inspectDiscoveryCwdCached(effectiveCwd, { force: forceRescan });
+      }
+
+      const effectiveKey = cwdCompareKey(effectiveCwd);
+      let bucket = byCwd.get(effectiveKey);
       if (!bucket) {
-        bucket = { cwd, threads: [], latestAt: 0, vaultCard: null, hasActiveWindow: false };
-        byCwd.set(cwd, bucket);
+        bucket = {
+          cwd: effectiveCwd,
+          extraCwds: [],
+          threads: [],
+          latestAt: 0,
+          vaultCard: null,
+          hasActiveWindow: false,
+          inspectInfo: effectiveInfo,
+        };
+        byCwd.set(effectiveKey, bucket);
+      } else if (!bucket.inspectInfo && effectiveInfo) {
+        bucket.inspectInfo = effectiveInfo;
       }
       bucket.threads.push(t);
       const upd = toEpochSeconds(t.updatedAt);
@@ -2426,10 +2979,11 @@ export class MissionOverviewService {
         if (!cwd || isNonProjectDiscoveryCwd(cwd, this.#topics) || isCwdCoveredByTopics(cwd, this.#topics) || isIgnored(cwd)) {
           continue;
         }
-        let bucket = byCwd.get(cwd);
+        const cwdKey = cwdCompareKey(cwd);
+        let bucket = byCwd.get(cwdKey);
         if (!bucket) {
-          bucket = { cwd, threads: [], latestAt: nowSec, vaultCard: card, hasActiveWindow: true };
-          byCwd.set(cwd, bucket);
+          bucket = { cwd, extraCwds: [], threads: [], latestAt: nowSec, vaultCard: card, hasActiveWindow: true, inspectInfo: null };
+          byCwd.set(cwdKey, bucket);
         } else if (!bucket.vaultCard) {
           bucket.vaultCard = card;
           bucket.hasActiveWindow = true;
@@ -2437,8 +2991,16 @@ export class MissionOverviewService {
       }
     }
 
-    this.#lastSyncDiscoverAt = Date.now();
-    if (!byCwd.size) return { changed: false, added: [] };
+    this.#lastSyncDiscoverAt = this.#now();
+    const finishOnlyExisting = async () => {
+      if (existingChanged) {
+        await this.#persistDomains();
+        this.#autoMetricsCache.at = 0;
+        return { changed: true, added: [] };
+      }
+      return { changed: false, added: [] };
+    };
+    if (!byCwd.size) return finishOnlyExisting();
 
     const keptBuckets = [];
     for (const bucket of byCwd.values()) {
@@ -2446,15 +3008,19 @@ export class MissionOverviewService {
         if (!bucket.vaultCard && !bucket.hasActiveWindow && bucket.threads.length < 2) continue;
       }
       if (!bucket.vaultCard && vaultCards.length) {
-        const folderLower = (basename(bucket.cwd) || "").toLowerCase();
-        bucket.vaultCard = vaultCards.find((card) => (
-          card.cwds.some((c) => pathMatchesPrefix(bucket.cwd, c))
-          || (folderLower && card.topic && card.topic.toLowerCase() === folderLower)
-        )) || null;
+        bucket.vaultCard = matchVaultCardForCwd(bucket.cwd);
+      }
+      if (!bucket.vaultCard && bucket.inspectInfo?.exists === true && !this.#qualifiesForAutoDiscovery({
+        cwd: bucket.cwd,
+        info: bucket.inspectInfo,
+        threads: bucket.threads,
+        vaultCard: null,
+      })) {
+        continue;
       }
       keptBuckets.push(bucket);
     }
-    if (!keptBuckets.length) return { changed: false, added: [] };
+    if (!keptBuckets.length) return finishOnlyExisting();
 
     // Merge child sub-directories into the shallowest uncovered parent candidate
     keptBuckets.sort((a, b) => (a.cwd.length - b.cwd.length) || (b.latestAt - a.latestAt));
@@ -2471,10 +3037,165 @@ export class MissionOverviewService {
       }
     }
 
-    const capacityLeft = Math.max(0, 80 - this.#topics.length);
-    if (!capacityLeft) return { changed: false, added: [] };
+    // Group sibling directories referencing the same memory vault card topic into one bucket
+    mergedBuckets.sort((a, b) => {
+      const aPrimary = a.vaultCard?.cwds?.[0] && normPath(a.cwd) === normPath(a.vaultCard.cwds[0]) ? 1 : 0;
+      const bPrimary = b.vaultCard?.cwds?.[0] && normPath(b.cwd) === normPath(b.vaultCard.cwds[0]) ? 1 : 0;
+      if (aPrimary !== bPrimary) return bPrimary - aPrimary;
+      return (b.latestAt - a.latestAt) || (b.threads.length - a.threads.length);
+    });
+    const vaultGrouped = [];
+    const byVaultTopic = new Map();
+    for (const bucket of mergedBuckets) {
+      const vTopic = String(bucket.vaultCard?.topic || "").trim();
+      if (!vTopic) {
+        vaultGrouped.push(bucket);
+        continue;
+      }
+      const existing = byVaultTopic.get(vTopic);
+      if (!existing) {
+        byVaultTopic.set(vTopic, bucket);
+        vaultGrouped.push(bucket);
+      } else {
+        existing.extraCwds.push(bucket.cwd, ...(bucket.extraCwds || []));
+        existing.threads.push(...bucket.threads);
+        if (bucket.latestAt > existing.latestAt) existing.latestAt = bucket.latestAt;
+        if (bucket.hasActiveWindow) existing.hasActiveWindow = true;
+      }
+    }
 
-    const sortedWorkspaces = mergedBuckets
+    // Resolve repository metadata and localized display names in parallel
+    await Promise.all(vaultGrouped.map(async (ws) => {
+      const folderName = basename(ws.cwd) || "workspace";
+      const projectAlias = String(projectsMeta?.[ws.cwd]?.alias || "").trim();
+      const repoMeta = await this.#getRepoMetadataCached(ws.cwd, { force: forceRescan });
+      ws.repoMeta = repoMeta;
+      ws.resolvedNames = resolveLocalizedWorkspaceNames({
+        folderName,
+        vaultCard: ws.vaultCard,
+        projectAlias,
+        repoMeta,
+        threads: ws.threads,
+        locale: effectiveLocale,
+      });
+      ws.aggKeys = collectTopicAggKeys(ws.resolvedNames);
+    }));
+
+    const qualifiedVaultGrouped = vaultGrouped.filter((ws) => this.#qualifiesForAutoDiscovery({
+      cwd: ws.cwd,
+      info: ws.inspectInfo,
+      threads: ws.threads,
+      vaultCard: ws.vaultCard,
+      repoMeta: ws.repoMeta,
+    }));
+
+    // Merge uncovered buckets into existing topics when sharing the same vault topic or canonical project name
+    const existingById = new Map(this.#topics.map((t) => [t.id, t]));
+    const existingByAggKey = new Map();
+    for (const topic of this.#topics) {
+      for (const k of collectTopicAggKeys(topic)) {
+        if (!existingByAggKey.has(k)) existingByAggKey.set(k, topic);
+      }
+    }
+    const remainingBuckets = [];
+    const mergedIncomingCwds = [];
+    for (const ws of qualifiedVaultGrouped) {
+      let target = (ws.vaultCard?.topic && existingById.get(ws.vaultCard.topic)) || null;
+      if (!target && ws.aggKeys.size) {
+        for (const k of ws.aggKeys) {
+          if (existingByAggKey.has(k)) {
+            target = existingByAggKey.get(k);
+            break;
+          }
+        }
+      }
+      if (target) {
+        const nextPrefixes = new Set([
+          ...(target.primaryCwd ? [normPath(target.primaryCwd)] : []),
+          ...(Array.isArray(target.cwdPrefixes) ? target.cwdPrefixes.map(normPath) : []),
+        ].filter(Boolean));
+        const incomingCwds = [
+          ws.cwd,
+          ...(ws.extraCwds || []),
+          ...(ws.vaultCard?.cwds || []).filter((c) => pathMatchesPrefix(c, ws.cwd) || (ws.extraCwds || []).some((e) => pathMatchesPrefix(c, e))),
+        ].map(normPath).filter(Boolean);
+        for (const c of incomingCwds) {
+          nextPrefixes.add(c);
+          mergedIncomingCwds.push(c);
+        }
+        target.cwdPrefixes = [...nextPrefixes];
+        target.keywords = mergeUniqueKeywords(
+          target.keywords,
+          [basename(ws.cwd)],
+          (ws.extraCwds || []).map((c) => basename(c)),
+          Object.values(ws.resolvedNames.names || {}),
+          ws.resolvedNames.aliases,
+          ws.vaultCard?.keywords,
+          ws.vaultCard?.aliases,
+        );
+        if (target.autoDiscovered === true) {
+          const mergedNames = {
+            ...(ws.resolvedNames.names || {}),
+            ...(target.names || {}),
+          };
+          if (Object.keys(mergedNames).length) {
+            target.names = mergedNames;
+            target.name = pickTopicDisplayName(target, effectiveLocale);
+          }
+        }
+        for (const k of collectTopicAggKeys(target)) {
+          if (!existingByAggKey.has(k)) existingByAggKey.set(k, target);
+        }
+        existingChanged = true;
+        continue;
+      }
+      remainingBuckets.push(ws);
+    }
+
+    // Aggregate new uncovered buckets that share a canonical project name
+    remainingBuckets.sort((a, b) => (b.latestAt - a.latestAt) || (b.threads.length - a.threads.length));
+    const aggregatedBuckets = [];
+    for (const ws of remainingBuckets) {
+      const match = ws.aggKeys.size
+        ? aggregatedBuckets.find((other) => [...ws.aggKeys].some((k) => other.aggKeys.has(k)))
+        : null;
+      if (match) {
+        match.extraCwds.push(ws.cwd, ...(ws.extraCwds || []));
+        match.threads.push(...ws.threads);
+        if (ws.latestAt > match.latestAt) match.latestAt = ws.latestAt;
+        if (ws.hasActiveWindow) match.hasActiveWindow = true;
+        if (!match.vaultCard && ws.vaultCard) match.vaultCard = ws.vaultCard;
+        for (const k of ws.aggKeys) match.aggKeys.add(k);
+        if (!match.resolvedNames.names.zh && ws.resolvedNames.names.zh) {
+          match.resolvedNames.names.zh = ws.resolvedNames.names.zh;
+        }
+        if (!match.resolvedNames.names.en && ws.resolvedNames.names.en) {
+          match.resolvedNames.names.en = ws.resolvedNames.names.en;
+        }
+        match.resolvedNames.aliases = [
+          ...new Set([
+            ...(match.resolvedNames.aliases || []),
+            ...(ws.resolvedNames.aliases || []),
+            basename(ws.cwd),
+          ].filter(Boolean)),
+        ].slice(0, 6);
+        match.resolvedNames.name = effectiveLocale === "zh"
+          ? (match.resolvedNames.names.zh || match.resolvedNames.names.en || match.resolvedNames.name)
+          : (match.resolvedNames.names.en || match.resolvedNames.names.zh || match.resolvedNames.name);
+      } else {
+        aggregatedBuckets.push(ws);
+      }
+    }
+
+    const capacityLeft = Math.max(0, 80 - this.#topics.length);
+    if (!capacityLeft || !aggregatedBuckets.length) {
+      if (!clearExisting && this.#ignoredCwds.length && mergedIncomingCwds.length) {
+        this.#ignoredCwds = this.#ignoredCwds.filter((ign) => !mergedIncomingCwds.some((c) => pathMatchesPrefix(c, ign)));
+      }
+      return finishOnlyExisting();
+    }
+
+    const sortedWorkspaces = aggregatedBuckets
       .sort((a, b) => (b.latestAt - a.latestAt) || (b.threads.length - a.threads.length))
       .slice(0, capacityLeft);
 
@@ -2499,7 +3220,7 @@ export class MissionOverviewService {
       const vaultDomain = ws.vaultCard?.domain ? this.#findDomainByQuery(ws.vaultCard.domain) : null;
       let domainId = vaultDomain?.id || "indie-lab";
       let yieldType = "growth";
-      const hay = `${folderName} ${ws.vaultCard?.name || ""} ${sampleText}`.toLowerCase();
+      const hay = `${folderName} ${ws.resolvedNames.name || ""} ${ws.resolvedNames.names?.zh || ""} ${ws.resolvedNames.names?.en || ""} ${ws.vaultCard?.name || ""} ${sampleText}`.toLowerCase();
       if (/(video|story|novel|script|media|design|content|drama|comic|manga|movie|audio|music|视频|小说|创作|漫剧|短剧|分镜|动画)/.test(hay)) {
         if (!vaultDomain) domainId = "drama-studio";
         yieldType = "coin";
@@ -2520,20 +3241,28 @@ export class MissionOverviewService {
           ? `自动发现本地仓库 · 近期：${recentTitles.join(" / ")}`
           : `自动发现本地工作区：${ws.cwd}`);
 
-      const kwSet = new Set([
-        folderName.toLowerCase(),
-        ...(ws.vaultCard?.keywords || []).map((k) => k.toLowerCase()),
-        ...(ws.vaultCard?.aliases || []).map((a) => a.toLowerCase()),
-      ].filter(Boolean));
-      const cwds = [...new Set([ws.cwd, ...(ws.vaultCard?.cwds || []).filter((c) => pathMatchesPrefix(c, ws.cwd))])];
+      const keywords = mergeUniqueKeywords(
+        [folderName],
+        (ws.extraCwds || []).map((c) => basename(c)),
+        Object.values(ws.resolvedNames.names || {}),
+        ws.resolvedNames.aliases,
+        ws.vaultCard?.keywords,
+        ws.vaultCard?.aliases,
+      );
+      const cwds = [...new Set([
+        ws.cwd,
+        ...(ws.extraCwds || []),
+        ...(ws.vaultCard?.cwds || []).filter((c) => pathMatchesPrefix(c, ws.cwd) || (ws.extraCwds || []).some((e) => pathMatchesPrefix(c, e))),
+      ].map(normPath).filter(Boolean))];
       const topicObj = {
         id,
         domainId,
-        name: ws.vaultCard?.name || folderName,
+        name: ws.resolvedNames.name,
+        ...(Object.keys(ws.resolvedNames.names || {}).length ? { names: ws.resolvedNames.names } : {}),
         description,
         primaryCwd: ws.cwd,
         cwdPrefixes: cwds,
-        keywords: [...kwSet],
+        keywords,
         yieldType,
         yieldLabel: YIELD_META[yieldType]?.label || "产线推进",
         ledgerId: "",
@@ -2546,8 +3275,11 @@ export class MissionOverviewService {
     });
 
     this.#topics = [...this.#topics, ...added];
-    if (!clearExisting && this.#ignoredCwds.length && added.length) {
-      const addedCwds = added.flatMap((t) => [t.primaryCwd, ...(t.cwdPrefixes || [])].filter(Boolean));
+    if (!clearExisting && this.#ignoredCwds.length && (added.length || mergedIncomingCwds.length)) {
+      const addedCwds = [
+        ...added.flatMap((t) => [t.primaryCwd, ...(t.cwdPrefixes || [])].filter(Boolean)),
+        ...mergedIncomingCwds,
+      ];
       this.#ignoredCwds = this.#ignoredCwds.filter((ign) => !addedCwds.some((c) => pathMatchesPrefix(c, ign)));
     }
     await this.#persistDomains();
@@ -2555,7 +3287,7 @@ export class MissionOverviewService {
     return { changed: true, added };
   }
 
-  async syncProjects({ clearExisting = false } = {}) {
+  async syncProjects({ clearExisting = false, locale = "" } = {}) {
     await this.#ensureLoaded();
     const listRes = typeof this.#hub?.listThreads === "function"
       ? await this.#hub.listThreads({ includeArchived: false, limit: 500 }).catch(() => ({ threads: [] }))
@@ -2564,9 +3296,11 @@ export class MissionOverviewService {
     const res = await this.#syncDiscoveredTopics(rawThreads, {
       forceRescan: true,
       clearExisting: Boolean(clearExisting),
+      locale,
     });
-    const overview = await this.getOverview({ trigger: "view", force: false });
-    if (this.#broadcast) this.#broadcast("overview_updated", overview);
+    this.#invalidateOverviewCache();
+    const overview = await this.getOverview({ trigger: "view", force: false, locale });
+    this.#broadcastOverviewChanged("sync_projects", { invalidate: false });
     return {
       ok: true,
       addedCount: res.added.length,
@@ -2575,33 +3309,63 @@ export class MissionOverviewService {
     };
   }
 
-  async getOverview({ trigger = "view", force = false } = {}) {
+  async getOverview({ trigger = "view", force = false, locale = "", allowCached = false } = {}) {
     await this.#ensureLoaded();
-    const listRes = typeof this.#hub?.listThreads === "function"
-      ? await this.#hub.listThreads({ includeArchived: false, limit: 500 })
-      : { threads: [] };
-    const rawThreads = await this.assistant.readThreadEvidence((listRes?.threads || []).filter((t) => !isInternalOverviewThread(t)));
-    await this.#syncDiscoveredTopics(rawThreads);
-
-    const [gitSnapshots, ledger, metricsMap] = await Promise.all([
-      this.#collectAllGitSnapshots({ force }),
-      this.#readProjectValueLedger(),
-      this.#collectAllTopicMetrics({ force }),
-    ]);
-    const snapshot = this.#assembleSnapshot(rawThreads, { gitSnapshots, ledger, metricsMap });
-
-    const nowMs = Date.now();
-    const cooldownMs = Number(this.#cache.cooldownMs) || this.#cooldownMs;
-    const expired = !this.#cache.lastSummarizedAt || (nowMs - this.#cache.lastSummarizedAt) >= cooldownMs;
-    const changed = snapshot.meta.activeFingerprint !== this.#cache.lastFingerprint;
-    const shouldRefresh = force || (trigger === "open" && expired && changed);
-
-    if (shouldRefresh && !this.#inFlightPromise) {
-      void this.triggerRefresh({ force, rawThreads, gitSnapshots }).catch(() => {});
-      snapshot.meta.summarizing = true;
+    const cacheKey = `${locale || ""}|${trigger === "open" ? "open" : "view"}`;
+    if (
+      allowCached
+      && !force
+      && this.#overviewCache
+      && (this.#now() - this.#overviewCache.at) < 5_000
+      && (!locale || this.#overviewCache.locale === locale)
+    ) {
+      return this.#overviewCache.value;
+    }
+    if (!force && this.#overviewInFlight.has(cacheKey)) {
+      return this.#overviewInFlight.get(cacheKey);
     }
 
-    return this.assistant.decorateOverview(snapshot);
+    const runPromise = (async () => {
+      const listRes = typeof this.#hub?.listThreads === "function"
+        ? await this.#hub.listThreads({ includeArchived: false, limit: 500 })
+        : { threads: [] };
+      const rawThreads = await this.assistant.readThreadEvidence((listRes?.threads || []).filter((t) => !isInternalOverviewThread(t)));
+      await this.#syncDiscoveredTopics(rawThreads, { locale });
+
+      const [gitSnapshots, ledger, metricsMap] = await Promise.all([
+        this.#collectAllGitSnapshots({ force }),
+        this.#readProjectValueLedger(),
+        this.#collectAllTopicMetrics({ force }),
+      ]);
+      const snapshot = this.#assembleSnapshot(rawThreads, { gitSnapshots, ledger, metricsMap, locale });
+
+      const nowMs = this.#now();
+      const cooldownMs = Number(this.#cache.cooldownMs) || this.#cooldownMs;
+      const expired = !this.#cache.lastSummarizedAt || (nowMs - this.#cache.lastSummarizedAt) >= cooldownMs;
+      const changed = snapshot.meta.activeFingerprint !== this.#cache.lastFingerprint;
+      const shouldRefresh = force || (trigger === "open" && expired && changed);
+
+      if (shouldRefresh && !this.#inFlightPromise) {
+        void this.triggerRefresh({ force, rawThreads, gitSnapshots }).catch(() => {});
+        snapshot.meta.summarizing = true;
+      }
+
+      const decorated = await this.assistant.decorateOverview(snapshot);
+      this.#overviewCache = { at: this.#now(), locale, value: decorated };
+      this.#rememberThreadMembership(decorated);
+      return decorated;
+    })();
+
+    if (!force) {
+      this.#overviewInFlight.set(cacheKey, runPromise);
+    }
+    try {
+      return await runPromise;
+    } finally {
+      if (this.#overviewInFlight.get(cacheKey) === runPromise) {
+        this.#overviewInFlight.delete(cacheKey);
+      }
+    }
   }
 
   async triggerRefresh({
@@ -2655,10 +3419,7 @@ export class MissionOverviewService {
         await this.#persistCache();
       } finally {
         this.#inFlightPromise = null;
-        if (this.#broadcast) {
-          const fresh = await this.getOverview({ trigger: "view", force: false }).catch(() => null);
-          if (fresh) this.#broadcast("overview_updated", fresh);
-        }
+        this.#broadcastOverviewChanged("refresh_completed");
       }
     })();
 
@@ -2775,8 +3536,9 @@ export class MissionOverviewService {
     }
     this.#cache.pinnedFocusIds = list.slice(0, 3);
     await this.#persistCache();
+    this.#invalidateOverviewCache();
     const overview = await this.getOverview({ trigger: "view", force: false });
-    if (this.#broadcast) this.#broadcast("overview_updated", overview);
+    this.#broadcastOverviewChanged("updated", { invalidate: false });
     return { ok: true, pinnedFocusIds: this.#cache.pinnedFocusIds, overview };
   }
 
@@ -2823,8 +3585,9 @@ export class MissionOverviewService {
       throw Object.assign(new Error(`未知灵感动作：${act}`), { status: 400 });
     }
 
+    this.#invalidateOverviewCache();
     const overview = await this.getOverview({ trigger: "view", force: false });
-    if (this.#broadcast) this.#broadcast("overview_updated", overview);
+    this.#broadcastOverviewChanged("updated", { invalidate: false });
     return { ok: true, overview };
   }
 
@@ -2859,8 +3622,9 @@ export class MissionOverviewService {
       excludedAgentKeys: Array.isArray(excludedAgentKeys) ? excludedAgentKeys : current.excludedAgentKeys,
     });
     await this.#persistCache();
+    this.#invalidateOverviewCache();
     const overview = await this.getOverview({ trigger: "view", force: false });
-    if (this.#broadcast) this.#broadcast("overview_updated", overview);
+    this.#broadcastOverviewChanged("updated", { invalidate: false });
     return { ok: true, dispatchPrefs: this.#cache.dispatchPrefs, overview };
   }
 
@@ -3734,8 +4498,9 @@ export class MissionOverviewService {
       await this.#persistSparks();
     }
 
+    this.#invalidateOverviewCache();
     const nextOverview = await this.getOverview({ trigger: "view", force: false });
-    if (this.#broadcast) this.#broadcast("overview_updated", nextOverview);
+    this.#broadcastOverviewChanged("updated", { invalidate: false });
     return {
       ok: true,
       confirmOnly: false,
@@ -4068,7 +4833,7 @@ export class MissionOverviewService {
         if (signal?.aborted) throw new Error("请求已取消");
         await new Promise((r) => setTimeout(r, 900));
         if (signal?.aborted) throw new Error("请求已取消");
-        const res = await this.#hub.readThread(tid, { limit: 4 }).catch(() => null);
+        const res = await this.#hub.readThread(tid, { limit: 4, passive: true }).catch(() => null);
         const turns = res?.thread?.turns || [];
         const lastTurn = turns[turns.length - 1];
         if (lastTurn && lastTurn.status && lastTurn.status !== "inProgress" && lastTurn.status !== "running") {
@@ -4089,6 +4854,95 @@ export class MissionOverviewService {
     }
   }
 
+  /**
+   * Project of a new main task, by the deterministic placement rule in
+   * task-placement.mjs. Session hints come from manual thread topics, AI
+   * assignments and the last overview's thread membership, in binding order.
+   */
+  #rememberThreadMembership(overview) {
+    const next = new Map();
+    for (const domain of overview?.domains || []) {
+      for (const topic of domain.topics || []) {
+        for (const thread of [...(topic.activeThreads || []), ...(topic.archivedThreads || [])]) {
+          if (thread?.id && !next.has(thread.id)) next.set(thread.id, { topicId: topic.id, cwd: thread.cwd || "" });
+        }
+      }
+    }
+    if (next.size) this.#threadMembership = next;
+  }
+
+  async resolveTaskTopic({ topicId = "", topicLocked = false, cwd = "", threadIds = [], title = "", goal = "" } = {}) {
+    await this.#ensureLoaded();
+    const metaMap = typeof this.#hub?.listThreadsMeta === "function" ? (this.#hub.listThreadsMeta() || {}) : {};
+    const membership = this.#threadMembership;
+    const threadHints = (Array.isArray(threadIds) ? threadIds : []).map((tid) => {
+      const meta = metaMap[tid] || {};
+      const known = membership.get(tid) || {};
+      return {
+        topicId: String(meta.topicId || this.#cache.assignments?.[tid]?.topicId || known.topicId || "").trim(),
+        cwd: String(meta.cwd || known.cwd || "").trim(),
+      };
+    });
+    return resolveTaskTopicRule({ topicId, topicLocked, cwd, threadHints, title, goal }, this.#topics);
+  }
+
+  async resolveExplicitTopicId(rawTopicId = "") {
+    await this.#ensureLoaded();
+    const clean = String(rawTopicId || "").trim();
+    if (!clean) return "";
+    if (this.#topics.some((t) => t.id === clean)) return clean;
+    return matchTopicByAlias(clean, this.#topics)?.id || "";
+  }
+
+  async enrichTopic(topicId, { keywords = [], cwdPrefixes = [] } = {}) {
+    await this.#ensureLoaded();
+    const cleanId = String(topicId || "").trim();
+    const topic = this.#topics.find((t) => t.id === cleanId);
+    if (!topic) {
+      throw Object.assign(new Error(`未知项目 ID：${cleanId}`), { status: 404 });
+    }
+    const nextKeywords = [
+      ...(Array.isArray(topic.keywords) ? topic.keywords : []),
+      ...(Array.isArray(keywords) ? keywords : []).map((k) => String(k || "").normalize("NFKC").toLowerCase().trim()).filter(Boolean),
+    ];
+    topic.keywords = [...new Set(nextKeywords)];
+    const validCwds = (Array.isArray(cwdPrefixes) ? cwdPrefixes : [])
+      .map((p) => normPath(p))
+      .filter((p) => p && !isLooseTaskCwd(p));
+    if (validCwds.length) {
+      topic.cwdPrefixes = [...new Set([...(Array.isArray(topic.cwdPrefixes) ? topic.cwdPrefixes : []).map((p) => normPath(p)).filter(Boolean), ...validCwds])];
+      if (!topic.primaryCwd) topic.primaryCwd = validCwds[0];
+      if (this.#ignoredCwds.length) {
+        this.#ignoredCwds = this.#ignoredCwds.filter((ign) => !validCwds.some((c) => pathMatchesPrefix(c, ign)));
+      }
+    }
+    topic.autoDiscovered = false;
+    await this.#persistDomains();
+    this.#autoMetricsCache.at = 0;
+    this.#invalidateOverviewCache();
+    const overview = await this.getOverview({ trigger: "view", force: false });
+    this.#broadcastOverviewChanged("updated", { invalidate: false });
+    return { ok: true, topic, overview };
+  }
+
+  async getDismissedTaskClusters() {
+    await this.#ensureLoaded();
+    return [...this.#dismissedTaskClusters];
+  }
+
+  async dismissTaskCluster(clusterKey = "") {
+    await this.#ensureLoaded();
+    const cleanKey = String(clusterKey || "").trim();
+    if (!cleanKey) throw Object.assign(new Error("缺少要忽略的方向标识"), { status: 400 });
+    if (!this.#dismissedTaskClusters.includes(cleanKey)) {
+      this.#dismissedTaskClusters.push(cleanKey);
+      await this.#persistDomains();
+    }
+    this.#invalidateOverviewCache();
+    this.#broadcastOverviewChanged("updated");
+    return { ok: true, dismissedTaskClusters: [...this.#dismissedTaskClusters] };
+  }
+
   async assignThreadTopic(threadId, topicId = "", stageTag = "") {
     await this.#ensureLoaded();
     if (!threadId) throw Object.assign(new Error("缺少 threadId"), { status: 400 });
@@ -4102,8 +4956,9 @@ export class MissionOverviewService {
       delete this.#cache.assignments[threadId];
       await this.#persistCache();
     }
+    this.#invalidateOverviewCache();
     const overview = await this.getOverview({ trigger: "view", force: false });
-    if (this.#broadcast) this.#broadcast("overview_updated", overview);
+    this.#broadcastOverviewChanged("updated", { invalidate: false });
     return { ok: true, overview };
   }
 
@@ -4122,7 +4977,11 @@ export class MissionOverviewService {
     await this.#ensureLoaded();
     const cleanName = String(name || "").trim();
     if (!cleanName) throw Object.assign(new Error("项目名称不能为空"), { status: 400 });
-    const topicId = String(id || "").trim()
+    const rawExplicitId = String(id || "").trim();
+    if (rawExplicitId && !/^[a-z0-9\u4e00-\u9fa5_-]{1,64}$/i.test(rawExplicitId)) {
+      throw Object.assign(new Error("项目 ID 格式无效，仅支持字母、数字、汉字、下划线与连字符"), { status: 400 });
+    }
+    const topicId = rawExplicitId
       || cleanName.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "-").replace(/^-+|-+$/g, "")
       || `topic-${Date.now()}`;
     const existingIdx = this.#topics.findIndex((t) => t.id === topicId);
@@ -4157,8 +5016,9 @@ export class MissionOverviewService {
     }
     await this.#persistDomains();
     this.#autoMetricsCache.at = 0;
+    this.#invalidateOverviewCache();
     const overview = await this.getOverview({ trigger: "view", force: false });
-    if (this.#broadcast) this.#broadcast("overview_updated", overview);
+    this.#broadcastOverviewChanged("updated", { invalidate: false });
     return { ok: true, topic: nextTopic, overview };
   }
 
@@ -4193,15 +5053,18 @@ export class MissionOverviewService {
     }
     await this.#persistMetrics();
     this.#autoMetricsCache.at = 0;
+    this.#invalidateOverviewCache();
     const overview = await this.getOverview({ trigger: "view", force: false });
-    if (this.#broadcast) this.#broadcast("overview_updated", overview);
+    this.#broadcastOverviewChanged("updated", { invalidate: false });
     return { ok: true, overview };
   }
 
   async #writeTopicContextMarkdown(topic, digestRecord) {
     const cwd = normPath(topic?.primaryCwd);
-    if (!cwd || !digestRecord?.summary) return "";
-    const filePath = resolve(cwd, `.agent-context.${topic.id}.md`);
+    const cleanTopicId = String(topic?.id || "").trim();
+    if (!cwd || !digestRecord?.summary || !/^[a-z0-9\u4e00-\u9fa5_-]{1,64}$/i.test(cleanTopicId)) return "";
+    const filePath = resolve(cwd, `.agent-context.${cleanTopicId}.md`);
+    if (dirname(filePath) !== resolve(cwd)) return "";
     const recentItems = Array.isArray(digestRecord.recentItems) ? digestRecord.recentItems : [];
     const lines = [
       `# ${topic.name} · 产线历史归档上下文`,
@@ -4256,8 +5119,10 @@ export class MissionOverviewService {
   // and writes them (facts / decisions / lessons / wip + a session ledger row) into the vault.
   // Returns null when no vault is configured; vault write errors propagate so nothing gets archived.
   async #distillArchiveToMemory({ topicCfg, targetTopic, candidates = [], preferredModel = "auto" }) {
-    const root = await resolveVaultPath({ env: this.#env, dataDir: this.#dataDir }).catch(() => "");
-    if (!root) return null;
+    const enabled = this.#hub?.getSettings?.()?.sharedMemoryEnabled !== false;
+    const root = await resolveEffectiveVaultPath({ env: this.#env, dataDir: this.#dataDir, enabled }).catch(() => "");
+    const vaultStat = root ? await stat(root).catch(() => null) : null;
+    if (!vaultStat?.isDirectory()) return null;
     const vault = new MemoryVault(root);
     const scope = topicCfg.id;
     await vault.ensureCard(scope, { name: topicCfg.name || targetTopic?.name || scope });
@@ -4268,7 +5133,7 @@ export class MissionOverviewService {
       if (budget <= 0) break;
       let body = "";
       if (typeof this.#hub?.readThread === "function") {
-        const res = await this.#hub.readThread(c.id, { limit: ARCHIVE_TRANSCRIPT_TURNS }).catch(() => null);
+        const res = await this.#hub.readThread(c.id, { limit: ARCHIVE_TRANSCRIPT_TURNS, passive: true }).catch(() => null);
         body = buildArchiveTranscript(res?.thread?.turns || [], { maxChars: Math.min(ARCHIVE_TRANSCRIPT_CHARS, budget) });
       }
       budget -= body.length;
@@ -4364,6 +5229,17 @@ export class MissionOverviewService {
     }
     report.files = [...files];
 
+    const compacted = await this.compactMemoryScope({
+      scope,
+      apply: true,
+      includeSemantic: true,
+      preferredModel,
+      vaultRoot: root,
+    }).catch(() => null);
+    if (compacted?.ok && (compacted.rules?.hasChanges || compacted.semantic)) {
+      report.compacted = compacted;
+    }
+
     const counts = [
       report.facts && `事实 ${report.facts}`,
       report.decisions && `决策 ${report.decisions}`,
@@ -4371,11 +5247,95 @@ export class MissionOverviewService {
       report.wip && `任务卡 ${report.wip}`,
       report.conflicts && `待裁决 ${report.conflicts}`,
       report.skipped && `已有跳过 ${report.skipped}`,
+      report.compacted?.semantic?.applied && `主卡已瘦身`,
     ].filter(Boolean).join("、");
     const head = distilled
       ? `已落记忆库（${scope}）：${counts || "本批无新增长期记忆"}；${report.sessions} 条会话已登记到「台账-会话」。`
       : `模型提炼不可用，仅把 ${report.sessions} 条会话登记到记忆库「台账-会话」（${scope}），可随时取消归档回看。`;
     return { summary: [head, plan.summary].filter(Boolean).join("\n"), report };
+  }
+
+  async #compactCardSemantically(vault, scope, { apply = true, preferredModel = "auto" } = {}) {
+    const promptInfo = await vault.buildSemanticCompactPrompt(scope)
+      .catch((err) => ({ error: err?.message || String(err) }));
+    if (!promptInfo?.prompt) {
+      return { scope, applied: false, error: promptInfo?.error || "生成语义压缩提示词失败" };
+    }
+    const aiRes = await this.#invokeLightweightModel(promptInfo.prompt, preferredModel || "auto")
+      .catch((err) => ({ error: err?.message || String(err) }));
+    if (!aiRes?.parsed || typeof aiRes.parsed !== "object" || !Array.isArray(aiRes.parsed.keepFacts)) {
+      return {
+        scope,
+        applied: false,
+        error: aiRes?.error || "轻量模型未返回有效的 keepFacts 压缩方案",
+      };
+    }
+    return vault.applySemanticCompactPlan(scope, aiRes.parsed, {
+      apply,
+      expectedHash: promptInfo.baseHash,
+    }).catch((err) => ({
+      scope,
+      applied: false,
+      error: err?.message || String(err),
+    }));
+  }
+
+  async compactMemoryScope({
+    scope = "",
+    apply = true,
+    includeSemantic = true,
+    forceSemantic = false,
+    preferredModel = "auto",
+    vaultRoot = "",
+  } = {}) {
+    const cleanScope = String(scope || "").trim();
+    if (!cleanScope) {
+      throw Object.assign(new Error("compactMemoryScope 需要指定 scope"), { status: 400 });
+    }
+    const enabled = this.#hub?.getSettings?.()?.sharedMemoryEnabled !== false;
+    const root = vaultRoot || await resolveEffectiveVaultPath({ env: this.#env, dataDir: this.#dataDir, enabled }).catch(() => "");
+    if (!root) return { ok: false, skipped: true, reason: "shared_memory_disabled" };
+    const st = await stat(root).catch(() => null);
+    if (!st?.isDirectory()) return { ok: false, skipped: true, reason: "vault_not_initialized" };
+
+    const vault = new MemoryVault(root);
+    const targetCardRel = vault.cardPath(cleanScope);
+    const rules = await vault.compactRules({ scope: cleanScope, apply });
+    const needsSemantic = forceSemantic || (rules.semanticCandidates || [])
+      .some((c) => c.rel === targetCardRel || c.scope === cleanScope);
+    let semantic = null;
+    if (includeSemantic && needsSemantic) {
+      semantic = await this.#compactCardSemantically(vault, cleanScope, { apply, preferredModel });
+    }
+    const semanticErrors = semantic?.error ? 1 : 0;
+    return { ok: true, scope: cleanScope, apply: Boolean(apply), rules, semantic, semanticErrors };
+  }
+
+  async compactMemoryVault({
+    apply = true,
+    includeSemantic = true,
+    preferredModel = "auto",
+    maxSemanticCards = 5,
+    vaultRoot = "",
+  } = {}) {
+    const enabled = this.#hub?.getSettings?.()?.sharedMemoryEnabled !== false;
+    const root = vaultRoot || await resolveEffectiveVaultPath({ env: this.#env, dataDir: this.#dataDir, enabled }).catch(() => "");
+    if (!root) return { ok: false, skipped: true, reason: "shared_memory_disabled" };
+    const st = await stat(root).catch(() => null);
+    if (!st?.isDirectory()) return { ok: false, skipped: true, reason: "vault_not_initialized" };
+
+    const vault = new MemoryVault(root);
+    const rules = await vault.compactRules({ apply });
+    const semantic = [];
+    if (includeSemantic && Array.isArray(rules.semanticCandidates) && rules.semanticCandidates.length) {
+      const limit = Math.max(1, Number(maxSemanticCards) || 5);
+      for (const cand of rules.semanticCandidates.slice(0, limit)) {
+        const res = await this.#compactCardSemantically(vault, cand.scope, { apply, preferredModel });
+        semantic.push(res);
+      }
+    }
+    const semanticErrors = semantic.filter((s) => s?.error).length;
+    return { ok: true, apply: Boolean(apply), rules, semantic, semanticErrors };
   }
 
   async archiveAndSummarizeTopic({
@@ -4416,7 +5376,7 @@ export class MissionOverviewService {
 
     const candidates = allUnarchivedForTopic
       .filter((t) => {
-        if (t.live || (t.pendingCount || 0) > 0 || t.pinned || t.goalState?.active) return false;
+        if (t.live || (t.pendingCount || 0) > 0 || t.pinned || t.followUp || t.goalState?.active) return false;
         if (explicitIdSet) return explicitIdSet.has(t.id);
         const updSec = Number(t.updatedAt) > 1e11 ? Math.floor(Number(t.updatedAt) / 1000) : Number(t.updatedAt || 0);
         const idleSec = updSec > 0 ? Math.max(0, nowSec - updSec) : minIdleSec;
@@ -4441,6 +5401,9 @@ export class MissionOverviewService {
     const existingDigest = this.#contextsStore.topics?.[cleanId] || null;
 
     if (confirmOnly) {
+      const enabled = this.#hub?.getSettings?.()?.sharedMemoryEnabled !== false;
+      const root = await resolveEffectiveVaultPath({ env: this.#env, dataDir: this.#dataDir, enabled }).catch(() => "");
+      const vaultStat = root ? await stat(root).catch(() => null) : null;
       return {
         ok: true,
         confirmOnly: true,
@@ -4449,7 +5412,7 @@ export class MissionOverviewService {
         staleDays: daysNum,
         candidates,
         existingDigest,
-        memoryVault: Boolean(await resolveVaultPath({ env: this.#env, dataDir: this.#dataDir }).catch(() => "")),
+        memoryVault: Boolean(vaultStat?.isDirectory()),
       };
     }
 
@@ -4523,8 +5486,9 @@ export class MissionOverviewService {
     this.#contextsStore.topics[cleanId] = nextDigest;
     await this.#persistContexts();
 
+    this.#invalidateOverviewCache();
     const nextOverview = await this.getOverview({ trigger: "view", force: false });
-    if (this.#broadcast) this.#broadcast("overview_updated", nextOverview);
+    this.#broadcastOverviewChanged("updated", { invalidate: false });
     return {
       ok: true,
       confirmOnly: false,
@@ -4564,8 +5528,9 @@ export class MissionOverviewService {
       this.#contextsStore.topics[cleanId] = nextDigest;
       await this.#persistContexts();
     }
+    this.#invalidateOverviewCache();
     const overview = await this.getOverview({ trigger: "view", force: false });
-    if (this.#broadcast) this.#broadcast("overview_updated", overview);
+    this.#broadcastOverviewChanged("updated", { invalidate: false });
     return { ok: true, digest: this.#contextsStore.topics[cleanId] || null, overview };
   }
 
@@ -4573,9 +5538,10 @@ export class MissionOverviewService {
     const raw = String(query || "").trim().replace(/^[「"'【]+|[」"'】]+$/g, "").trim();
     if (!raw) return null;
     const low = raw.toLowerCase();
+    const namesOf = (t) => [t.name, t.names?.zh, t.names?.en].map((s) => String(s || "").trim().toLowerCase()).filter(Boolean);
     return (
-      this.#topics.find((t) => t.id.toLowerCase() === low || t.name.toLowerCase() === low)
-      || this.#topics.find((t) => t.name.toLowerCase().includes(low) || low.includes(t.name.toLowerCase()))
+      this.#topics.find((t) => t.id.toLowerCase() === low || namesOf(t).some((n) => n === low))
+      || this.#topics.find((t) => namesOf(t).some((n) => n.includes(low) || low.includes(n)))
       || null
     );
   }
@@ -4786,6 +5752,7 @@ export class MissionOverviewService {
     confirmOnly = true,
     operations = null,
     preferredModel = "auto",
+    locale = "",
   } = {}) {
     await this.#ensureLoaded();
     const cleanInstruction = String(instruction || "").trim();
@@ -4851,6 +5818,7 @@ export class MissionOverviewService {
         const t = this.#topics.find((item) => item.id === op.topicId);
         if (t) {
           t.name = op.toName;
+          delete t.names;
           t.autoDiscovered = false;
           applied.push(op);
         }
@@ -4874,7 +5842,10 @@ export class MissionOverviewService {
           const src = this.#topics[srcIdx];
           tgt.cwdPrefixes = [...new Set([...(tgt.cwdPrefixes || []), ...(src.cwdPrefixes || []), ...(src.primaryCwd ? [src.primaryCwd] : [])])];
           tgt.keywords = [...new Set([...(tgt.keywords || []), ...(src.keywords || []), src.name.toLowerCase()])];
-          if (op.newName) tgt.name = op.newName;
+          if (op.newName) {
+            tgt.name = op.newName;
+            delete tgt.names;
+          }
           tgt.autoDiscovered = false;
           this.#topics.splice(srcIdx, 1);
           applied.push(op);
@@ -4900,14 +5871,16 @@ export class MissionOverviewService {
         await this.#syncDiscoveredTopics(rawThreads, {
           forceRescan: true,
           clearExisting: Boolean(op.clearExisting),
+          locale,
         });
         applied.push(op);
       }
     }
 
     await this.#persistDomains();
-    const overview = await this.getOverview({ trigger: "view", force: true });
-    if (this.#broadcast) this.#broadcast("overview_updated", overview);
+    this.#invalidateOverviewCache();
+    const overview = await this.getOverview({ trigger: "view", force: true, locale });
+    this.#broadcastOverviewChanged("updated", { invalidate: false });
     return {
       ok: true,
       pendingConfirmation: false,

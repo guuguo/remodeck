@@ -2,7 +2,7 @@
 
 # RemoDeck
 
-> *（原 Agent Control）* 在電腦與手機上統一檢視 **Codex**、**Claude Code**、**Antigravity** 與 **Grok** 的任務進度、隨時續跑對話與核准權限 —— 一行指令裝好即用，不改動原工具的任何設定與資料庫。
+> *（原 Agent Control）* 在電腦與手機上統一檢視 **Codex**、**Claude Code**、**Antigravity**、**Grok**、**Qoder** 與 **ZCode** 的任務進度、隨時續跑對話與核准權限 —— 一行指令裝好即用，不改動原工具的任何設定與資料庫。
 
 <p align="center">
   <img src="docs/tutorial/01-desktop-console.png" alt="Agent Control 桌面端主控制台" width="760" />
@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/guuguo/remodeck/main/install.sh | b
 
 ## ✨ 核心功能
 
-- **多帳號與多引擎總控**：自動區分多個 Codex 帳號與額度，並整合 Claude Code / Antigravity / Grok 工作階段。
+- **多帳號與多引擎總控**：自動區分多個 Codex 帳號與額度，並整合 Claude Code / Antigravity / Grok / Qoder / ZCode 工作階段。
 - **手機掃碼遠端核准**：離開座位也能即時查看程式碼 Diff、批核權限、中斷或排隊派發下一條指令。
 - **5 種遠端方案自由切換**：Cloudflare 免費臨時通道（預設）、Tailscale Funnel（免費固定 `*.ts.net`）、Cloudflare Named Tunnel、Docker / Sealos 自託管中繼、僅限本機。
 - **免持語音總控**：支援 VAD 自動斷句、打斷與背景任務完成/待核准語音播報。

@@ -22,12 +22,14 @@ import {
   extractCodexRolloutMessages,
   extractGrokChatMessages,
   extractMatchSnippet,
+  extractMessagesForDescriptor,
   normalizeIndexedMessageText,
   scanAntigravityProfileFiles,
   scanClaudeProfileFiles,
   scanCodexProfileFiles,
   scanGrokProfileFiles,
   scanQoderThreads,
+  scanZCodeProfileSessions,
 } from "../src/search-extractors.mjs";
 import { SearchIndexService } from "../src/search-index.mjs";
 import { createAgentControlServer } from "../src/server.mjs";
@@ -279,6 +281,27 @@ test("search-extractors clean noise, deduplicate turns, and enforce message caps
   assert.equal(qoderDescs.length, 1);
   assert.equal(qoderDescs[0].inlineMessages.length, 2);
 
+  // 5b) ZCode SQLite sessions
+  const zcodeHome = resolve(root, "zcode-home");
+  await mkdir(resolve(zcodeHome, "cli", "db"), { recursive: true });
+  const zDb = new DatabaseSync(resolve(zcodeHome, "cli", "db", "db.sqlite"));
+  zDb.exec(`
+    CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, slug TEXT NOT NULL, directory TEXT NOT NULL, path TEXT, title TEXT NOT NULL, version TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, time_archived INTEGER, task_type TEXT NOT NULL DEFAULT 'interactive');
+    CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL, sequence INTEGER);
+    CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL, sequence INTEGER);
+  `);
+  zDb.prepare(`INSERT INTO session (id, project_id, slug, directory, path, title, version, time_created, time_updated, task_type) VALUES ('sess_z1', 'p', 's', '/Users/alice/z-proj', '/Users/alice/z-proj', 'ZCode 构建排查', '1', 1700000000000, 1700000300000, 'interactive')`).run();
+  zDb.prepare(`INSERT INTO message (id, session_id, time_created, time_updated, data, sequence) VALUES ('zm1', 'sess_z1', 1700000000000, 1700000000000, '{"role":"user"}', 1)`).run();
+  zDb.prepare(`INSERT INTO part (id, message_id, session_id, time_created, time_updated, data, sequence) VALUES ('zp1', 'zm1', 'sess_z1', 1700000000000, 1700000000000, '{"type":"text","text":"核查 ZCode 协议参数"}', 1)`).run();
+  zDb.close();
+  const zcodeDescs = await scanZCodeProfileSessions({ provider: "zcode", profileId: "default", home: zcodeHome });
+  assert.equal(zcodeDescs.length, 1);
+  assert.equal(zcodeDescs[0].provider, "zcode");
+  const zcodeExtracted = await extractMessagesForDescriptor(zcodeDescs[0]);
+  assert.equal(zcodeExtracted.skip, false);
+  assert.equal(zcodeExtracted.messages.length, 1);
+  assert.equal(zcodeExtracted.messages[0].body, "核查 ZCode 协议参数");
+
   // 6) Normalization, 4000-char cap, 200-message cap, and snippet extraction
   const longText = "x".repeat(5000);
   assert.equal(normalizeIndexedMessageText(longText).length, MAX_MESSAGE_CHARS);
@@ -366,10 +389,35 @@ test("SearchIndexService indexes incrementally in worker, handles short CJK / mu
   assert.equal(shortZh.hits[0].searchMatch.matchRole, "user");
   assert.ok(shortZh.hits[0].searchMatch.matchSnippet.includes("订单"));
 
-  // Case-insensitive English search
+  // Case-insensitive English search (both sync and off-thread FTS5 async worker)
   const wsHits = service.search({ query: "websocket" });
   assert.equal(wsHits.hits.length, 1);
   assert.equal(wsHits.hits[0].thread.id, "codex:default:c1");
+  const wsAsyncHits = await service.searchAsync({ query: "websocket" });
+  assert.equal(wsAsyncHits.hits.length, 1);
+  assert.equal(wsAsyncHits.hits[0].thread.id, "codex:default:c1");
+
+  // >=3-char CJK FTS5 trigram + special chars + 2-char fallback via searchAsync
+  const zh3Async = await service.searchAsync({ query: "风控策略" });
+  assert.equal(zh3Async.hits.length, 1);
+  assert.equal(zh3Async.hits[0].thread.id, "codex:default:c2");
+  const shortZhAsync = await service.searchAsync({ query: "订单" });
+  assert.equal(shortZhAsync.hits.length, 1);
+  assert.equal(shortZhAsync.hits[0].thread.id, "codex:default:c2");
+  const pctAsync = await service.searchAsync({ query: "100%" });
+  assert.equal(pctAsync.hits.length, 1);
+  assert.equal(pctAsync.hits[0].thread.id, "codex:default:c1");
+
+  // Verify FTS5 trigram virtual table & schema_version=2 are present on disk
+  const inspectDb = new DatabaseSync(resolve(dataDir, "search-index.sqlite"), { readOnly: true });
+  try {
+    const schemaRow = inspectDb.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
+    assert.equal(schemaRow?.value, "2");
+    const ftsRow = inspectDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'indexed_messages_fts'").get();
+    assert.equal(ftsRow?.name, "indexed_messages_fts");
+  } finally {
+    inspectDb.close();
+  }
 
   // Multi-word AND across project alias + body text across messages
   const crossHits = service.search({
@@ -421,6 +469,8 @@ test("SearchIndexService indexes incrementally in worker, handles short CJK / mu
   const fourthSync = await service.syncNow();
   assert.equal(fourthSync.removedCount, 1);
   assert.equal(service.search({ query: "订单" }).hits.length, 0);
+  assert.equal((await service.searchAsync({ query: "订单" })).hits.length, 0);
+  assert.equal((await service.searchAsync({ query: "风控策略" })).hits.length, 0);
 
   await service.close();
 });
@@ -467,6 +517,7 @@ test("HTTP GET /api/threads/search searches history content, honors live rename 
       AGENT_CONTROL_CLAUDE_CONFIG_DIRS: JSON.stringify([{ id: "default", label: "Claude 默认", home: claudeDir }]),
       AGENT_CONTROL_AGY_APP_DATA_DIRS: JSON.stringify([{ id: "cli", label: "Antigravity CLI", home: agyDir, profileType: "cli" }]),
       AGENT_CONTROL_GROK_HOMES: JSON.stringify([{ id: "default", label: "Grok 默认", home: grokDir }]),
+      AGENT_CONTROL_ZCODE_HOME: resolve(root, "zcode"),
     },
   });
   await srv.start();

@@ -40,15 +40,21 @@ import {
   renderCustomSelectTriggerInnerHtml,
 } from "../public/custom-select.js";
 import {
+  composePromptWithAttachedFiles,
   computeScaledDimensions,
   estimateDataUrlBytes,
   formatByteSize,
+  isComposerImageFile,
+  partitionSelectedFiles,
   shouldKeepOriginalImageDataUrl,
   validateImageBatchBudget,
 } from "../public/image-attachment.js";
+import { translateText } from "../public/i18n.js";
 import {
   capOversizedThreadInlineImages,
   capOversizedThreadToolOutputs,
+  compactThreadProcessItems,
+  offloadOversizedThreadInlineImages,
   sanitizeEventForSse,
   summarizeQueuedTurnEntry,
 } from "../src/provider-hub.mjs";
@@ -60,10 +66,12 @@ import {
   compactProfileChipText,
   compactThreadSourceChip,
   ensurePreferredModelInList,
+  filterVisibleProfiles,
   findFailoverCandidateProfile,
   formatProfileIdentityHint,
   formatQuotaResetRelative,
   formatTokensPerSec,
+  matchClaudeApiPreset,
   normalizeUiPermissionMode,
   permissionModeDisplayLabel,
   permissionVisualMeta,
@@ -80,6 +88,7 @@ import {
   renderQuotaOverviewHtml,
   resolveDistinctProfileChipText,
   resolveModelsForProvider,
+  resolveVisibleProviderOrder,
   resolveVisibleTelemetryKeys,
   sortProfilesByAvailability,
   summarizeTelemetryMobileBadge,
@@ -105,6 +114,7 @@ import {
 } from "../public/markdown.js";
 import {
   THREAD_EXPAND_STEP,
+  applyBatchRangeSelection,
   buildProjectGroups,
   compactThreadErrorSummary,
   computeProjectGroupSelectionState,
@@ -119,6 +129,7 @@ import {
   renderProjectBoardHtml,
   renderProjectTaskStripHtml,
   renderSidebarThreadListHtml,
+  resolveBatchDragRowId,
   resolveProjectGroupCollapsed,
   suggestFocusProjects,
 } from "../public/project-board.js";
@@ -586,6 +597,8 @@ test("model fallback selector and turbo permission helpers never leave UI select
 
   const preserved = ensurePreferredModelInList(claudeFallback, "claude", "claude-opus-5-6");
   assert.equal(preserved[0]?.id, "claude-opus-5-6");
+  const preservedCustomApi = ensurePreferredModelInList(claudeFallback, "claude", "deepseek-chat");
+  assert.equal(preservedCustomApi[0]?.id, "deepseek-chat");
   const rejectedCrossClaude = ensurePreferredModelInList(claudeFallback, "claude", "gpt-5.4");
   assert.equal(rejectedCrossClaude.some((m) => m.id === "gpt-5.4"), false);
   const codexFallback = resolveModelsForProvider({}, [], "codex");
@@ -985,6 +998,27 @@ test("dual Claude instances, selectable telemetry picker, identity hints, and mo
   });
   assert.deepEqual(upgradedVisible, ["codex:default", "codex:codex", "claude:default", "claude:claude-hotmail"]);
 
+  // Hidden instances & providers in telemetry prefs are also excluded from agent/profile selection lists.
+  const hiddenPrefs = {
+    selectedKeys: ["codex:default", "claude:default", "antigravity:desktop"],
+    knownKeys: ["codex:default", "codex:codex", "claude:default", "claude:claude-hotmail", "antigravity:desktop", "grok:work", "grok:default"],
+  };
+  assert.deepEqual(
+    filterVisibleProfiles(profiles, hiddenPrefs).map((p) => p.key),
+    ["antigravity:desktop", "antigravity:cli", "codex:default", "claude:default"],
+  );
+  assert.deepEqual(
+    resolveVisibleProviderOrder(profiles, hiddenPrefs),
+    ["antigravity", "codex", "claude", "qoder", "zcode"],
+  );
+  const filteredProviderPills = renderProviderPillsHtml({
+    selectedProvider: "codex",
+    profiles,
+    visiblePrefs: hiddenPrefs,
+  });
+  assert.match(filteredProviderPills, /data-select-provider="codex"/);
+  assert.doesNotMatch(filteredProviderPills, /data-select-provider="grok"/);
+
   const telemetry = {
     updatedAt: nowSec,
     byProvider: {
@@ -1339,6 +1373,9 @@ test("compact mobile visual helpers and index.html preserve all existing IDs and
 
   assert.equal(normalizeProjectCwd("C:\\dev\\agent-control\\"), "C:\\dev\\agent-control");
   assert.equal(normalizeProjectCwd("C:/"), "C:\\");
+  assert.equal(normalizeProjectCwd("e:\\dev\\my-app\\"), "E:\\dev\\my-app");
+  assert.equal(normalizeProjectCwd("e:/"), "E:\\");
+  assert.equal(normalizeProjectCwd("\\\\?\\e:\\dev\\my-app"), "E:\\dev\\my-app");
   assert.equal(normalizeProjectCwd("\\\\nas\\share\\repo\\"), "\\\\nas\\share\\repo");
   assert.equal(isUserHomeCwd("C:\\Users\\Alice"), true);
   assert.equal(isUserHomeCwd("/Users/alice"), true);
@@ -3283,6 +3320,185 @@ test("provider-hub summarizes queued images, strips huge base64 from SSE broadca
   assert.match(cappedTools.turns[0].items[2].aggregatedOutput, /已省略/);
   assert.ok(cappedTools.turns[0].items[2].aggregatedOutput.length < 1100);
   assert.equal(rawToolThread.turns[0].items[1].result.content[0].text, jsonWrappedImg);
+
+  // Total thread-level tool-output budget keeps newest tool calls full and compacts older ones first.
+  const budgetThread = {
+    id: "codex:default:t-tool-budget",
+    turns: [
+      {
+        id: "turn-old",
+        items: [
+          { type: "userMessage", content: [{ type: "text", text: longAgentText }] },
+          { type: "commandExecution", command: "cat old-1.log", aggregatedOutput: "A".repeat(1_200) },
+          { type: "commandExecution", command: "cat old-2.log", aggregatedOutput: "B".repeat(1_200) },
+        ],
+      },
+      {
+        id: "turn-new",
+        items: [
+          { type: "commandExecution", command: "cat new-1.log", aggregatedOutput: "C".repeat(1_200) },
+          { type: "agentMessage", text: longAgentText },
+        ],
+      },
+    ],
+  };
+  const budgeted = capOversizedThreadToolOutputs(budgetThread, {
+    maxToolTextChars: 2_000,
+    maxTotalToolTextChars: 1_500,
+    overflowToolTextChars: 120,
+  });
+  assert.equal(budgeted.turns[0].items[0].content[0].text, longAgentText);
+  assert.equal(budgeted.turns[1].items[1].text, longAgentText);
+  assert.equal(budgeted.turns[1].items[0].aggregatedOutput, "C".repeat(1_200));
+  assert.match(budgeted.turns[0].items[2].aggregatedOutput, /已省略/);
+  assert.ok(budgeted.turns[0].items[2].aggregatedOutput.length < 400);
+  assert.match(budgeted.turns[0].items[1].aggregatedOutput, /已省略/);
+  assert.ok(budgeted.turns[0].items[1].aggregatedOutput.length < 200);
+});
+
+test("compactThreadProcessItems & offloadOversizedThreadInlineImages shrink compact reads without losing live tail or rendering", async (t) => {
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-compact-offload-"));
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true }).catch(() => {});
+  });
+
+  const makeCommands = (count, prefix) => Array.from({ length: count }, (_, idx) => ({
+    type: "commandExecution",
+    id: `${prefix}-cmd-${idx + 1}`,
+    command: `cat ${prefix}-${idx + 1}.log`,
+    aggregatedOutput: `line-${idx + 1}: ` + "X".repeat(600),
+    status: "completed",
+  }));
+
+  const rawThread = {
+    id: "codex:default:compact-unit",
+    live: true,
+    turns: [
+      {
+        id: "turn-small",
+        status: "completed",
+        items: [
+          { type: "userMessage", content: [{ type: "text", text: "小轮次" }] },
+          { type: "commandExecution", id: "small-cmd", command: "pwd", aggregatedOutput: "/workspace/demo", status: "completed" },
+          { type: "agentMessage", id: "small-reply", text: "完成。" },
+        ],
+      },
+      {
+        id: "turn-heavy-done",
+        status: "completed",
+        items: [
+          { type: "userMessage", content: [{ type: "text", text: "重型已完结轮次" }] },
+          { type: "reasoning", id: "r1", summary: ["排查日志并整理结构"] },
+          ...makeCommands(10, "done"),
+          { type: "agentMessage", id: "done-reply", text: "已修复并验证通过。" },
+        ],
+      },
+      {
+        id: "turn-heavy-live",
+        status: "inProgress",
+        items: [
+          { type: "userMessage", content: [{ type: "text", text: "运行中重型轮次" }] },
+          ...makeCommands(14, "live"),
+        ],
+      },
+    ],
+  };
+
+  const compacted = compactThreadProcessItems(rawThread, {
+    minItemsToCompact: 6,
+    minBytesToCompact: 4 * 1024,
+    keepLiveTailItems: 5,
+  });
+
+  assert.notEqual(compacted, rawThread);
+  assert.equal(rawThread.turns[1].items.length, 13, "input turns remain immutable");
+  assert.deepEqual(compacted.turns[0], rawThread.turns[0], "small completed turn stays uncompacted");
+
+  const doneSummary = compacted.turns[1].items[1];
+  assert.equal(compacted.turns[1].items.length, 3);
+  assert.equal(doneSummary.type, "processSummary");
+  assert.equal(doneSummary.partialHead, undefined);
+  assert.equal(doneSummary.commandCount, 10);
+  assert.equal(doneSummary.reasoningCount, 1);
+  assert.equal(doneSummary.totalItems, 11);
+  assert.equal(compacted.turns[1].items[2].text, "已修复并验证通过。");
+
+  const liveItems = compacted.turns[2].items;
+  assert.equal(liveItems.length, 7, "running turn keeps userMessage + partialHead summary + 5 live tail items");
+  assert.equal(liveItems[1].type, "processSummary");
+  assert.equal(liveItems[1].partialHead, true);
+  assert.equal(liveItems[1].totalItems, 9);
+  assert.equal(liveItems[2].id, "live-cmd-10");
+  assert.equal(liveItems[6].id, "live-cmd-14");
+
+  const doneHtml = renderTurnHtml(compacted.turns[1], { threadId: compacted.id, cwd: root });
+  assert.match(doneHtml, /data-lazy-process-turn-id="turn-heavy-done"/);
+  assert.match(doneHtml, /class="process-lazy-placeholder"/);
+  assert.match(doneHtml, /正在加载完整执行明细（共 11 步）…/);
+  assert.match(doneHtml, /已执行 · 命令 10 次/);
+
+  const liveHtml = renderTurnHtml(compacted.turns[2], { threadId: compacted.id, cwd: root, isRunning: true });
+  assert.match(liveHtml, /data-lazy-process-turn-id="turn-heavy-live"/);
+  assert.match(liveHtml, /class="live-progress-feed"/);
+  assert.match(liveHtml, /live-14\.log/);
+
+  const tinyPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const bigPng = Buffer.concat([tinyPng, Buffer.alloc(14_000, 0x41)]);
+  const bigPngUrl = `data:image/png;base64,${bigPng.toString("base64")}`;
+  const smallPngUrl = `data:image/png;base64,${tinyPng.toString("base64")}`;
+  const invalidPngUrl = `data:image/png;base64,${Buffer.from("not-really-a-png-payload").toString("base64")}`;
+
+  const imageThread = {
+    id: "codex:default:img-offload-unit",
+    turns: [
+      {
+        id: "turn-imgs",
+        items: [
+          {
+            type: "userMessage",
+            content: [
+              { type: "image", url: bigPngUrl },
+              { type: "image", url: smallPngUrl },
+              { type: "image", url: invalidPngUrl },
+              { type: "text", text: "看三张图" },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const cacheDir = resolve(root, "image-previews");
+  const offloaded = await offloadOversizedThreadInlineImages(imageThread, {
+    cacheDir,
+    threadKey: imageThread.id,
+    minDataUrlChars: 16 * 1024,
+  });
+
+  const firstPart = offloaded.turns[0].items[0].content[0];
+  assert.equal(firstPart.type, "localImage");
+  assert.ok(firstPart.path.startsWith(resolve(cacheDir, "inline")));
+  assert.match(firstPart.path, /inline-[a-f0-9]{24}\.png$/);
+  assert.deepEqual(await readFile(firstPart.path), bigPng);
+  assert.equal(imageThread.turns[0].items[0].content[0].type, "image", "input image part remains unchanged");
+  assert.equal(offloaded.turns[0].items[0].content[1].url, smallPngUrl, "small inline image stays inline");
+  assert.equal(offloaded.turns[0].items[0].content[2].url, invalidPngUrl, "invalid base64 image stays inline without disk write");
+
+  const offloadedAgain = await offloadOversizedThreadInlineImages(imageThread, {
+    cacheDir,
+    threadKey: imageThread.id,
+    minDataUrlChars: 16 * 1024,
+  });
+  assert.equal(offloadedAgain.turns[0].items[0].content[0].path, firstPart.path, "offload path is deterministic");
+
+  const skippedInvalid = await offloadOversizedThreadInlineImages(
+    {
+      id: "codex:default:img-invalid",
+      turns: [{ id: "t1", items: [{ type: "userMessage", content: [{ type: "image", url: invalidPngUrl }] }] }],
+    },
+    { cacheDir, threadKey: "codex:default:img-invalid", minDataUrlChars: 16 },
+  );
+  assert.equal(skippedInvalid.turns[0].items[0].content[0].type, "image");
 });
 
 test("renderQueuedTurnsPanelHtml renders multi-line items, source tags, media badges, readonly native hints, and collapsible header", () => {
@@ -3725,7 +3941,7 @@ test("image-only user turns strip Antigravity XML wrappers and single-profile ch
   assert.match(appJs, /function activeThreadLastTurnHasFinalReply\(thread\)/);
 });
 
-test("apiGet ETag cache reuses 304 payloads safely and versioned static assets use private no-cache with 304", async (t) => {
+test("apiGet ETag cache reuses 304 payloads safely and versioned static assets use private immutable with 304", async (t) => {
   const root = await mkdtemp(resolve(os.tmpdir(), "ac-ui-etag-"));
   const dataDir = resolve(root, "data");
   const codexHome = resolve(root, "codex");
@@ -3773,7 +3989,7 @@ test("apiGet ETag cache reuses 304 payloads safely and versioned static assets u
 
   const versionedRes = await fetch(`${srv.url}/app.js?v=20261116a`);
   assert.equal(versionedRes.status, 200);
-  assert.equal(versionedRes.headers.get("cache-control"), "private, no-cache");
+  assert.equal(versionedRes.headers.get("cache-control"), "private, max-age=31536000, immutable");
   const versionedEtag = versionedRes.headers.get("etag");
   assert.ok(versionedEtag);
 
@@ -3845,6 +4061,7 @@ test("project and thread batch selection renders tristate controls, idle picker,
   });
   assert.equal(/\p{Extended_Pictographic}/u.test(archiveBar), false);
   assert.match(archiveBar, /已选 <strong>2<\/strong> 项/);
+  assert.match(archiveBar, /class="batch-bar-hint">按住拖选 · Shift 连选</);
   assert.match(archiveBar, /data-batch-action="select-idle"[^>]*>选空闲 \(2\)</);
   assert.match(archiveBar, /data-batch-action="submit-archive"[^>]*>[\s\S]*?归档 \(2\)/);
 
@@ -3869,9 +4086,67 @@ test("project and thread batch selection renders tristate controls, idle picker,
   const appJs = await readFile(fileURLToPath(new URL("../public/app.js", import.meta.url)), "utf8");
   assert.doesNotMatch(appJs, /\$\(["'](?:profileFilter|threadSearch|archivedToggle)["']\)/);
   assert.match(appJs, /function bindLongPressMultiSelect\(/);
+  assert.match(appJs, /function bindDragRangeMultiSelect\(/);
+  assert.match(appJs, /function getBatchScopeProjectGroups\(/);
+  assert.match(appJs, /applyBatchRangeSelection\(/);
+  assert.match(appJs, /resolveBatchDragRowId\(/);
   assert.match(appJs, /api\/threads\/archive/);
   assert.match(appJs, /function openImagePreviewModal\(/);
   assert.match(appJs, /function openFilePreviewModal\(/);
+});
+
+test("applyBatchRangeSelection and resolveBatchDragRowId support reversible drag-sweep and bidirectional range select", () => {
+  const ordered = ["t1", "t2", "t3", "t4", "t5"];
+
+  // Forward select preserving existing selection outside range
+  const fwd = applyBatchRangeSelection(new Set(["t5"]), ordered, "t1", "t3", true);
+  assert.equal(fwd.applied, true);
+  assert.deepEqual([...fwd.selectedIds].sort(), ["t1", "t2", "t3", "t5"]);
+  assert.deepEqual(fwd.rangeIds, ["t1", "t2", "t3"]);
+
+  // Backward select
+  const bwd = applyBatchRangeSelection(new Set(), ordered, "t4", "t2", true);
+  assert.equal(bwd.applied, true);
+  assert.deepEqual([...bwd.selectedIds].sort(), ["t2", "t3", "t4"]);
+
+  // Bidirectional range deselect
+  const desel = applyBatchRangeSelection(new Set(ordered), ordered, "t4", "t2", false);
+  assert.equal(desel.applied, true);
+  assert.deepEqual([...desel.selectedIds].sort(), ["t1", "t5"]);
+
+  // Reversible drag from base snapshot: overshoot to t4 then pull back to t2 restores t3/t4
+  const baseSnapshot = new Set(["t1", "t5"]);
+  const dragDown = applyBatchRangeSelection(baseSnapshot, ordered, "t2", "t4", true);
+  assert.deepEqual([...dragDown.selectedIds].sort(), ["t1", "t2", "t3", "t4", "t5"]);
+  const dragBack = applyBatchRangeSelection(baseSnapshot, ordered, "t2", "t2", true);
+  assert.deepEqual([...dragBack.selectedIds].sort(), ["t1", "t2", "t5"]);
+
+  // Missing anchor or target is a safe no-op copy
+  const noop = applyBatchRangeSelection(baseSnapshot, ordered, "missing", "t3", true);
+  assert.equal(noop.applied, false);
+  assert.deepEqual([...noop.selectedIds].sort(), ["t1", "t5"]);
+
+  // Single-column vertical hit-test, clamping, and gap midpoint resolution
+  const colRows = [
+    { id: "r1", top: 100, bottom: 140, left: 0, right: 260 },
+    { id: "r2", top: 150, bottom: 190, left: 0, right: 260 },
+    { id: "r3", top: 200, bottom: 240, left: 0, right: 260 },
+  ];
+  assert.equal(resolveBatchDragRowId(colRows, { clientX: 50, clientY: 165, singleColumn: true }), "r2");
+  assert.equal(resolveBatchDragRowId(colRows, { clientX: 50, clientY: 40, singleColumn: true }), "r1");
+  assert.equal(resolveBatchDragRowId(colRows, { clientX: 50, clientY: 320, singleColumn: true }), "r3");
+  assert.equal(resolveBatchDragRowId(colRows, { clientX: 50, clientY: 143, singleColumn: true }), "r1");
+  assert.equal(resolveBatchDragRowId(colRows, { clientX: 50, clientY: 148, singleColumn: true }), "r2");
+
+  // Multi-column 2D board hit-test: direct hit, same-column vertical fallback, empty horizontal gutter
+  const gridRows = [
+    { id: "c1r1", top: 100, bottom: 140, left: 20, right: 320 },
+    { id: "c1r2", top: 150, bottom: 190, left: 20, right: 320 },
+    { id: "c2r1", top: 100, bottom: 140, left: 360, right: 660 },
+  ];
+  assert.equal(resolveBatchDragRowId(gridRows, { clientX: 400, clientY: 120, singleColumn: false }), "c2r1");
+  assert.equal(resolveBatchDragRowId(gridRows, { clientX: 100, clientY: 148, singleColumn: false }), "c1r2");
+  assert.equal(resolveBatchDragRowId(gridRows, { clientX: 340, clientY: 120, singleColumn: false }), "");
 });
 
 test("renderTurnHtml and renderMarkdown format Codex image tags, Files mentioned headers, question replies, and local skill links cleanly", () => {
@@ -3925,6 +4200,52 @@ test("renderTurnHtml and renderMarkdown format Codex image tags, Files mentioned
   assert.match(replyTurnHtml, /class="user-question-reply"/);
   assert.match(replyTurnHtml, /这张截图是哪天 09:28 左右报错的？/);
   assert.match(replyTurnHtml, /今天/);
+
+  const codexAsyncAskHtml = renderTurnHtml({
+    id: "turn-codex-async-ask",
+    status: "completed",
+    items: [
+      {
+        type: "agentMessage",
+        id: "call_codex_async_ui",
+        text: "本次发布是否按默认排期执行？\n- 按默认排期执行\n- 另定时间",
+        phase: "final_answer",
+        delivery: "async",
+        questions: [
+          {
+            title: "本次发布是否按默认排期执行？",
+            options: ["按默认排期执行", "另定时间"],
+          },
+        ],
+      },
+    ],
+  }, { agentLabel: "Codex", threadId: "codex:default:t-async-ui" });
+
+  assert.match(codexAsyncAskHtml, /class="phase-tag codex-ask-tag">选择确认</);
+  assert.match(codexAsyncAskHtml, /class="codex-ask-body"/);
+  assert.match(codexAsyncAskHtml, /本次发布是否按默认排期执行？/);
+  assert.match(codexAsyncAskHtml, /class="agy-ask-opts codex-ask-opts"/);
+  assert.match(codexAsyncAskHtml, /<span class="agy-ask-idx">1\.<\/span><span>按默认排期执行<\/span>/);
+  assert.match(codexAsyncAskHtml, /<span class="agy-ask-idx">2\.<\/span><span>另定时间<\/span>/);
+
+  const codexFreeTextAskHtml = renderTurnHtml({
+    id: "turn-codex-async-freetext",
+    status: "completed",
+    items: [
+      {
+        type: "agentMessage",
+        id: "call_codex_async_ft",
+        text: "",
+        phase: "commentary",
+        delivery: "async",
+        questions: [{ title: "请提供需要验证的测试账号。", options: null }],
+      },
+    ],
+  }, { agentLabel: "Codex", threadId: "codex:default:t-async-ui" });
+
+  assert.match(codexFreeTextAskHtml, /class="phase-tag codex-ask-tag">提问确认</);
+  assert.match(codexFreeTextAskHtml, /请提供需要验证的测试账号。/);
+  assert.doesNotMatch(codexFreeTextAskHtml, /过程汇报/);
 
   const claudeCompactHtml = renderTurnHtml({
     id: "turn-claude-compact",
@@ -5439,6 +5760,9 @@ test("instance manager UI renders pending login, Codex client launch, Claude ter
   assert.match(codexMgrHtml, /data-login-profile="work-alt"[^>]*data-login-mode="oauth"[^>]*>浏览器登录<\/button>/);
   assert.match(codexMgrHtml, /data-login-profile="work-alt"[^>]*data-login-mode="app"[^>]*>开客户端<\/button>/);
   assert.match(codexMgrHtml, /data-delete-profile="work-alt"/);
+  assert.match(codexMgrHtml, /data-import-codex-token="work-alt"/);
+  assert.match(codexMgrHtml, /data-refresh-codex-token="default"/);
+  assert.match(codexMgrHtml, /data-codex-auth-inbox="default"/);
   assert.doesNotMatch(codexMgrHtml, /data-delete-profile="default"/);
   assert.match(codexMgrHtml, /托管多开/);
   assert.match(codexMgrHtml, /本机发现/);
@@ -5448,6 +5772,8 @@ test("instance manager UI renders pending login, Codex client launch, Claude ter
   assert.match(claudeMgrHtml, /data-login-profile="claude-alt"[^>]*data-login-mode="terminal"[^>]*>终端登录<\/button>/);
   assert.match(claudeMgrHtml, /data-copy-login-cmd="CLAUDE_CONFIG_DIR=\/data\/instances\/claude\/claude-alt claude auth login"/);
   assert.match(claudeMgrHtml, /data-delete-profile="claude-alt"/);
+  assert.doesNotMatch(claudeMgrHtml, /data-(?:import|refresh)-codex-token/);
+  assert.doesNotMatch(claudeMgrHtml, /data-codex-auth-inbox/);
 
   const pillsHtml = renderProfilePillsHtml(profiles.filter((p) => p.provider === "codex"), {
     selectedId: "default",
@@ -6260,4 +6586,213 @@ test("partitionDataTransferFiles and filterFilesNeedingUpload handle browser-pas
     formatPastedFileMarkdownLink("/Users/alice/issue#42.md"),
     "[issue#42.md](file:///Users/alice/issue%2342.md)",
   );
+});
+
+test("pagehide/pageshow lifecycle recovery, WebGL context loss guard, and default GET read timeout prevent stale return hangs", async () => {
+  const [appJs, tycoon3dJs] = await Promise.all([
+    readFile(fileURLToPath(new URL("../public/app.js", import.meta.url)), "utf8"),
+    readFile(fileURLToPath(new URL("../public/tycoon-3d.js", import.meta.url)), "utf8"),
+  ]);
+
+  assert.match(appJs, /function teardownTransientConnectionsForPageHide\(\)/);
+  assert.match(appJs, /function recoverFromPageShow\(event\)/);
+  assert.match(appJs, /window\.addEventListener\("pagehide",\s*teardownTransientConnectionsForPageHide\)/);
+  assert.match(appJs, /window\.addEventListener\("pageshow",\s*recoverFromPageShow\)/);
+
+  assert.match(tycoon3dJs, /addEventListener\("webglcontextlost"/);
+  assert.match(tycoon3dJs, /addEventListener\("webglcontextrestored"/);
+  assert.match(tycoon3dJs, /isContextLost\(\)/);
+
+  const { apiRequest } = await import("../public/api-client.js");
+  const origFetch = globalThis.fetch;
+  const captured = [];
+  globalThis.fetch = async (url, options = {}) => {
+    captured.push({ url, options });
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => "application/json" },
+      text: async () => JSON.stringify({ ok: true }),
+    };
+  };
+  try {
+    await apiGet("api/test-default-timeout");
+    await apiGet("api/test-no-timeout", { timeoutMs: 0 });
+    await apiRequest("api/test-post-default", { method: "POST", body: { ok: true } });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  assert.equal(captured.length, 3);
+  assert.ok(captured[0].options.signal instanceof AbortSignal, "GET should apply a default AbortSignal timeout");
+  assert.equal(captured[1].options.signal, undefined, "explicit timeoutMs: 0 should bypass timeout AbortSignal");
+  assert.equal(captured[2].options.signal, undefined, "POST without timeoutMs should preserve zero default timeout");
+});
+
+test("apiGet retries transient 502 host_disconnected and 503 host_offline while apiPost never retries", async () => {
+  const { apiPost } = await import("../public/api-client.js");
+  const origFetch = globalThis.fetch;
+  let getCalls502 = 0;
+  let getCalls503 = 0;
+  let postCalls = 0;
+  globalThis.fetch = async (url, options = {}) => {
+    const target = String(url);
+    if (options.method === "POST") {
+      postCalls += 1;
+      const is503 = target.includes("503");
+      return {
+        ok: false,
+        status: is503 ? 503 : 502,
+        headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({
+          error: is503
+            ? { code: "host_offline", message: "Mac 控制主机当前离线，正在等待重连" }
+            : { code: "host_disconnected", message: "主机连接已重建，请重试" },
+        }),
+      };
+    }
+    if (target.includes("503")) {
+      getCalls503 += 1;
+      if (getCalls503 < 3) {
+        return {
+          ok: false,
+          status: 503,
+          headers: { get: () => "application/json" },
+          text: async () => JSON.stringify({ error: { code: "host_offline", message: "Mac 控制主机当前离线，正在等待重连" } }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({ ok: true, retried503: true }),
+      };
+    }
+    getCalls502 += 1;
+    if (getCalls502 === 1) {
+      return {
+        ok: false,
+        status: 502,
+        headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({ error: { code: "host_disconnected", message: "主机连接已重建，请重试" } }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => "application/json" },
+      text: async () => JSON.stringify({ ok: true, retried: true }),
+    };
+  };
+  try {
+    const res502 = await apiGet("api/test-retry-get-502", { useEtagCache: false });
+    assert.deepEqual(res502, { ok: true, retried: true });
+    assert.equal(getCalls502, 2);
+
+    const res503 = await apiGet("api/test-retry-get-503", { useEtagCache: false });
+    assert.deepEqual(res503, { ok: true, retried503: true });
+    assert.equal(getCalls503, 3);
+
+    await assert.rejects(
+      () => apiPost("api/test-no-retry-post-502", { action: "submit" }),
+      (err) => err?.status === 502 && err?.code === "host_disconnected",
+    );
+    await assert.rejects(
+      () => apiPost("api/test-no-retry-post-503", { action: "submit" }),
+      (err) => err?.status === 503 && err?.code === "host_offline",
+    );
+    assert.equal(postCalls, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("composer file picker accepts any file, partitions images/files, composes links, and translates attachment labels", async () => {
+  const indexHtml = await readFile(fileURLToPath(new URL("../public/index.html", import.meta.url)), "utf8");
+  const { formatPastedFileMarkdownLink } = await import("../public/markdown.js");
+
+  assert.match(indexHtml, /<input type="file" id="imageFileInput" multiple hidden \/>/);
+  assert.doesNotMatch(indexHtml, /id="imageFileInput"[^>]*accept=/);
+  assert.match(indexHtml, /id="imageUploadBtn"[^>]*title="添加附件"/);
+  assert.match(indexHtml, /id="imageUploadBtn"[\s\S]*?<span class="btn-label-desktop">附件<\/span>/);
+  assert.match(indexHtml, /id="composerHoldAttachBtn"[^>]*title="添加附件"[^>]*aria-label="添加附件"/);
+
+  const png = { name: "shot.png", type: "image/png" };
+  const heic = { name: "photo.heic", type: "image/heic" };
+  const tiff = { name: "scan.tiff", type: "image/tiff" };
+  const psd = { name: "layout.psd", type: "image/vnd.adobe.photoshop" };
+  const ico = { name: "favicon.ico", type: "image/x-icon" };
+  const pdf = { name: "spec.pdf", type: "application/pdf" };
+  const docx = { name: "notes.docx", type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
+  const csv = { name: "data.csv", type: "text/csv" };
+
+  assert.equal(isComposerImageFile(png), true);
+  assert.equal(isComposerImageFile(heic), true);
+  assert.equal(isComposerImageFile(tiff), false);
+  assert.equal(isComposerImageFile(psd), false);
+  assert.equal(isComposerImageFile(ico), false);
+  assert.equal(isComposerImageFile(pdf), false);
+  assert.equal(isComposerImageFile(docx), false);
+  assert.equal(isComposerImageFile(csv), false);
+
+  const partitioned = partitionSelectedFiles([png, pdf, heic, tiff, docx, csv]);
+  assert.deepEqual(partitioned.imageFiles, [png, heic]);
+  assert.deepEqual(partitioned.nonImageFiles, [pdf, tiff, docx, csv]);
+
+  const files = [
+    { path: "/Users/alice/uploads/batch-1/spec.pdf" },
+    { path: "/Users/alice/uploads/batch-1/my report.docx" },
+  ];
+  assert.equal(
+    composePromptWithAttachedFiles("", files, formatPastedFileMarkdownLink),
+    "[spec.pdf](file:///Users/alice/uploads/batch-1/spec.pdf) [my report.docx](<file:///Users/alice/uploads/batch-1/my report.docx>)",
+  );
+  assert.equal(
+    composePromptWithAttachedFiles("请检查这些文档  ", files, formatPastedFileMarkdownLink),
+    "请检查这些文档\n\n[spec.pdf](file:///Users/alice/uploads/batch-1/spec.pdf) [my report.docx](<file:///Users/alice/uploads/batch-1/my report.docx>)",
+  );
+  assert.equal(
+    composePromptWithAttachedFiles("/goal 请分析附件", [files[0]], formatPastedFileMarkdownLink),
+    "/goal 请分析附件\n\n[spec.pdf](file:///Users/alice/uploads/batch-1/spec.pdf)",
+  );
+
+  assert.equal(translateText("附件", "en"), "Attach");
+  assert.equal(translateText("添加附件", "en"), "Attach Files");
+});
+
+test("Claude UI labels advertise API support and Instance Manager exposes API config action", async () => {
+  const { renderOnboardingWelcomeHtml } = await import("../public/onboarding.js");
+  const welcomeHtml = renderOnboardingWelcomeHtml({ profiles: [], threads: [] });
+  assert.match(welcomeHtml, /Claude Code（支持 API）/);
+
+  const pillsHtml = renderProviderPillsHtml({ selectedProvider: "claude", profiles: [] });
+  assert.match(pillsHtml, /Claude Code（支持 API）/);
+
+  assert.equal(matchClaudeApiPreset("https://api.deepseek.com/anthropic"), "deepseek");
+  assert.equal(matchClaudeApiPreset("https://open.bigmodel.cn/api/anthropic"), "glm");
+  assert.equal(matchClaudeApiPreset(""), "anthropic");
+  assert.equal(matchClaudeApiPreset("https://relay.example.com/anthropic"), "custom");
+
+  const mgrHtml = renderInstanceManagerListHtml([
+    {
+      id: "ds-1",
+      provider: "claude",
+      label: "Claude · DeepSeek",
+      installed: true,
+      managed: true,
+      endpointLabel: "DeepSeek",
+      apiConfig: {
+        configured: true,
+        hasApiKey: true,
+        baseUrl: "https://api.deepseek.com/anthropic",
+        model: "deepseek-chat",
+        endpointLabel: "DeepSeek",
+      },
+      account: { signedIn: true, label: "API · DeepSeek" },
+      health: { status: "healthy", latencyMs: 320 },
+    },
+  ], { provider: "claude" });
+  assert.match(mgrHtml, /data-config-claude-api="ds-1"/);
+  assert.match(mgrHtml, /编辑 API/);
+  assert.match(mgrHtml, /API · DeepSeek \(deepseek-chat\)/);
 });

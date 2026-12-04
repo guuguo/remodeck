@@ -9,7 +9,7 @@ import { ANTIGRAVITY_STALE_LIVE_AGE_MS, isAntigravityDiskLive } from "./provider
 import { readClaudeDesktopSessionsMeta } from "./providers/profile-discovery.mjs";
 import { isInternalVoiceCallThread } from "./thread-access.mjs";
 
-const PROVIDERS_ORDER = ["codex", "claude", "antigravity", "grok", "qoder"];
+const PROVIDERS_ORDER = ["codex", "claude", "antigravity", "grok", "qoder", "zcode"];
 const MAX_FILE_CURSORS = 80;
 const INITIAL_TAIL_BYTES = 128 * 1024;
 const DELTA_READ_CAP_BYTES = 256 * 1024;
@@ -649,8 +649,17 @@ export class AgentTelemetryService {
       }
     }
 
+    const providerSet = new Set(PROVIDERS_ORDER);
+    for (const p of list) {
+      if (p?.provider) providerSet.add(p.provider);
+    }
+    for (const p of Object.keys(activeTurnsByProvider || {})) {
+      if (p) providerSet.add(p);
+    }
+    const providerIds = [...providerSet];
+
     const activeRawByProvider = {};
-    for (const provider of PROVIDERS_ORDER) {
+    for (const provider of providerIds) {
       const set = new Set();
       for (const entry of activeTurnsByProvider[provider] || []) {
         if (entry?.rawId) set.add(String(entry.rawId));
@@ -675,6 +684,7 @@ export class AgentTelemetryService {
       antigravity: agyDisk,
       grok: grokDisk,
       qoder: new Map(),
+      zcode: new Map(),
     };
 
     const byProvider = {};
@@ -684,7 +694,7 @@ export class AgentTelemetryService {
     let totalQueued = 0;
     let totalTokPerSec = 0;
 
-    for (const provider of PROVIDERS_ORDER) {
+    for (const provider of providerIds) {
       const mergedMap = new Map();
       for (const entry of activeTurnsByProvider[provider] || []) {
         const key = String(entry.rawId || entry.id || "");
@@ -694,7 +704,8 @@ export class AgentTelemetryService {
           title: sanitizeTelemetryTitle(entry.title, `${provider} 会话`),
         });
       }
-      for (const [rawId, diskEntry] of diskMaps[provider].entries()) {
+      const diskEntries = diskMaps[provider]?.entries?.() || [];
+      for (const [rawId, diskEntry] of diskEntries) {
         if (!mergedMap.has(rawId)) {
           mergedMap.set(rawId, {
             id: diskEntry.id,

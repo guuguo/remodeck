@@ -3,7 +3,7 @@
 <h1 align="center">RemoDeck</h1>
 
 <p align="center">
-  <strong>把 Codex、Claude Code、Antigravity、Grok 和 Qoder 收进一个桌面 + 手机遥控台</strong>（原 Agent Control）<br />
+  <strong>把 Codex、Claude Code、Antigravity、Grok、Qoder 和 ZCode 收进一个桌面 + 手机遥控台</strong>（原 Agent Control）<br />
   出门扫码实时看进度、批权限、打断纠偏、排队派活，不改动原工具的任何配置与数据库。
 </p>
 
@@ -38,7 +38,7 @@
 | --- | :---: | :---: | :---: | --- |
 | 多开 IDE / 终端窗口 | ❌ 各自独立窗口 | ❌ 靠终端盲猜 | ❌ 人离开电脑就断联 | 内存占用高 |
 | 单引擎 Bot / 网页桥接 | ❌ 通常仅单一模型 | ❌ | ⚠️ 需手动配 Bot / Tailscale | ❌ 仅网页或无头服务 |
-| **RemoDeck** | ✅ **Codex + Claude + Antigravity + Grok + Qoder** | ✅ **自动识别并标注账号归属** | ✅ **5 秒扫码手机端 + 开车免提语音审批** | ✅ **3D 梦工厂 + macOS / Linux / Windows 客户端** |
+| **RemoDeck** | ✅ **Codex + Claude + Antigravity + Grok + Qoder + ZCode** | ✅ **自动识别并标注账号归属** | ✅ **5 秒扫码手机端 + 开车免提语音审批** | ✅ **3D 梦工厂 + macOS / Linux / Windows 客户端** |
 
 ---
 
@@ -227,6 +227,12 @@ RELAY_PUBLIC_URL=https://relay.example.com RELAY_KEY=你的密钥 npm run invite
 本次接入管理从 RemoDeck 创建的 Qoder 会话，历史副本保存在数据目录下的 `qoder-threads.json`；不会扫描或修改 Qoder 的外部历史。重启服务后仍通过原 session ID 续接。未提供积分余额查询；赠送额度、模型可用性和费用以对应 Qoder 账号为准。
 
 可通过 `QODER_BIN` 指定 CLI 路径，`AGENT_CONTROL_QODER_CONFIG_DIR` 指定 Qoder 配置目录（默认 `~/.qoder`）。侧边栏智能体筛选栏右侧的设置按钮可隐藏不常用的入口，显示偏好保存在当前浏览器中；隐藏后会话仍在“全部”中。
+
+#### ZCode (Z.AI / 智谱)
+
+支持自动发现本机独立的 `zcode` CLI 或 ZCode 桌面端内置协议入口（`zcode app-server`），并可在新手连接弹窗中直接运行 `zcode login` 完成 Z.AI OAuth 登录。RemoDeck 只读索引 `~/.zcode/cli/db/db.sqlite` 中的历史对话（自动过滤子智能体内部会话），不修改上游数据库，也不读取登录密钥或 API Key 原文。
+
+可通过 `ZCODE_BIN` 指定自定义 CLI 或 `zcode.cjs` 路径，`AGENT_CONTROL_ZCODE_HOME` 指定 ZCode 数据目录（默认 `~/.zcode`）。
 
 ### 5. 本地开发与零消耗测试
 

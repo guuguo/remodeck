@@ -1,6 +1,6 @@
 import { open, readdir, readFile, stat } from "node:fs/promises";
 import os from "node:os";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, resolve, sep } from "node:path";
 import { isProcessAlive } from "../runtime-lease.mjs";
 import {
   cleanPreviewText,
@@ -298,12 +298,14 @@ export class ClaudeSessionHistoryIndex {
     }
 
     if (!hasConversation && !customTitle && !lastPrompt) {
+      this.#cache.set(filePath, { mtimeMs: info.mtimeMs, size: info.size, summary: null });
       return null;
     }
     if (
       String(firstUserText || "").trim().startsWith("[AGENT_CONTROL_PING]")
       || String(lastPrompt || "").trim().startsWith("[AGENT_CONTROL_PING]")
     ) {
+      this.#cache.set(filePath, { mtimeMs: info.mtimeMs, size: info.size, summary: null });
       return null;
     }
 
@@ -358,9 +360,32 @@ export class ClaudeSessionHistoryIndex {
       }
     }
 
-    const summaries = await Promise.all(
-      fileEntries.map(({ filePath, slug }) => this.#summarizeFile(filePath, slug)),
-    );
+    const seenPaths = new Set();
+    for (const entry of fileEntries) {
+      seenPaths.add(entry.filePath);
+    }
+    const cachePrefix = `${projectsDir}${sep}`;
+    for (const cachedPath of this.#cache.keys()) {
+      if (cachedPath.startsWith(cachePrefix) && !seenPaths.has(cachedPath)) {
+        this.#cache.delete(cachedPath);
+      }
+    }
+
+    const summaries = new Array(fileEntries.length);
+    if (fileEntries.length > 0) {
+      let nextIndex = 0;
+      const workerCount = Math.min(16, fileEntries.length);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (nextIndex < fileEntries.length) {
+            const current = nextIndex;
+            nextIndex += 1;
+            const { filePath, slug } = fileEntries[current];
+            summaries[current] = await this.#summarizeFile(filePath, slug);
+          }
+        }),
+      );
+    }
 
     for (const summary of summaries) {
       if (!summary) continue;

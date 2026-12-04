@@ -4,6 +4,7 @@ import { defaultDataDir } from "./instance-identity.mjs";
 import { normalizeWorkspacePath } from "./platform.mjs";
 import { displayThreadTitle } from "./thread-display.mjs";
 import { normalizedThreadName } from "./thread-name.mjs";
+import { cleanFollowUpNote } from "./thread-followup.mjs";
 import {
   evaluateTitleMutation,
   isCanonicalDomainTitle,
@@ -31,6 +32,16 @@ function cleanReasoningEffort(value) {
   return str === "[object Object]" ? "" : str;
 }
 
+function normalizeDismissedAskKeys(keys = []) {
+  const list = Array.isArray(keys) ? keys : [keys];
+  const out = [];
+  for (const raw of list) {
+    const clean = String(raw || "").trim().slice(0, 300);
+    if (clean && !out.includes(clean)) out.push(clean);
+  }
+  return out;
+}
+
 export function threadMetaPath(dataDir = defaultDataDir()) {
   return resolve(dataDir, "thread-meta.json");
 }
@@ -56,6 +67,7 @@ function normalizeSettings(raw = {}) {
     agentAutoTitle: raw?.agentAutoTitle !== false,
     autoUpdateCli: raw?.autoUpdateCli !== false,
     sharedMemoryEnabled: raw?.sharedMemoryEnabled !== false,
+    localUsageTracking: raw?.localUsageTracking !== false,
     agyAutoCompact: raw?.agyAutoCompact !== false,
     agyAutoRetryAuth401: raw?.agyAutoRetryAuth401 !== false,
     agyAutoCompactTokens: Number.isFinite(tokens) && tokens > 0
@@ -358,6 +370,31 @@ export function createThreadMetaStore({
       await persist();
       return { ...state.threads[compositeId] };
     },
+    async setFollowUp(compositeId, { followUp = true, note, preserveUpdatedAt = false } = {}) {
+      await ensureLoaded();
+      const prev = state.threads[compositeId] || {};
+      const nowSec = Math.floor(Date.now() / 1000);
+      const nextFollowUp = Boolean(followUp);
+      const next = {
+        ...prev,
+        followUp: nextFollowUp,
+        updatedAt: nowSec,
+      };
+      if (nextFollowUp) {
+        next.followUpNote = note !== undefined
+          ? cleanFollowUpNote(note)
+          : cleanFollowUpNote(prev.followUpNote);
+        next.followUpUpdatedAt = (preserveUpdatedAt && Number(prev.followUpUpdatedAt) > 0)
+          ? Number(prev.followUpUpdatedAt)
+          : nowSec;
+      } else {
+        delete next.followUpNote;
+        delete next.followUpUpdatedAt;
+      }
+      state.threads[compositeId] = next;
+      await persist();
+      return { ...state.threads[compositeId] };
+    },
     async setArchived(compositeId, archived = true) {
       await ensureLoaded();
       const prev = state.threads[compositeId] || {};
@@ -465,6 +502,29 @@ export function createThreadMetaStore({
       await persist();
       return { ...state.threads[compositeId] };
     },
+    isAskDismissed(compositeId, keys = []) {
+      if (!compositeId) return false;
+      const saved = state.threads[compositeId]?.dismissedAsks;
+      if (!Array.isArray(saved) || !saved.length) return false;
+      const targets = normalizeDismissedAskKeys(keys);
+      return targets.some((k) => saved.includes(k));
+    },
+    async recordDismissedAsk(compositeId, keys = []) {
+      await ensureLoaded();
+      if (!compositeId) return false;
+      const incoming = normalizeDismissedAskKeys(keys);
+      if (!incoming.length) return false;
+      const prev = state.threads[compositeId] || {};
+      const existing = normalizeDismissedAskKeys(prev.dismissedAsks || []);
+      const merged = existing.filter((k) => !incoming.includes(k)).concat(incoming);
+      state.threads[compositeId] = {
+        ...prev,
+        dismissedAsks: merged.slice(-16),
+        updatedAt: Math.floor(Date.now() / 1000),
+      };
+      await persist();
+      return true;
+    },
     listProjects() {
       const out = {};
       for (const [key, item] of Object.entries(state.projects || {})) {
@@ -528,6 +588,9 @@ export function createThreadMetaStore({
         titleSchemaVersion: Number(meta.titleSchemaVersion) || 0,
         archived: Boolean(meta.archived ?? thread.archived),
         pinned: Boolean(meta.pinned),
+        followUp: Boolean(meta.followUp),
+        followUpNote: meta.followUp ? cleanFollowUpNote(meta.followUpNote) : "",
+        followUpUpdatedAt: meta.followUp ? (Number(meta.followUpUpdatedAt) || 0) : 0,
         ...(meta.internal ? { internal: true } : {}),
         ...(meta.taskId ? { taskId: meta.taskId } : {}),
         ...(meta.cwd ? { cwd: meta.cwd } : {}),
@@ -547,6 +610,7 @@ export function createThreadMetaStore({
         ...(Object.hasOwn(patch, "agentAutoTitle") ? { agentAutoTitle: Boolean(patch.agentAutoTitle) } : {}),
         ...(Object.hasOwn(patch, "autoUpdateCli") ? { autoUpdateCli: Boolean(patch.autoUpdateCli) } : {}),
         ...(Object.hasOwn(patch, "sharedMemoryEnabled") ? { sharedMemoryEnabled: Boolean(patch.sharedMemoryEnabled) } : {}),
+        ...(Object.hasOwn(patch, "localUsageTracking") ? { localUsageTracking: Boolean(patch.localUsageTracking) } : {}),
         ...(Object.hasOwn(patch, "agyAutoCompact") ? { agyAutoCompact: Boolean(patch.agyAutoCompact) } : {}),
         ...(Object.hasOwn(patch, "agyAutoRetryAuth401") ? { agyAutoRetryAuth401: Boolean(patch.agyAutoRetryAuth401) } : {}),
         ...(Object.hasOwn(patch, "agyAutoCompactTokens") ? { agyAutoCompactTokens: patch.agyAutoCompactTokens } : {}),

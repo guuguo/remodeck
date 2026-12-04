@@ -1,12 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createInitialSpriteState, createSpriteController } from "../public/sprite-controller.js";
+import {
+  createInitialSpriteState,
+  createSpriteController,
+  shouldPreserveSpriteAudioOutsidePark,
+} from "../public/sprite-controller.js";
 import { renderSpritePhoneCallHtml } from "../public/sprite-assistant.js";
 
 function createTestHarness({
   fetchImpl = null,
   elements = {},
   doc = null,
+  storage = null,
   ttsCalls = null,
   toasts = null,
   boardOpen = false,
@@ -53,6 +58,7 @@ function createTestHarness({
     state,
     getEl,
     doc: doc || { activeElement: null, hidden: false, getElementById: getEl, querySelectorAll: () => [] },
+    storage,
     fetchImpl: defaultFetch,
     deps: {
       isBoardViewActive: () => Boolean(state.boardOpen),
@@ -698,4 +704,252 @@ test("SpriteController routes quick-preview and dispatch through server proposal
   await controller.handleSpriteCommand("派工：随便聊聊");
   assert.equal(state.sprite.pendingProposal, null);
   assert.equal(state.sprite.messages.at(-1)?.text, "请说明要修的具体问题。");
+});
+
+test("SpriteController preserves mic and speech outside 3D park during phone calls and fullscreen", async () => {
+  assert.equal(shouldPreserveSpriteAudioOutsidePark({ phoneCallActive: false, viewMode: "popover" }), false);
+  assert.equal(shouldPreserveSpriteAudioOutsidePark({ phoneCallActive: true, viewMode: "popover" }), true);
+  assert.equal(shouldPreserveSpriteAudioOutsidePark({ phoneCallActive: false, viewMode: "phone" }), true);
+  assert.equal(shouldPreserveSpriteAudioOutsidePark({ phoneCallActive: false, viewMode: "fullscreen" }), true);
+
+  const sharedCtx = createMockAudioCtx({ state: "running", sampleRate: 48000 });
+  const createdTracks = [];
+  const voiceTurnBodies = [];
+  let turnSeq = 0;
+
+  const { state, controller } = createTestHarness({
+    boardOpen: false,
+    sharedAudioCtx: sharedCtx,
+    mediaDevices: {
+      async getUserMedia() {
+        const mock = createMockMediaStream(`Mic ${createdTracks.length + 1}`);
+        createdTracks.push(mock.track);
+        return mock.stream;
+      },
+    },
+    fetchImpl: async (url, opts = {}) => {
+      if (String(url).includes("api/assistant/voice-turn")) {
+        voiceTurnBodies.push(JSON.parse(opts.body || "{}"));
+        turnSeq += 1;
+        return ndjsonResponse([
+          { type: "heard", heardText: `第${turnSeq}轮问题` },
+          {
+            type: "answer",
+            heardText: `第${turnSeq}轮问题`,
+            answer: { text: `第${turnSeq}轮回答。`, spokenReply: `第${turnSeq}轮回答。`, mood: "good" },
+          },
+          {
+            type: "tts_chunk",
+            index: 0,
+            total: 1,
+            tts: { audioBase64: Buffer.from("mp3").toString("base64"), mimeType: "audio/mp3", provider: "edge-tts" },
+          },
+          { type: "done" },
+        ]);
+      }
+      return Response.json({ ok: true });
+    },
+  });
+
+  await controller.enterSpritePhoneCall();
+  const callTrack = createdTracks[0];
+  assert.ok(callTrack);
+  assert.equal(state.sprite.recording, true);
+  assert.equal(state.sprite.handsFree, true);
+  assert.equal(state.sprite.phoneCallActive, true);
+  assert.equal(state.sprite.viewMode, "phone");
+
+  // Simulate active TTS playback while background board refresh runs outside 3D park.
+  state.sprite.speaking = true;
+  state.sprite.speechToken = 1;
+  state.sprite.phonePhase = "speaking";
+  assert.equal(controller.stopSpriteParkPopoverAudio(), false);
+  assert.equal(state.sprite.recording, true);
+  assert.equal(state.sprite.handsFree, true);
+  assert.equal(callTrack.stopped, false);
+  assert.equal(state.sprite.speaking, true);
+  assert.equal(state.sprite.phonePhase, "speaking");
+
+  // Minimizing phone call switches viewMode back to popover while keeping phoneCallActive true.
+  controller.minimizeSpritePhoneCall();
+  assert.equal(state.sprite.viewMode, "popover");
+  assert.equal(controller.stopSpriteParkPopoverAudio(), false);
+  assert.equal(state.sprite.recording, true);
+  assert.equal(callTrack.stopped, false);
+  assert.equal(state.sprite.speaking, true);
+
+  // Return to listening and confirm two consecutive voice turns both reach voice-turn even with board refreshes in between.
+  state.sprite.speaking = false;
+  state.sprite.phonePhase = "listening";
+  const speechFrame = new Float32Array(2048).fill(0.08);
+  const silenceFrame = new Float32Array(2048).fill(0);
+  const feedUtterance = () => {
+    const proc = state.sprite.mic.processor;
+    assert.equal(typeof proc?.onaudioprocess, "function");
+    for (let i = 0; i < 8; i += 1) {
+      proc.onaudioprocess({ inputBuffer: { getChannelData: () => speechFrame } });
+    }
+    for (let i = 0; i < 30; i += 1) {
+      proc.onaudioprocess({ inputBuffer: { getChannelData: () => silenceFrame } });
+    }
+  };
+
+  feedUtterance();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(voiceTurnBodies.length, 1);
+  assert.equal(state.sprite.phonePhase, "listening");
+  assert.equal(state.sprite.recording, true);
+
+  // Another background renderProjectBoard() after turn 1 must not kill the mic before turn 2.
+  assert.equal(controller.stopSpriteParkPopoverAudio(), false);
+  assert.equal(state.sprite.recording, true);
+  assert.equal(callTrack.stopped, false);
+
+  feedUtterance();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(voiceTurnBodies.length, 2);
+  assert.equal(state.sprite.phonePhase, "listening");
+  assert.equal(state.sprite.recording, true);
+  assert.equal(callTrack.stopped, false);
+
+  await controller.hangupSpritePhoneCall();
+  assert.equal(callTrack.stopped, true);
+
+  // Fullscreen text/voice view without an active phone call also preserves audio.
+  controller.enterSpriteFullscreen();
+  const micBtn = {
+    dataset: { spriteAction: "mic" },
+    closest(sel) {
+      return sel === "[data-sprite-action]" ? micBtn : null;
+    },
+  };
+  controller.handleSpriteDelegatedClick({ target: micBtn, stopPropagation() {} });
+  await new Promise((r) => setTimeout(r, 30));
+  const fsTrack = createdTracks[1];
+  assert.ok(fsTrack);
+  assert.equal(state.sprite.recording, true);
+  state.sprite.speaking = true;
+  assert.equal(controller.stopSpriteParkPopoverAudio(), false);
+  assert.equal(state.sprite.recording, true);
+  assert.equal(state.sprite.speaking, true);
+  assert.equal(fsTrack.stopped, false);
+
+  // Leaving fullscreen back to 3D popover stops legacy popover audio when leaving park.
+  controller.exitSpriteFullscreen();
+  assert.equal(controller.stopSpriteParkPopoverAudio(), true);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(state.sprite.recording, false);
+  assert.equal(state.sprite.handsFree, false);
+  assert.equal(state.sprite.speaking, false);
+  assert.equal(fsTrack.stopped, true);
+});
+
+test("SpriteController never auto-speaks TTS on park entry and deduplicates repeated opening briefings across reloads", async () => {
+  const mem = new Map();
+  const storage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => mem.set(k, String(v)),
+  };
+  const ttsCalls = [];
+
+  const ov1 = {
+    radar: { liveThreads: [], pendingThreads: [] },
+    domains: [{
+      id: "d1",
+      topics: [{
+        id: "tp1",
+        name: "示例商城",
+        pipeline: { readyToHarvest: true },
+        assistantSignals: {
+          top: "harvest",
+          counts: { alert: 0, harvest: 1, ruin: 0 },
+          cards: [{ id: "harvest:codex:default:c1", type: "harvest", since: "2026-11-29T08:00:00.000Z" }],
+        },
+        activeThreads: [],
+      }],
+    }],
+  };
+
+  // First entry pops toast silently (no TTS even if ttsEnabled is true).
+  const first = createTestHarness({ boardOpen: true, boardViewMode: "tycoon3d", storage, ttsCalls });
+  first.state.sprite.ttsEnabled = true;
+  first.controller.syncSpriteWithOverview(ov1);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(ttsCalls.length, 0);
+  assert.equal(first.state.sprite.unreadCount, 1);
+  assert.match(first.state.sprite.toastBubble?.text || "", /示例商城.*(有菜可收|has output ready)/);
+  assert.equal(first.state.sprite.messages.length, 1);
+
+  // Simulated reload / re-entry with same overview does not re-pop toast or speak.
+  const reload = createTestHarness({ boardOpen: true, boardViewMode: "tycoon3d", storage, ttsCalls });
+  reload.state.sprite.ttsEnabled = true;
+  reload.controller.syncSpriteWithOverview(ov1);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(ttsCalls.length, 0);
+  assert.equal(reload.state.sprite.unreadCount, 0);
+  assert.equal(reload.state.sprite.toastBubble, null);
+  assert.equal(reload.state.sprite.messages.length, 0);
+
+  // Newer harvest card shows a silent toast again without TTS.
+  const ov2 = structuredClone(ov1);
+  ov2.domains[0].topics[0].assistantSignals.cards.push({
+    id: "harvest:codex:default:c2",
+    type: "harvest",
+    since: "2026-11-29T10:00:00.000Z",
+  });
+  ov2.domains[0].topics[0].assistantSignals.counts.harvest = 2;
+  const third = createTestHarness({ boardOpen: true, boardViewMode: "tycoon3d", storage, ttsCalls });
+  third.state.sprite.ttsEnabled = true;
+  third.controller.syncSpriteWithOverview(ov2);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(ttsCalls.length, 0);
+  assert.equal(third.state.sprite.unreadCount, 1);
+  assert.match(third.state.sprite.toastBubble?.text || "", /示例商城.*(有菜可收|has output ready)/);
+
+  // Idle overview never pops toast or speaks on entry.
+  const idleOv = {
+    radar: { liveThreads: [], pendingThreads: [] },
+    domains: [{ id: "d1", topics: [{ id: "tp1", name: "示例商城", updatedAt: 100, assistantSignals: { counts: {}, cards: [] }, activeThreads: [] }] }],
+  };
+  const idleHarness = createTestHarness({ boardOpen: true, boardViewMode: "tycoon3d", storage, ttsCalls });
+  idleHarness.state.sprite.ttsEnabled = true;
+  idleHarness.controller.syncSpriteWithOverview(idleOv);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(ttsCalls.length, 0);
+  assert.equal(idleHarness.state.sprite.unreadCount, 0);
+  assert.equal(idleHarness.state.sprite.toastBubble, null);
+  assert.equal(idleHarness.state.sprite.messages.length, 0);
+});
+
+test("SpriteController 默认不自动弹出且不暴露巡园/工单卡片入口", async () => {
+  const initial = createInitialSpriteState();
+  assert.equal(initial.open, false);
+  assert.equal("cards" in initial, false);
+  assert.equal("tour" in initial, false);
+
+  const { state, controller } = createTestHarness({ boardOpen: true, boardViewMode: "tycoon3d" });
+  assert.equal(controller.openSpriteCards, undefined);
+  assert.equal(controller.maybeStartSpriteTour, undefined);
+
+  controller.syncSpriteWithOverview({
+    radar: { liveThreads: [], pendingThreads: [] },
+    domains: [{
+      id: "d1",
+      topics: [{
+        id: "tp1",
+        name: "示例商城",
+        pipeline: { readyToHarvest: true },
+        assistantSignals: {
+          top: "alert",
+          counts: { alert: 1, harvest: 0, ruin: 0 },
+          cards: [{ id: "alert:codex:default:a1", type: "alert", since: "2026-12-01T08:00:00.000Z" }],
+        },
+        activeThreads: [],
+      }],
+    }],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(state.sprite.open, false);
+  assert.equal(state.sprite.unreadCount, 1);
+  assert.ok(state.sprite.toastBubble?.text);
 });

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { dirname, resolve } from "node:path";
@@ -30,6 +30,7 @@ export const PROXY_SIGNAL_HEADERS = Object.freeze([
 const PROXY_SIGNAL_HEADER_SET = new Set(PROXY_SIGNAL_HEADERS);
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const MAX_TUNNEL_SESSIONS = 16;
+const TUNNEL_SESSION_TTL_SEC = 30 * 24 * 3600;
 
 function constantTimeEqual(left, right) {
   const a = Buffer.from(String(left || ""));
@@ -300,30 +301,28 @@ export class TunnelAuthGateway {
     return this.#state;
   }
 
-  async redeemConnectToken(candidateToken) {
-    if (!this.#state) await this.load();
-    const candidate = String(candidateToken || "").trim();
-    if (!candidate || !this.#state?.browserTokenHash) return null;
-    if (!constantTimeEqual(hashToken(candidate), this.#state.browserTokenHash)) {
-      return null;
-    }
-    const sessionToken = randomBytes(32).toString("base64url");
-    const nextHashes = [...(this.#state.sessionHashes || []), hashToken(sessionToken)].slice(-MAX_TUNNEL_SESSIONS);
-    this.#state = {
-      ...this.#state,
-      sessionHashes: nextHashes,
-      updatedAt: Date.now(),
-    };
-    await this.#persist(this.#state);
-    return sessionToken;
+  #signSessionToken(expSec = Math.floor(Date.now() / 1000) + TUNNEL_SESSION_TTL_SEC) {
+    const secret = String(this.#state?.browserTokenHash || "").trim();
+    if (!secret || !Number.isSafeInteger(expSec)) return "";
+    const sig = createHmac("sha256", secret)
+      .update(`tunnel:${this.#instanceId}:${expSec}`)
+      .digest("base64url");
+    return `v2.${expSec}.${sig}`;
   }
 
-  isAuthenticatedRequest(request) {
+  #verifySessionToken(rawToken) {
+    const token = String(rawToken || "").trim();
+    if (!token || !this.#state?.browserTokenHash) return false;
+    if (token.startsWith("v2.")) {
+      const parts = token.split(".");
+      if (parts.length !== 3 || !/^\d+$/.test(parts[1]) || !parts[2]) return false;
+      const expSec = Number(parts[1]);
+      if (!Number.isSafeInteger(expSec) || expSec < Math.floor(Date.now() / 1000)) return false;
+      const expected = this.#signSessionToken(expSec);
+      return Boolean(expected) && constantTimeEqual(token, expected);
+    }
     if (!this.#state?.sessionHashes?.length) return false;
-    const cookies = parseCookies(readHeader(request?.headers, "cookie"));
-    const sessionToken = cookies[this.cookieName()];
-    if (!sessionToken) return false;
-    const sessionHash = hashToken(sessionToken);
+    const sessionHash = hashToken(token);
     let matched = false;
     for (const storedHash of this.#state.sessionHashes) {
       if (constantTimeEqual(sessionHash, storedHash)) {
@@ -331,6 +330,25 @@ export class TunnelAuthGateway {
       }
     }
     return matched;
+  }
+
+  async redeemConnectToken(candidateToken) {
+    if (!this.#state) await this.load();
+    const candidate = String(candidateToken || "").trim();
+    if (!candidate || !this.#state?.browserTokenHash) return null;
+    if (!constantTimeEqual(hashToken(candidate), this.#state.browserTokenHash)) {
+      return null;
+    }
+    const sessionToken = this.#signSessionToken();
+    return sessionToken || null;
+  }
+
+  isAuthenticatedRequest(request) {
+    if (!this.#state?.browserTokenHash) return false;
+    const cookies = parseCookies(readHeader(request?.headers, "cookie"));
+    const sessionToken = cookies[this.cookieName()];
+    if (!sessionToken) return false;
+    return this.#verifySessionToken(sessionToken);
   }
 
   async rotateToken({ revokeSessions = true } = {}) {

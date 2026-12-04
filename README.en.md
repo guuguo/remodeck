@@ -3,7 +3,7 @@
 <h1 align="center">RemoDeck</h1>
 
 <p align="center">
-  <strong>Self-hosted desktop &amp; mobile remote control console for Codex, Claude Code, Antigravity, Grok, and Qoder</strong> <em>(formerly Agent Control)</em>.<br />
+  <strong>Self-hosted desktop &amp; mobile remote control console for Codex, Claude Code, Antigravity, Grok, Qoder, and ZCode</strong> <em>(formerly Agent Control)</em>.<br />
   Monitor live progress in a 2D board or 3D Dream Factory view, approve tool permissions by tap or voice, track multi-account quotas, and queue follow-ups from any browser.
 </p>
 
@@ -15,7 +15,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT" /></a>
 </p>
 
-> **Supported Agents**: OpenAI Codex (multi-account quota separation) · Anthropic Claude Code · Google Antigravity · Grok · Qoder CLI  
+> **Supported Agents**: OpenAI Codex (multi-account quota separation) · Anthropic Claude Code · Google Antigravity · Grok · Qoder CLI · ZCode (Z.AI)  
 > **Desktop & Service**: macOS (native `Agent Control.app`) · Linux (GTK/WebKitGTK window + `systemd` user service) · Windows (standalone app window + CLI)<br>
 > **Architecture**: Strictly read-only upstream indexing · Local HTTP/SSE server (`127.0.0.1:43310`) · Zero external database dependency  
 > **Remote Access**: `$0` Cloudflare Quick Tunnel (default) · `$0` Tailscale Funnel · `$0` Named Tunnel · Self-hosted Docker / Sealos Relay
@@ -39,7 +39,7 @@
 | --- | :---: | :---: | :---: | :---: |
 | Multiple IDE / Terminal Windows | ❌ Separate apps | ❌ Guess by terminal | ❌ Stuck at desk | High memory usage |
 | Single-Engine Bot / Web Bridges | ❌ Usually Codex or Claude only | ❌ | ⚠️ Manual bot / Tailscale setup | ❌ Web-only or headless |
-| **RemoDeck** | ✅ **Codex + Claude + Antigravity + Grok + Qoder** | ✅ **Auto-detected & labeled** | ✅ **5s QR mobile UI + driving voice approvals** | ✅ **3D Dream Factory + macOS / Linux / Windows apps** |
+| **RemoDeck** | ✅ **Codex + Claude + Antigravity + Grok + Qoder + ZCode** | ✅ **Auto-detected & labeled** | ✅ **5s QR mobile UI + driving voice approvals** | ✅ **3D Dream Factory + macOS / Linux / Windows apps** |
 
 ---
 
@@ -142,11 +142,13 @@ npm start
 
 - `src/server.mjs` — HTTP/SSE server (`127.0.0.1:43310`) and API routes
 - `src/provider-hub.mjs` — Unified session aggregation, conflict-isolated approvals, turn queue, and `/goal` auto-continue controller
-- `src/providers/` — Read-only adapters & multi-profile discovery for Codex, Claude Code, Antigravity, Grok, and Qoder CLI
+- `src/providers/` — Read-only adapters & multi-profile discovery for Codex, Claude Code, Antigravity, Grok, Qoder CLI, and ZCode
 - `src/remote-bridge.mjs` & `relay/relay-server.mjs` — Outbound WebSocket tunnel & self-hosted public relay
 - `public/` — Zero-build ESM web UI (`public/i18n.js` for 5 languages + Three.js 3D Dream Factory)
 - `desktop/` — Native app wrappers and installers for macOS (`WKWebView`), Linux (`GTK/WebKitGTK`), and Windows
 - `tests/` — Zero-token mock-CLI end-to-end test suite
+
+For ZCode integration, RemoDeck auto-discovers standalone `zcode` CLIs or the ZCode desktop runtime (`zcode app-server`) and indexes `~/.zcode/cli/db/db.sqlite` read-only; override paths anytime via `ZCODE_BIN` and `AGENT_CONTROL_ZCODE_HOME` (defaults to `~/.zcode`).
 
 ```bash
 npm run check

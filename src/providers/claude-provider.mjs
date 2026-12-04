@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { formatCompositeThreadId } from "../composite-id.mjs";
 import { resolveUserHome } from "../platform.mjs";
+import { resolveRealCliExecutable } from "./cli-maintenance.mjs";
 import { cleanPreviewText, displayThreadTitle, mergeActiveTurnIntoHistory } from "../thread-display.mjs";
 import {
   ClaudeSessionHistoryIndex,
@@ -23,6 +24,8 @@ import {
 } from "./claude-runner.mjs";
 import {
   discoverClaudeProfiles,
+  extractPublicEndpointHost,
+  inferClaudeEndpointLabel,
   readClaudeDesktopSessionsMeta,
   readClaudePublicAccount,
   readClaudePublicEndpoint,
@@ -50,6 +53,232 @@ function claudeLoginCommand(cliDir, env, homeDir) {
 
 function applescriptQuote(value) {
   return `"${String(value || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+const CLAUDE_API_ENV_KEYS = [
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_MODEL",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  "CLAUDE_CODE_SUBAGENT_MODEL",
+];
+
+function normalizeClaudeApiBaseUrl(rawUrl = "") {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return "";
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw Object.assign(
+      new Error("Base URL 格式无效，请填写以 http:// 或 https:// 开头的完整地址"),
+      { status: 400 },
+    );
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw Object.assign(
+      new Error("Base URL 格式无效，请填写以 http:// 或 https:// 开头的完整地址"),
+      { status: 400 },
+    );
+  }
+  if (parsed.hostname.toLowerCase() === "api.anthropic.com" && (parsed.pathname === "/" || parsed.pathname === "")) {
+    return "";
+  }
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+const CLAUDE_CONFIG_WRITE_QUEUES = new Map();
+
+function withClaudeConfigLock(cliDir, fn) {
+  const key = resolve(String(cliDir || ""));
+  const prev = CLAUDE_CONFIG_WRITE_QUEUES.get(key) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.then(() => {}, () => {});
+  CLAUDE_CONFIG_WRITE_QUEUES.set(key, tail);
+  void tail.finally(() => {
+    if (CLAUDE_CONFIG_WRITE_QUEUES.get(key) === tail) {
+      CLAUDE_CONFIG_WRITE_QUEUES.delete(key);
+    }
+  });
+  return next;
+}
+
+async function readJsonObjectOrEmpty(filePath) {
+  try {
+    const raw = await readFile(filePath, "utf8");
+    if (!raw.trim()) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw Object.assign(new Error(`配置文件格式无效（非 JSON 对象）：${filePath}`), { status: 400 });
+    }
+    return parsed;
+  } catch (error) {
+    if (error?.code === "ENOENT") return {};
+    if (error?.status === 400) throw error;
+    throw Object.assign(new Error(`读取或解析配置文件失败：${error?.message || error}`), { status: 400 });
+  }
+}
+
+async function writeJsonAtomicPrivate(filePath, payload) {
+  await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    await writeFile(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    await rename(tmpPath, filePath);
+  } catch (error) {
+    await unlink(tmpPath).catch(() => {});
+    throw error;
+  }
+}
+
+async function writeClaudeApiConfig(cliDir, {
+  apiKey = "",
+  baseUrl = "",
+  model = "",
+  clear = false,
+} = {}) {
+  return withClaudeConfigLock(cliDir, async () => {
+    await mkdir(cliDir, { recursive: true, mode: 0o700 });
+    const settingsPath = resolve(cliDir, "settings.json");
+    const localSettingsPath = resolve(cliDir, "settings.local.json");
+    const prevSettings = await readJsonObjectOrEmpty(settingsPath);
+    const hasLocalFile = existsSync(localSettingsPath);
+    const prevLocal = hasLocalFile ? await readJsonObjectOrEmpty(localSettingsPath) : null;
+    const prevEnv = prevSettings.env && typeof prevSettings.env === "object" && !Array.isArray(prevSettings.env)
+      ? prevSettings.env
+      : {};
+    const prevLocalEnv = prevLocal?.env && typeof prevLocal.env === "object" && !Array.isArray(prevLocal.env)
+      ? prevLocal.env
+      : {};
+
+    if (clear) {
+      const nextSettings = { ...prevSettings };
+      const nextEnv = { ...prevEnv };
+      const oldModel = String(nextEnv.ANTHROPIC_MODEL || "").trim();
+      for (const k of CLAUDE_API_ENV_KEYS) delete nextEnv[k];
+      if (Object.keys(nextEnv).length > 0) nextSettings.env = nextEnv;
+      else delete nextSettings.env;
+      if (oldModel && nextSettings.model === oldModel) {
+        delete nextSettings.model;
+      }
+      if (existsSync(settingsPath) || Object.keys(nextSettings).length > 0) {
+        await writeJsonAtomicPrivate(settingsPath, nextSettings);
+      }
+      if (hasLocalFile && prevLocal) {
+        const nextLocal = { ...prevLocal };
+        const nextLocalEnv = { ...prevLocalEnv };
+        const oldLocalModel = String(nextLocalEnv.ANTHROPIC_MODEL || "").trim();
+        for (const k of CLAUDE_API_ENV_KEYS) delete nextLocalEnv[k];
+        if (Object.keys(nextLocalEnv).length > 0) nextLocal.env = nextLocalEnv;
+        else delete nextLocal.env;
+        if (oldLocalModel && nextLocal.model === oldLocalModel) {
+          delete nextLocal.model;
+        }
+        await writeJsonAtomicPrivate(localSettingsPath, nextLocal);
+      }
+      return {
+        baseUrl: "",
+        model: "",
+        endpointHost: "",
+        endpointLabel: "",
+        hasApiKey: false,
+      };
+    }
+
+    const cleanBaseUrl = normalizeClaudeApiBaseUrl(baseUrl);
+    const existingKey = String(
+      prevEnv.ANTHROPIC_AUTH_TOKEN
+      || prevEnv.ANTHROPIC_API_KEY
+      || prevLocalEnv.ANTHROPIC_AUTH_TOKEN
+      || prevLocalEnv.ANTHROPIC_API_KEY
+      || "",
+    ).trim();
+    const cleanKey = String(apiKey || "").trim() || existingKey;
+    if (!cleanKey) {
+      throw Object.assign(new Error("请输入 API Key"), { status: 400 });
+    }
+
+    const nextSettings = { ...prevSettings };
+    const nextEnv = { ...prevEnv };
+    const oldModel = String(prevEnv.ANTHROPIC_MODEL || "").trim();
+
+    if (!cleanBaseUrl) {
+      nextEnv.ANTHROPIC_API_KEY = cleanKey;
+      delete nextEnv.ANTHROPIC_AUTH_TOKEN;
+      delete nextEnv.ANTHROPIC_BASE_URL;
+    } else {
+      nextEnv.ANTHROPIC_BASE_URL = cleanBaseUrl;
+      nextEnv.ANTHROPIC_AUTH_TOKEN = cleanKey;
+      delete nextEnv.ANTHROPIC_API_KEY;
+    }
+
+    const cleanModel = String(model || "").trim();
+    if (cleanModel) {
+      nextEnv.ANTHROPIC_MODEL = cleanModel;
+      nextEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL = cleanModel;
+      nextEnv.ANTHROPIC_DEFAULT_SONNET_MODEL = cleanModel;
+      nextEnv.ANTHROPIC_DEFAULT_OPUS_MODEL = cleanModel;
+      nextEnv.CLAUDE_CODE_SUBAGENT_MODEL = cleanModel;
+      nextSettings.model = cleanModel;
+    } else {
+      delete nextEnv.ANTHROPIC_MODEL;
+      delete nextEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL;
+      delete nextEnv.ANTHROPIC_DEFAULT_SONNET_MODEL;
+      delete nextEnv.ANTHROPIC_DEFAULT_OPUS_MODEL;
+      delete nextEnv.CLAUDE_CODE_SUBAGENT_MODEL;
+      if (oldModel && nextSettings.model === oldModel) {
+        delete nextSettings.model;
+      }
+    }
+
+    nextSettings.env = nextEnv;
+    await writeJsonAtomicPrivate(settingsPath, nextSettings);
+
+    if (hasLocalFile && prevLocal) {
+      const nextLocal = { ...prevLocal };
+      const nextLocalEnv = { ...prevLocalEnv };
+      let localChanged = false;
+      const oldLocalModel = String(nextLocalEnv.ANTHROPIC_MODEL || "").trim();
+      for (const k of CLAUDE_API_ENV_KEYS) {
+        if (Object.hasOwn(nextLocalEnv, k)) {
+          delete nextLocalEnv[k];
+          localChanged = true;
+        }
+      }
+      if (oldLocalModel && nextLocal.model === oldLocalModel) {
+        delete nextLocal.model;
+        localChanged = true;
+      }
+      if (localChanged) {
+        if (Object.keys(nextLocalEnv).length > 0) nextLocal.env = nextLocalEnv;
+        else delete nextLocal.env;
+        await writeJsonAtomicPrivate(localSettingsPath, nextLocal);
+      }
+    }
+
+    // Ensure Claude CLI skips the interactive first-run onboarding prompt in isolated/headless config dirs.
+    const dotClaudePath = resolve(cliDir, ".claude.json");
+    const prevDotClaude = await readJsonObjectOrEmpty(dotClaudePath);
+    if (prevDotClaude.hasCompletedOnboarding !== true) {
+      await writeJsonAtomicPrivate(dotClaudePath, {
+        ...prevDotClaude,
+        hasCompletedOnboarding: true,
+      });
+    }
+
+    const endpointHost = extractPublicEndpointHost(cleanBaseUrl);
+    const endpointLabel = inferClaudeEndpointLabel(cleanBaseUrl, true);
+    return {
+      baseUrl: cleanBaseUrl,
+      model: cleanModel,
+      endpointHost,
+      endpointLabel,
+      hasApiKey: true,
+    };
+  });
 }
 
 function normalizeClaudeWindowSnapshot(raw, observedAtMs = null) {
@@ -453,7 +682,7 @@ export class ClaudeProvider {
       }
 
       let endpoint = await readClaudePublicEndpoint(cliDir);
-      if (boundEmail && !endpoint.endpointHost) {
+      if (boundEmail && !endpoint.apiConfigured) {
         const currentAuth = cliDir === defaultCliHome ? defaultCliAuth
           : await readClaudeCliAuthStatus({ configDir: cliDir, env: this.#env }).catch(() => null);
         if (!currentAuth?.loggedIn || String(currentAuth.email || "").toLowerCase() !== boundEmail) {
@@ -474,21 +703,39 @@ export class ClaudeProvider {
         }
       }
       const allowHomeFallback = Boolean(!profile.managed && !profile.isDesktopInstance && (profile.id === "default" || resolve(cliDir) === defaultCliHome));
-      const account = await readClaudePublicAccount(cliDir, homeDir, profile.cockpitAccount || null, {
+      const rawAccount = await readClaudePublicAccount(cliDir, homeDir, profile.cockpitAccount || null, {
         allowHomeFallback,
       });
+      const account = (!rawAccount.signedIn && endpoint.hasApiKey)
+        ? {
+            ...rawAccount,
+            signedIn: true,
+            authMethod: "api_key",
+            label: endpoint.endpointLabel ? `API · ${endpoint.endpointLabel}` : "API Key",
+          }
+        : rawAccount;
+      const apiConfig = {
+        configured: Boolean(endpoint.apiConfigured),
+        hasApiKey: Boolean(endpoint.hasApiKey),
+        baseUrl: endpoint.baseUrl || "",
+        model: endpoint.model || "",
+        endpointHost: endpoint.endpointHost || "",
+        endpointLabel: endpoint.endpointLabel || "",
+      };
       const loginCommand = claudeLoginCommand(cliDir, this.#env, homeDir);
-      const needsLogin = Boolean(profile.managed && !account.signedIn && !endpoint.endpointHost);
+      const needsLogin = Boolean(profile.managed && !account.signedIn && !endpoint.apiConfigured);
       return {
         ...profile,
         historyDir,
         cliConfigDir: cliDir,
         account,
+        ...(account.signedIn || endpoint.hasApiKey ? { authenticated: true } : {}),
         endpointHost: endpoint.endpointHost || "",
         endpointLabel: endpoint.endpointLabel || "",
+        apiConfig,
         needsLogin,
         loginCommand,
-        installed: Boolean(profile.managed ? (hasCliBinary || profile.exists) : (profile.exists || account.signedIn)),
+        installed: Boolean(profile.managed ? (hasCliBinary || profile.exists) : (profile.exists || account.signedIn || endpoint.apiConfigured)),
       };
     }));
     return this.#profiles;
@@ -870,12 +1117,79 @@ export class ClaudeProvider {
     return this.#runner.interrupt(rawId);
   }
 
-  async startProfileLogin(profileId = "default", { mode = "terminal", openOnHost = true } = {}) {
+  async startProfileLogin(profileId = "default", {
+    mode = "",
+    subMode = "",
+    apiKey = "",
+    baseUrl = "",
+    model = "",
+    openOnHost = true,
+    createLoginTerminal = null,
+  } = {}) {
     const profile = await this.#getProfile(profileId);
     const cliDir = this.#configDirFor(profile);
     await mkdir(cliDir, { recursive: true, mode: 0o700 });
+    if (mode === "apikey") {
+      const saved = await writeClaudeApiConfig(cliDir, { apiKey, baseUrl, model, clear: false });
+      this.#defaultModelByProfile.delete(profileId);
+      await this.refreshProfiles();
+      return {
+        ok: true,
+        provider: "claude",
+        profileId,
+        mode: "apikey",
+        signedIn: true,
+        baseUrl: saved.baseUrl,
+        model: saved.model,
+        endpointHost: saved.endpointHost,
+        endpointLabel: saved.endpointLabel,
+      };
+    }
+    if (mode === "clear-apikey") {
+      await writeClaudeApiConfig(cliDir, { clear: true });
+      this.#defaultModelByProfile.delete(profileId);
+      await this.refreshProfiles();
+      return {
+        ok: true,
+        provider: "claude",
+        profileId,
+        mode: "clear-apikey",
+        cleared: true,
+      };
+    }
     const homeDir = resolveUserHome(this.#env, process.platform, os.homedir());
     const loginCommand = claudeLoginCommand(cliDir, this.#env, homeDir);
+    const effectiveMode = mode || (typeof createLoginTerminal === "function" ? "embedded" : "terminal");
+
+    if (effectiveMode === "embedded" && typeof createLoginTerminal === "function") {
+      const exe = resolveRealCliExecutable("claude", { env: this.#env });
+      if (!exe) {
+        throw Object.assign(new Error("未安装 Claude Code CLI，请先安装后再登录"), { status: 503, code: "cli_not_installed" });
+      }
+      const authFlag = subMode === "console"
+        ? "--console"
+        : (subMode === "sso" ? "--sso" : "--claudeai");
+      const resolvedDir = resolve(String(cliDir));
+      const useDefault = resolvedDir === resolve(homeDir, ".claude") && !String(this.#env?.CLAUDE_CONFIG_DIR || "").trim();
+      const envOverrides = useDefault ? { CLAUDE_CONFIG_DIR: null } : { CLAUDE_CONFIG_DIR: resolvedDir };
+      const session = await createLoginTerminal({
+        command: exe,
+        args: ["auth", "login", authFlag],
+        cwd: homeDir,
+        envOverrides,
+        title: subMode === "console" ? "登录 Claude Console" : "登录 Claude Code",
+        meta: { provider: "claude", profileId },
+      });
+      return {
+        ok: true,
+        provider: "claude",
+        profileId,
+        mode: "embedded",
+        terminalSessionId: session.id,
+        loginCommand: `${loginCommand} ${authFlag}`,
+      };
+    }
+
     let openedTerminal = false;
     if (process.platform === "darwin" && openOnHost && this.#env.AGENT_CONTROL_NO_HOST_OPEN !== "1") {
       try {
@@ -892,7 +1206,7 @@ export class ClaudeProvider {
       ok: true,
       provider: "claude",
       profileId,
-      mode: mode || "terminal",
+      mode: effectiveMode || "terminal",
       openedTerminal,
       loginCommand,
     };

@@ -26,8 +26,10 @@ import {
   parseAntigravityContextUsage,
   parseAntigravityTranscript,
   readAntigravityIndexedThreads,
+  readAntigravityIndexedThreadsAsync,
   readAntigravityLiveActivity,
   readAntigravityQueuedMessages,
+  readAntigravityTailError,
   readAntigravityTailErrorSync,
   readAntigravityThreadHistory,
   resolveAntigravityRootConversationId,
@@ -3100,11 +3102,17 @@ test("readAntigravityTailErrorSync and readAntigravityIndexedThreads track tail 
   const tail1 = readAntigravityTailErrorSync(dir, convId);
   assert.equal(tail1?.stepIndex, 2);
   assert.match(tail1?.shortError || "", /UNAUTHENTICATED \(code 401\)/);
+  assert.deepEqual(await readAntigravityTailError(dir, convId), tail1);
 
-  const list1 = readAntigravityIndexedThreads(dir, { profileType: "desktop" });
+  const parityNow1 = Date.now();
+  const list1 = readAntigravityIndexedThreads(dir, { profileType: "desktop", nowMs: parityNow1 });
   const item1 = list1.find((x) => x.id === convId);
   assert.equal(item1?.lastTurnStatus, "failed");
   assert.match(item1?.lastError || "", /UNAUTHENTICATED \(code 401\)/);
+  assert.deepEqual(
+    await readAntigravityIndexedThreadsAsync(dir, { profileType: "desktop", nowMs: parityNow1 }),
+    list1,
+  );
 
   const db2 = new DatabaseSync(convDbPath);
   db2.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
@@ -3115,10 +3123,16 @@ test("readAntigravityTailErrorSync and readAntigravityIndexedThreads track tail 
   await utimes(convDbPath, futureTime, futureTime);
 
   assert.equal(readAntigravityTailErrorSync(dir, convId), null);
-  const list2 = readAntigravityIndexedThreads(dir, { profileType: "desktop" });
+  assert.equal(await readAntigravityTailError(dir, convId), null);
+  const parityNow2 = Date.now();
+  const list2 = readAntigravityIndexedThreads(dir, { profileType: "desktop", nowMs: parityNow2 });
   const item2 = list2.find((x) => x.id === convId);
   assert.equal(item2?.lastTurnStatus, undefined);
   assert.equal(item2?.lastError, undefined);
+  assert.deepEqual(
+    await readAntigravityIndexedThreadsAsync(dir, { profileType: "desktop", nowMs: parityNow2 }),
+    list2,
+  );
 });
 
 test("AntigravityProvider.sendTurn emits failed turn_completed when ACP exits end_turn after writing tail step_type=17", async (t) => {

@@ -1,4 +1,4 @@
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261117qoder";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261204c";
 
 export const PROVIDER_META = Object.freeze({
   all: { id: "all", label: "全部", short: "全部" },
@@ -7,7 +7,135 @@ export const PROVIDER_META = Object.freeze({
   antigravity: { id: "antigravity", label: "Antigravity", short: "Agy" },
   grok: { id: "grok", label: "Grok", short: "Grok" },
   qoder: { id: "qoder", label: "Qoder", short: "Qoder" },
+  zcode: { id: "zcode", label: "ZCode", short: "ZCode" },
 });
+
+export const CLAUDE_API_PRESETS = Object.freeze([
+  Object.freeze({
+    id: "deepseek",
+    label: "DeepSeek（官方 Anthropic 兼容）",
+    shortName: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/anthropic",
+    defaultModel: "deepseek-chat",
+    hint: "DeepSeek 官方 Anthropic 兼容接口，直接填入 DeepSeek API Key 即可。",
+  }),
+  Object.freeze({
+    id: "kimi",
+    label: "Kimi（月之暗面官方 Anthropic 兼容）",
+    shortName: "Kimi API",
+    baseUrl: "https://api.moonshot.cn/anthropic",
+    defaultModel: "kimi-k2.5",
+    hint: "Moonshot 开放平台官方 Anthropic 兼容接口；如使用 Kimi Code 套餐可改用 https://api.kimi.com/coding/。",
+  }),
+  Object.freeze({
+    id: "glm",
+    label: "智谱 GLM（BigModel 官方）",
+    shortName: "智谱 GLM",
+    baseUrl: "https://open.bigmodel.cn/api/anthropic",
+    defaultModel: "glm-4.7",
+    hint: "智谱开放平台官方 Anthropic 兼容地址；国际版可改为 https://api.z.ai/api/anthropic。",
+  }),
+  Object.freeze({
+    id: "minimax",
+    label: "MiniMax（官方 Anthropic 兼容）",
+    shortName: "MiniMax",
+    baseUrl: "https://api.minimaxi.com/anthropic",
+    defaultModel: "MiniMax-M2.5",
+    hint: "MiniMax 国内版官方接口；国际版可改为 https://api.minimax.io/anthropic。",
+  }),
+  Object.freeze({
+    id: "bailian",
+    label: "阿里云百炼（Coding Plan / Model Studio）",
+    shortName: "阿里百炼",
+    baseUrl: "https://coding.dashscope.aliyuncs.com/apps/anthropic",
+    defaultModel: "qwen3.7-plus",
+    hint: "阿里云百炼 Coding Plan 官方 Anthropic 兼容接入点。",
+  }),
+  Object.freeze({
+    id: "ark",
+    label: "火山方舟（Coding Plan / 豆包）",
+    shortName: "火山方舟",
+    baseUrl: "https://ark.cn-beijing.volces.com/api/coding",
+    defaultModel: "doubao-seed-2.0-code",
+    hint: "火山方舟 Coding Plan 官方 Anthropic 兼容端点。",
+  }),
+  Object.freeze({
+    id: "siliconflow",
+    label: "硅基流动 SiliconFlow",
+    shortName: "硅基流动",
+    baseUrl: "https://api.siliconflow.cn",
+    defaultModel: "moonshotai/Kimi-K2-Instruct-0905",
+    hint: "硅基流动官方 Anthropic 兼容端点，模型 ID 请按控制台实际支持填写。",
+  }),
+  Object.freeze({
+    id: "anthropic",
+    label: "Anthropic 官方 API",
+    shortName: "Anthropic API",
+    baseUrl: "",
+    defaultModel: "",
+    hint: "留空 Base URL 即直连 Anthropic 官方 API（写入 ANTHROPIC_API_KEY）。",
+  }),
+  Object.freeze({
+    id: "custom",
+    label: "自定义 Anthropic 兼容中转 / 网关",
+    shortName: "自定义 API",
+    baseUrl: "",
+    defaultModel: "",
+    hint: "填写兼容 Anthropic Messages 协议的网关 Base URL、API Key 与可选模型 ID。",
+  }),
+]);
+
+export function matchClaudeApiPreset(baseUrl = "") {
+  const clean = String(baseUrl || "").trim().replace(/\/+$/, "").toLowerCase();
+  if (!clean) return "anthropic";
+  for (const item of CLAUDE_API_PRESETS) {
+    if (!item.baseUrl) continue;
+    if (clean === item.baseUrl.replace(/\/+$/, "").toLowerCase()) return item.id;
+  }
+  if (/deepseek\.com/.test(clean)) return "deepseek";
+  if (/moonshot\.cn|moonshot\.ai|kimi\.com/.test(clean)) return "kimi";
+  if (/bigmodel\.cn|api\.z\.ai/.test(clean)) return "glm";
+  if (/minimaxi\.com|minimax\.io|minimax\.chat/.test(clean)) return "minimax";
+  if (/aliyuncs\.com/.test(clean)) return "bailian";
+  if (/volces\.com/.test(clean)) return "ark";
+  if (/siliconflow\.(?:cn|com)/.test(clean)) return "siliconflow";
+  if (/^https?:\/\/api\.anthropic\.com(?:\/|$)/.test(clean)) return "anthropic";
+  return "custom";
+}
+
+export const KNOWN_ACP_PROVIDER_META = Object.freeze({
+  gemini: { id: "gemini", label: "Gemini CLI", short: "Gemini" },
+  opencode: { id: "opencode", label: "OpenCode", short: "OpenCode" },
+  qwen: { id: "qwen", label: "Qwen Code", short: "Qwen" },
+  cline: { id: "cline", label: "Cline", short: "Cline" },
+  goose: { id: "goose", label: "Goose", short: "Goose" },
+  kiro: { id: "kiro", label: "Kiro CLI", short: "Kiro" },
+  auggie: { id: "auggie", label: "Auggie", short: "Auggie" },
+  copilot: { id: "copilot", label: "GitHub Copilot", short: "Copilot" },
+  kimi: { id: "kimi", label: "Kimi Code", short: "Kimi" },
+  codebuddy: { id: "codebuddy", label: "CodeBuddy", short: "CodeBuddy" },
+  iflow: { id: "iflow", label: "iFlow CLI", short: "iFlow" },
+  vibe: { id: "vibe", label: "Mistral Vibe", short: "Vibe" },
+});
+
+const DYNAMIC_PROVIDER_META = globalThis[Symbol.for("agentControl.dynamicProviderMeta")]
+  || (globalThis[Symbol.for("agentControl.dynamicProviderMeta")] = new Map());
+
+export function syncDynamicProviderMeta(providers = []) {
+  DYNAMIC_PROVIDER_META.clear();
+  for (const item of Array.isArray(providers) ? providers : []) {
+    const id = String(item?.id || "").trim();
+    if (!id || PROVIDER_META[id]) continue;
+    const known = KNOWN_ACP_PROVIDER_META[id];
+    const label = String(item?.label || known?.label || id).trim();
+    const short = String(item?.short || known?.short || label).trim();
+    DYNAMIC_PROVIDER_META.set(id, { id, label, short });
+  }
+}
+
+export function getDynamicProviderIds() {
+  return [...DYNAMIC_PROVIDER_META.keys()];
+}
 
 export const UI_PERMISSION_MODES = Object.freeze([
   { value: "turbo", label: "Turbo（自动批准）" },
@@ -20,6 +148,13 @@ export const UI_PERMISSION_MODES = Object.freeze([
 export const CLIENT_FALLBACK_MODELS = Object.freeze({
   qoder: Object.freeze(["auto", "lite", "performance"].map((id) => ({ id, model: id, displayName: { auto: "Auto", lite: "Lite", performance: "Performance" }[id],
     provider: "qoder", isDefault: id === "auto", defaultReasoningEffort: "medium", supportedReasoningEfforts: ["low", "medium", "high"] }))),
+  zcode: Object.freeze([
+    { id: "zai/GLM-5.3", model: "zai/GLM-5.3", providerId: "zai", modelId: "GLM-5.3", displayName: "GLM-5.3 (Z.AI)", provider: "zcode", isDefault: true, defaultReasoningEffort: "high", supportedReasoningEfforts: ["low", "medium", "high", "max"] },
+    { id: "zai/GLM-5.3-Flash", model: "zai/GLM-5.3-Flash", providerId: "zai", modelId: "GLM-5.3-Flash", displayName: "GLM-5.3-Flash (Z.AI)", provider: "zcode", isDefault: false, defaultReasoningEffort: "high", supportedReasoningEfforts: ["low", "medium", "high", "max"] },
+    { id: "zai/GLM-5.1", model: "zai/GLM-5.1", providerId: "zai", modelId: "GLM-5.1", displayName: "GLM-5.1 (Z.AI)", provider: "zcode", isDefault: false, defaultReasoningEffort: "high", supportedReasoningEfforts: ["low", "medium", "high", "max"] },
+    { id: "zai/GLM-5", model: "zai/GLM-5", providerId: "zai", modelId: "GLM-5", displayName: "GLM-5 (Z.AI)", provider: "zcode", isDefault: false, defaultReasoningEffort: "high", supportedReasoningEfforts: ["low", "medium", "high", "max"] },
+    { id: "zai/GLM-5-Turbo", model: "zai/GLM-5-Turbo", providerId: "zai", modelId: "GLM-5-Turbo", displayName: "GLM-5-Turbo (Z.AI)", provider: "zcode", isDefault: false, defaultReasoningEffort: "medium", supportedReasoningEfforts: ["low", "medium", "high"] },
+  ]),
   antigravity: Object.freeze([
     {
       id: "gemini-pro-orchestrator",
@@ -326,15 +461,33 @@ export function resolveModelsForProvider(modelsByProvider = {}, allModels = [], 
   if (direct.length) return direct;
   const filtered = (Array.isArray(allModels) ? allModels : []).filter((m) => m.provider === provider);
   if (filtered.length) return filtered;
-  return [...(CLIENT_FALLBACK_MODELS[provider] || [])];
+  if (CLIENT_FALLBACK_MODELS[provider]) {
+    return [...CLIENT_FALLBACK_MODELS[provider]];
+  }
+  if (provider && (DYNAMIC_PROVIDER_META.has(provider) || KNOWN_ACP_PROVIDER_META[provider])) {
+    return [{
+      id: "default",
+      model: "default",
+      displayName: "默认模型 (Auto)",
+      provider,
+      isDefault: true,
+      defaultReasoningEffort: "",
+      supportedReasoningEfforts: [],
+    }];
+  }
+  return [];
+}
+
+function lookupProviderMeta(provider) {
+  return PROVIDER_META[provider] || DYNAMIC_PROVIDER_META.get(provider) || KNOWN_ACP_PROVIDER_META[provider] || null;
 }
 
 export function providerDisplayName(provider) {
-  return PROVIDER_META[provider]?.label || provider || "Agent";
+  return lookupProviderMeta(provider)?.label || provider || "Agent";
 }
 
 export function providerShortBadge(provider) {
-  return PROVIDER_META[provider]?.short || provider || "Agent";
+  return lookupProviderMeta(provider)?.short || provider || "Agent";
 }
 
 export function providerVisualMeta(provider = "antigravity") {
@@ -349,15 +502,20 @@ export function providerVisualMeta(provider = "antigravity") {
       return { id: "grok", label: "Grok", short: "Grok", glyph: "", iconSvg: providerIconSvg("grok", { size: 12 }), tone: "grok" };
     case "qoder":
       return { id: "qoder", label: "Qoder", short: "Qoder", glyph: "", iconSvg: providerIconSvg("qoder", { size: 12 }), tone: "qoder" };
-    default:
+    case "zcode":
+      return { id: "zcode", label: "ZCode", short: "ZCode", glyph: "", iconSvg: providerIconSvg("zcode", { size: 12 }), tone: "zcode" };
+    default: {
+      const id = provider || "agent";
+      const tone = KNOWN_ACP_PROVIDER_META[id] ? id : "acp";
       return {
-        id: provider || "agent",
+        id,
         label: providerDisplayName(provider),
         short: providerShortBadge(provider),
         glyph: "",
-        iconSvg: providerIconSvg(provider || "default", { size: 12 }),
-        tone: "default",
+        iconSvg: providerIconSvg(id || "default", { size: 12 }),
+        tone,
       };
+    }
   }
 }
 
@@ -513,7 +671,33 @@ function escapeAttrHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
-const TELEMETRY_PROVIDER_ORDER = ["codex", "claude", "antigravity", "grok", "qoder"];
+const TELEMETRY_PROVIDER_ORDER = ["codex", "claude", "antigravity", "grok", "qoder", "zcode"];
+
+function resolveTelemetryProviderOrder(profiles = [], byProvider = null) {
+  const seen = new Set(TELEMETRY_PROVIDER_ORDER);
+  const out = [...TELEMETRY_PROVIDER_ORDER];
+  for (const id of DYNAMIC_PROVIDER_META.keys()) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  for (const p of Array.isArray(profiles) ? profiles : []) {
+    if (p?.provider && !seen.has(p.provider)) {
+      seen.add(p.provider);
+      out.push(p.provider);
+    }
+  }
+  if (byProvider && typeof byProvider === "object") {
+    for (const id of Object.keys(byProvider)) {
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  return out;
+}
 
 export function formatTokensPerSec(value = 0) {
   const num = Number(value);
@@ -902,8 +1086,9 @@ function formatTelemetryCardTitle(provider, profile, totalForProvider) {
 export function buildSelectableTelemetryItems(profiles = []) {
   const safeProfiles = Array.isArray(profiles) ? profiles : [];
   const items = [];
+  const order = resolveTelemetryProviderOrder(safeProfiles);
 
-  for (const prov of TELEMETRY_PROVIDER_ORDER) {
+  for (const prov of order) {
     const meta = providerVisualMeta(prov);
     const scoped = filterProfilesByProvider(safeProfiles, prov).filter((p) => p && p.installed !== false);
     if (!scoped.length) continue;
@@ -1082,11 +1267,12 @@ export function summarizeTelemetryMobileBadge(profiles = [], telemetry = null, v
 
   const byProvider = telemetry?.byProvider || {};
   const byProfile = telemetry?.byProfile || null;
+  const provOrder = resolveTelemetryProviderOrder(safeProfiles, byProvider);
   let running = 0;
   let queued = 0;
 
   if (byProfile && visibleItems.length) {
-    for (const prov of TELEMETRY_PROVIDER_ORDER) {
+    for (const prov of provOrder) {
       running += Math.max(0, Number(byProvider[prov]?.runningCount || 0));
       queued += Math.max(0, Number(byProvider[prov]?.queuedCount || 0));
     }
@@ -1094,7 +1280,7 @@ export function summarizeTelemetryMobileBadge(profiles = [], telemetry = null, v
     running = Math.max(0, Number(telemetry.totals.runningCount || 0));
     queued = Math.max(0, Number(telemetry.totals.queuedCount || 0));
   } else {
-    for (const prov of TELEMETRY_PROVIDER_ORDER) {
+    for (const prov of provOrder) {
       running += Math.max(0, Number(byProvider[prov]?.runningCount || 0));
       queued += Math.max(0, Number(byProvider[prov]?.queuedCount || 0));
     }
@@ -1150,9 +1336,9 @@ function renderTelemetryPickerPanelHtml(items, visibleSet) {
   </div>`;
 }
 
-function renderTelemetryDrawerHtml(_profiles, byProvider) {
+function renderTelemetryDrawerHtml(profiles, byProvider) {
   const runningEntries = [];
-  for (const prov of TELEMETRY_PROVIDER_ORDER) {
+  for (const prov of resolveTelemetryProviderOrder(profiles, byProvider)) {
     const stat = byProvider?.[prov];
     const threads = Array.isArray(stat?.activeThreads) ? stat.activeThreads : [];
     for (const t of threads) {
@@ -1257,9 +1443,10 @@ export function renderAgentTelemetryBarHtml(profiles = [], telemetry = null, {
 
   const byProvider = telemetry?.byProvider || {};
   const byProfile = telemetry?.byProfile || null;
-  const totalRunning = TELEMETRY_PROVIDER_ORDER.reduce((sum, p) => sum + Number(byProvider[p]?.runningCount || 0), 0);
-  const totalQueued = TELEMETRY_PROVIDER_ORDER.reduce((sum, p) => sum + Number(byProvider[p]?.queuedCount || 0), 0);
-  const totalTps = TELEMETRY_PROVIDER_ORDER.reduce((sum, p) => sum + Number(byProvider[p]?.tokensPerSec || 0), 0);
+  const provOrder = resolveTelemetryProviderOrder(safeProfiles, byProvider);
+  const totalRunning = provOrder.reduce((sum, p) => sum + Number(byProvider[p]?.runningCount || 0), 0);
+  const totalQueued = provOrder.reduce((sum, p) => sum + Number(byProvider[p]?.queuedCount || 0), 0);
+  const totalTps = provOrder.reduce((sum, p) => sum + Number(byProvider[p]?.tokensPerSec || 0), 0);
 
   const items = buildSelectableTelemetryItems(safeProfiles);
   const resolvedKeys = resolveVisibleTelemetryKeys(items, visibleKeys);
@@ -1410,6 +1597,7 @@ export function renderAgentTelemetryBarHtml(profiles = [], telemetry = null, {
         <span class="telemetry-summary-stat ${totalTps > 0 ? "is-tps" : ""}">${escapeAttrHtml(totalTpsText)}</span>
       </div>
       <div class="telemetry-summary-actions">
+        <button type="button" class="telemetry-action-btn is-iq-bench" data-open-iq-bench="" title="用经典 SVG 动画题横评各 Agent 与模型智商">${iconSvg("sparkles", { size: 12 })} <span>测智</span></button>
         <button type="button" class="telemetry-action-btn" data-open-instance-modal="" title="多开独立实例并登录接管">${iconSvg("plus", { size: 12 })} <span>多开实例</span></button>
         ${items.length ? `<button type="button" class="telemetry-action-btn ${pickerOpen ? "is-open" : ""}" data-telemetry-picker-toggle aria-expanded="${pickerOpen ? "true" : "false"}" title="选择要显示的 Agent 实例">${iconSvg("settings", { size: 12 })} <span>显示 (${visibleItems.length}/${items.length})</span></button>` : ""}
         <button type="button" class="telemetry-action-btn" data-telemetry-refresh ${refreshing ? "disabled" : ""} title="手动刷新 Agent 额度与状态">${refreshing ? "刷新中…" : `${iconSvg("refresh", { size: 12 })} <span>刷新</span>`}</button>
@@ -1930,8 +2118,16 @@ export function renderInstanceManagerListHtml(profiles = [], {
     const isProbing = probingKeys?.has?.(key) || probingKeys?.has?.(`${p.provider}:*`);
     const displayName = compactProfileDisplayLabel(p.label || p.id || "默认", p.provider);
     const hint = formatProfileIdentityHint(p);
+    const apiLabel = cleanProvider === "claude" && p.apiConfig?.configured
+      ? `API · ${p.apiConfig.endpointLabel || "已配置"}${p.apiConfig.model ? ` (${p.apiConfig.model})` : ""}`
+      : "";
+    const primaryHint = (apiLabel && !p.account?.email && !p.health?.alias) ? apiLabel : hint;
     const quotaSummary = String(p.quota?.summaryText || "").trim();
-    const subParts = [hint, meta.badgeText];
+    const subParts = [
+      primaryHint,
+      apiLabel && primaryHint !== apiLabel ? apiLabel : "",
+      meta.badgeText,
+    ];
     if (quotaSummary && quotaSummary !== meta.badgeText) subParts.push(quotaSummary);
     const subText = subParts.filter(Boolean).join(" · ");
     const sourceBadge = p.managed ? "托管多开" : "本机发现";
@@ -1955,6 +2151,13 @@ export function renderInstanceManagerListHtml(profiles = [], {
           data-login-mode="app"
           title="使用该独立实例目录打开 Codex 桌面端，登录或查看后可随时关闭"
         >开客户端</button>
+        <button type="button" class="btn-secondary btn-xs"
+          data-import-codex-token="${escapeAttrHtml(p.id)}">导入 Token</button>
+        <button type="button" class="btn-secondary btn-xs"
+          data-refresh-codex-token="${escapeAttrHtml(p.id)}"
+          title="通过 Codex 官方登录流程刷新该实例的 OAuth Token">刷新 Token</button>
+        <button type="button" class="btn-secondary btn-xs"
+          data-codex-auth-inbox="${escapeAttrHtml(p.id)}">凭证收集箱</button>
       `
       : "";
 
@@ -1963,6 +2166,12 @@ export function renderInstanceManagerListHtml(profiles = [], {
         <button
           type="button"
           class="btn-secondary btn-xs is-primary-outline"
+          data-config-claude-api="${escapeAttrHtml(p.id)}"
+          title="配置 Anthropic API Key 或 DeepSeek / Kimi / 智谱 / 百炼 / 火山方舟等兼容接口"
+        >${p.apiConfig?.configured ? "编辑 API" : "配置 API"}</button>
+        <button
+          type="button"
+          class="btn-secondary btn-xs"
           data-login-profile="${escapeAttrHtml(p.id)}"
           data-login-provider="claude"
           data-login-mode="terminal"
@@ -2029,17 +2238,79 @@ export function filterProfilesByProvider(profiles = [], provider = "all") {
   return profiles.filter((p) => p.provider === provider);
 }
 
-const NEW_THREAD_PROVIDER_ORDER = ["antigravity", "codex", "claude", "grok", "qoder"];
+export function filterVisibleProfiles(profiles = [], visiblePrefs = null) {
+  const safeProfiles = Array.isArray(profiles) ? profiles : [];
+  if (!safeProfiles.length) return [];
+  const items = buildSelectableTelemetryItems(safeProfiles);
+  if (!items.length) return [];
+  const visibleItemKeys = new Set(resolveVisibleTelemetryKeys(items, visiblePrefs));
+  const visibleProfileKeys = new Set();
+  for (const item of items) {
+    if (!visibleItemKeys.has(item.key)) continue;
+    for (const pk of item.profileKeys || [item.key]) {
+      visibleProfileKeys.add(pk);
+    }
+  }
+  return safeProfiles.filter((p) => p && visibleProfileKeys.has(p.key || `${p.provider}:${p.id}`));
+}
+
+const NEW_THREAD_PROVIDER_ORDER = ["antigravity", "codex", "claude", "grok", "qoder", "zcode"];
+
+function resolveBaseNewThreadOrder(profiles = [], explicitOrder = null) {
+  if (Array.isArray(explicitOrder)) return [...explicitOrder];
+  const seen = new Set(NEW_THREAD_PROVIDER_ORDER);
+  const out = [...NEW_THREAD_PROVIDER_ORDER];
+  for (const id of DYNAMIC_PROVIDER_META.keys()) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  for (const p of Array.isArray(profiles) ? profiles : []) {
+    if (p?.provider && !seen.has(p.provider)) {
+      seen.add(p.provider);
+      out.push(p.provider);
+    }
+  }
+  return out;
+}
+
+export function resolveVisibleProviderOrder(
+  profiles = [],
+  visiblePrefs = null,
+  providerOrder = null,
+) {
+  const baseOrder = resolveBaseNewThreadOrder(profiles, providerOrder);
+  const safeProfiles = Array.isArray(profiles) ? profiles : [];
+  if (!safeProfiles.length) return baseOrder;
+  const items = buildSelectableTelemetryItems(safeProfiles);
+  if (!items.length) return baseOrder;
+  const visibleItemKeys = new Set(resolveVisibleTelemetryKeys(items, visiblePrefs));
+  const providersWithItems = new Set(items.map((item) => item.provider));
+  const providersWithVisibleItems = new Set(
+    items.filter((item) => visibleItemKeys.has(item.key)).map((item) => item.provider),
+  );
+  return baseOrder.filter((prov) => !providersWithItems.has(prov) || providersWithVisibleItems.has(prov));
+}
 
 export function renderProviderPillsHtml({
   selectedProvider = "antigravity",
   profiles = [],
-  providerOrder = NEW_THREAD_PROVIDER_ORDER,
+  providerOrder = null,
+  visiblePrefs = undefined,
 } = {}) {
   const cleanSelected = String(selectedProvider || "antigravity").trim().toLowerCase();
-  return (Array.isArray(providerOrder) ? providerOrder : NEW_THREAD_PROVIDER_ORDER).map((provider) => {
+  const baseOrder = resolveBaseNewThreadOrder(profiles, providerOrder);
+  const effectiveOrder = visiblePrefs !== undefined
+    ? resolveVisibleProviderOrder(profiles, visiblePrefs, providerOrder)
+    : baseOrder;
+  const effectiveProfiles = visiblePrefs !== undefined
+    ? filterVisibleProfiles(profiles, visiblePrefs)
+    : profiles;
+  return effectiveOrder.map((provider) => {
     const visual = providerVisualMeta(provider);
-    const list = sortProfilesByAvailability(filterProfilesByProvider(profiles, provider));
+    const pillLabel = provider === "claude" ? "Claude Code（支持 API）" : visual.label;
+    const list = sortProfilesByAvailability(filterProfilesByProvider(effectiveProfiles, provider));
     const best = pickBestAvailableProfile(list);
     const healthMeta = best ? profileHealthVisualMeta(best) : { dotClass: "is-unknown", badgeText: "未配置" };
     const isSelected = provider === cleanSelected;
@@ -2050,10 +2321,10 @@ export function renderProviderPillsHtml({
         data-select-provider="${escapeAttrHtml(provider)}"
         role="radio"
         aria-checked="${isSelected ? "true" : "false"}"
-        title="${escapeAttrHtml(`${visual.label}${best ? ` · ${healthMeta.badgeText}` : ""}`)}"
+        title="${escapeAttrHtml(`${pillLabel}${best ? ` · ${healthMeta.badgeText}` : ""}`)}"
       >
         <span class="provider-pill-icon" aria-hidden="true">${visual.iconSvg || ""}</span>
-        <span class="provider-pill-label">${escapeAttrHtml(visual.label)}</span>
+        <span class="provider-pill-label">${escapeAttrHtml(pillLabel)}</span>
         <span class="profile-status-dot ${healthMeta.dotClass}" aria-hidden="true"></span>
       </button>
     `;
@@ -2076,7 +2347,7 @@ export function ensurePreferredModelInList(models = [], provider = "", preferred
       return list;
     }
   }
-  if (provider === "claude" && !/^claude-/i.test(cleanPreferred)) return list;
+  if (provider === "claude" && /^(gpt-|o[134]-|codex-|gemini-|grok-)/i.test(cleanPreferred)) return list;
   if (provider === "codex" && /^(claude-|gemini-|grok-)/i.test(cleanPreferred)) return list;
   if (provider === "antigravity" && /^(gpt-(?!oss\b)|grok-)/i.test(cleanPreferred)) return list;
   if (provider === "grok" && !/^grok-/i.test(cleanPreferred)) return list;

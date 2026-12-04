@@ -71,7 +71,10 @@ test("renderTaskTreeModalHtml renders hierarchical indented tree, logs, and esca
     statusFilter: "all",
   });
   assert.doesNotMatch(html, /<img onerror/);
-  assert.match(html, /padding-left:24px/);
+  // Factory + project rows take two indent levels: depth-1 child = 8 + (2 + 1) * 16.
+  assert.match(html, /padding-left:56px/);
+  assert.match(html, /data-task-toggle-collapse="f:__misc"/);
+  assert.match(html, /未指定项目/);
   assert.match(html, /完成接口开发 &lt;ok&gt;/);
   assert.match(html, /data-task-new-child="tk_1"/);
 });
@@ -131,4 +134,71 @@ test("modal dialog architecture sizes shell to card without left clipping across
     html,
     /<dialog id="tasksModal" class="modal-dialog tasks-modal"[^>]*>\s*<div class="modal-card tasks-modal-card">/,
   );
+});
+
+test("renderTaskTreeModalHtml renders unplaced project suggestions, inline forms, and trailing fallback", () => {
+  const tasks = [
+    {
+      id: "tk_m1",
+      parentId: "",
+      title: "NorthStar 巡检",
+      status: "open",
+      threadIds: [],
+      updatedAt: "2026-11-29T05:00:00Z",
+      placement: { factoryId: "__misc", factoryName: "零散事务", factoryOrder: 9999, projectKey: "misc:__misc", projectName: "未指定项目", source: "fallback" },
+    },
+  ];
+  const suggestions = [
+    {
+      key: "phrase:northstar",
+      kind: "phrase",
+      name: "NorthStar <xss>",
+      keywords: ["northstar"],
+      primaryCwd: "",
+      suggestedDomainId: "indie-lab",
+      taskIds: ["tk_m1", "tk_m2", "tk_m3"],
+      openCount: 1,
+      totalCount: 3,
+      sampleTitles: ["NorthStar 巡检", "NorthStar <img onerror=1>"],
+    },
+  ];
+  const domains = [{ id: "indie-lab", name: "软件研发室" }];
+  const projects = [{ id: "shop", name: "示例商城", factoryId: "indie-lab", factoryName: "软件研发室" }];
+
+  const promoteHtml = renderTaskTreeModalHtml({
+    tasks,
+    statusFilter: "open",
+    suggestions,
+    domains,
+    projects,
+    activeSuggestionKey: "phrase:northstar",
+    activeSuggestionMode: "promote",
+  });
+  assert.doesNotMatch(promoteHtml, /<xss>/);
+  assert.doesNotMatch(promoteHtml, /<img onerror/);
+  assert.match(promoteHtml, /data-task-suggest-open="promote"/);
+  assert.match(promoteHtml, /data-task-suggest-dismiss="phrase:northstar"/);
+  assert.match(promoteHtml, /id="taskSuggestPromoteForm"/);
+
+  const mergeHtml = renderTaskTreeModalHtml({
+    tasks,
+    statusFilter: "open",
+    suggestions,
+    domains,
+    projects,
+    activeSuggestionKey: "phrase:northstar",
+    activeSuggestionMode: "merge",
+  });
+  assert.match(mergeHtml, /id="taskSuggestMergeForm"/);
+  assert.match(mergeHtml, /<option value="shop"/);
+
+  const trailingHtml = renderTaskTreeModalHtml({
+    tasks: [],
+    statusFilter: "open",
+    suggestions,
+    domains,
+    projects,
+  });
+  assert.match(trailingHtml, /发现高频零散方向（1）/);
+  assert.match(trailingHtml, /NorthStar &lt;xss&gt;/);
 });

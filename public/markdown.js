@@ -2006,17 +2006,23 @@ function collectProcessDigest(processItems) {
   let readCount = 0;
   let searchCount = 0;
   let cmdTotalCount = 0;
+  let lazySummary = null;
+  let summaryOtherToolCount = 0;
+  let summaryReasoningCount = 0;
+  let summaryNoteCount = 0;
+  let summaryFirstCommand = "";
 
-  const pushEdited = (rawPath, status, errorMessage = "", recoverable = false) => {
+  const pushEdited = (rawPath, status, errorMessage = "", recoverable = false, stepCount = 1) => {
     const compact = formatCompactPath(rawPath) || "文件改动";
     const shortName = shortPathLabel(rawPath) || "文件改动";
+    const delta = Math.max(1, Number(stepCount) || 1);
     if (!editedNameSet.has(shortName)) {
       editedNameSet.add(shortName);
       editedNames.push(shortName);
     }
     const existing = editMap.get(compact);
     if (existing) {
-      existing.count += 1;
+      existing.count += delta;
       existing.status = mergeProcessStatus(existing.status, status);
       if (rawPath && !existing.rawPath) existing.rawPath = rawPath;
       if (errorMessage) existing.errorMessage = errorMessage;
@@ -2026,7 +2032,7 @@ function collectProcessDigest(processItems) {
         compactPath: compact,
         rawPath: rawPath && rawPath !== "文件改动" ? rawPath : "",
         shortName,
-        count: 1,
+        count: delta,
         status: status || "completed",
         errorMessage,
         recoverable: Boolean(recoverable),
@@ -2131,6 +2137,31 @@ function collectProcessDigest(processItems) {
           recoverable,
         });
       }
+    } else if (item.type === "processSummary") {
+      if (item.detailAvailable) {
+        lazySummary = lazySummary
+          ? {
+            ...lazySummary,
+            totalItems: (Number(lazySummary.totalItems) || 0) + (Number(item.totalItems) || 0),
+            partialHead: Boolean(lazySummary.partialHead || item.partialHead),
+          }
+          : item;
+      }
+      for (const f of Array.isArray(item.editedFiles) ? item.editedFiles : []) {
+        pushEdited(f?.path || f?.compactPath || "", f?.status || "completed", "", false, f?.count || 1);
+      }
+      readCount += Number(item.readCount) || 0;
+      searchCount += Number(item.searchCount) || 0;
+      for (const rn of Array.isArray(item.readNames) ? item.readNames : []) {
+        pushReadName(rn);
+      }
+      cmdTotalCount += Number(item.commandCount) || 0;
+      if (!summaryFirstCommand && item.firstCommand) {
+        summaryFirstCommand = String(item.firstCommand);
+      }
+      summaryOtherToolCount += Number(item.otherToolCount) || 0;
+      summaryReasoningCount += Number(item.reasoningCount) || 0;
+      summaryNoteCount += Number(item.noteCount) || 0;
     }
   }
 
@@ -2146,6 +2177,11 @@ function collectProcessDigest(processItems) {
     otherTools,
     notes,
     reasoningBlocks,
+    lazySummary,
+    summaryOtherToolCount,
+    summaryReasoningCount,
+    summaryNoteCount,
+    summaryFirstCommand,
   };
 }
 
@@ -2354,14 +2390,42 @@ export function formatTurnModelBadge(turnOrModel, fallbackModel = "", fallbackEf
   return { label, title };
 }
 
+function extractCodexAsyncQuestionList(item) {
+  if (!item || item.type !== "agentMessage" || !Array.isArray(item.questions) || !item.questions.length) {
+    return [];
+  }
+  return item.questions
+    .map((q) => {
+      if (!q || typeof q !== "object") return null;
+      const title = String(q.title || q.question || q.prompt || "").trim();
+      const options = (Array.isArray(q.options) ? q.options : [])
+        .map((opt) => (typeof opt === "string"
+          ? { label: opt.trim(), description: "" }
+          : {
+              label: String(opt?.label ?? opt?.name ?? opt?.value ?? "").trim(),
+              description: String(opt?.description || "").trim(),
+            }))
+        .filter((opt) => opt.label);
+      if (!title && !options.length) return null;
+      return { title, options };
+    })
+    .filter(Boolean);
+}
+
 function renderAgentMessageItem(item, agentLabel, { forcePrimary = false, threadId = "", modelBadge = null, deferImages = false, forkTurnIndex = -1, forkTurnId = "", timestamp = null } = {}) {
   const rawText = String(item.text || "");
   const parsedHb = item.heartbeat || parseClientHeartbeatAgentReply(rawText, { allowIncomplete: false });
   const text = item.heartbeat
     ? rawText
     : (parsedHb ? [parsedHb.extraText, parsedHb.message].filter(Boolean).join("\n\n") : rawText);
+  const codexQuestions = extractCodexAsyncQuestionList(item);
+  const hasCodexChoiceOptions = codexQuestions.some((q) => q.options.length > 0);
+  const copyFallbackText = codexQuestions
+    .map((q) => [q.title, ...q.options.map((o) => `- ${o.label}`)].filter(Boolean).join("\n"))
+    .join("\n\n");
+  const copyText = text || copyFallbackText;
   const goalComplete = text.includes("<!-- GOAL_COMPLETE -->");
-  const isCommentary = !forcePrimary && item.phase === "commentary";
+  const isCommentary = !forcePrimary && !codexQuestions.length && item.phase === "commentary";
   const outputImagePaths = (!isCommentary && threadId) ? extractAgentOutputImagePaths(text, 6) : [];
   let deferredOutputCount = 0;
   const outputThumbsInner = outputImagePaths.map((imgPath) => {
@@ -2397,6 +2461,23 @@ function renderAgentMessageItem(item, agentLabel, { forcePrimary = false, thread
       ? `<span class="heartbeat-notify-tag">${iconSvg("bell", { size: 11 })} 巡检通知</span>`
       : `<span class="phase-tag">巡检结果</span>`)
     : "";
+  const codexAskTagHtml = codexQuestions.length
+    ? `<span class="phase-tag codex-ask-tag">${hasCodexChoiceOptions ? "选择确认" : "提问确认"}</span>`
+    : "";
+  const codexAskBodyHtml = codexQuestions.length
+    ? codexQuestions.map((q, idx) => {
+      const optsHtml = q.options.map((opt, oIdx) => `
+        <li class="agy-ask-opt codex-ask-opt"><span class="agy-ask-idx">${oIdx + 1}.</span><span>${escapeHtml(opt.label)}${opt.description ? ` — ${escapeHtml(opt.description)}` : ""}</span></li>
+      `).join("");
+      const titleText = codexQuestions.length > 1 ? `${idx + 1}. ${q.title || "请确认"}` : (q.title || "请确认");
+      return `
+        <div class="codex-ask-question">
+          <div class="codex-ask-qtitle">${renderMarkdown(titleText, { threadId, deferImages })}</div>
+          ${optsHtml ? `<ul class="agy-ask-opts codex-ask-opts">${optsHtml}</ul>` : ""}
+        </div>
+      `;
+    }).join("")
+    : "";
   const agentTimeHtml = renderMessageTimeTag(item?.completedAt || item?.timestamp || item?.createdAt || timestamp);
   return `
     <div class="msg-row msg-agent ${isCommentary ? "is-commentary" : ""}">
@@ -2404,13 +2485,14 @@ function renderAgentMessageItem(item, agentLabel, { forcePrimary = false, thread
         <span class="msg-role">${escapeHtml(agentLabel)}</span>
         ${modelBadge?.label ? `<span class="turn-model-tag" title="${escapeHtml(modelBadge.title || modelBadge.label)}">${escapeHtml(modelBadge.label)}</span>` : ""}
         ${hbTagHtml}
+        ${codexAskTagHtml}
         ${isCommentary ? `<span class="phase-tag">过程汇报</span>` : ""}
         ${goalComplete ? `<span class="goal-done-tag">目标已达成</span>` : ""}
         ${agentTimeHtml}
-        ${renderMessageCopyButton(text, { forkTurnIndex, forkTurnId, allowPinPlan: true })}
+        ${renderMessageCopyButton(copyText, { forkTurnIndex, forkTurnId, allowPinPlan: true })}
       </div>
       <div class="msg-bubble agent-bubble md-body">
-        ${renderMarkdown(text, { threadId, deferImages })}
+        ${codexQuestions.length ? `<div class="codex-ask-body">${codexAskBodyHtml}</div>` : renderMarkdown(text, { threadId, deferImages })}
         ${outputThumbsHtml}
       </div>
     </div>
@@ -2429,6 +2511,10 @@ export function summarizeProcessItems(processItems = [], { isRunning = false } =
     otherTools,
     notes,
     reasoningBlocks,
+    summaryOtherToolCount,
+    summaryReasoningCount,
+    summaryNoteCount,
+    summaryFirstCommand,
   } = digest;
 
   const segments = [];
@@ -2449,7 +2535,7 @@ export function summarizeProcessItems(processItems = [], { isRunning = false } =
   }
 
   if (cmdTotalCount > 0) {
-    const firstCmd = commandMap.keys().next().value || "";
+    const firstCmd = commandMap.keys().next().value || summaryFirstCommand || "";
     if (cmdTotalCount === 1 && editedNames.length === 0 && firstCmd && firstCmd.length <= 28) {
       segments.push(`运行 ${firstCmd}`);
     } else {
@@ -2457,11 +2543,12 @@ export function summarizeProcessItems(processItems = [], { isRunning = false } =
     }
   }
 
-  if (otherTools.length > 0 && segments.length < 2) {
-    segments.push(`调用 ${otherTools.length} 个工具`);
+  const totalOtherTools = otherTools.length + (summaryOtherToolCount || 0);
+  if (totalOtherTools > 0 && segments.length < 2) {
+    segments.push(`调用 ${totalOtherTools} 个工具`);
   }
 
-  if (!segments.length && (reasoningBlocks.length > 0 || notes.length > 0)) {
+  if (!segments.length && (reasoningBlocks.length > 0 || notes.length > 0 || summaryReasoningCount > 0 || summaryNoteCount > 0)) {
     segments.push("思考与分析");
   }
 
@@ -2930,6 +3017,11 @@ function renderProcessGroupHtml(processItems, { isRunning = false, liveThought =
     `);
   }
 
+  if (digest.lazySummary) {
+    const totalSteps = Number(digest.lazySummary.totalItems) || 0;
+    rows.push(`<div class="process-lazy-placeholder" data-lazy-process-placeholder="1">正在加载完整执行明细（共 ${totalSteps} 步）…</div>`);
+  }
+
   if (!rows.length) {
     if (isRunning && cleanPhase) {
       const liveOnlyFeedHtml = renderLiveProgressFeedHtml(safeItems, digest, { liveThought, livePhase });
@@ -2945,9 +3037,12 @@ function renderProcessGroupHtml(processItems, { isRunning = false, liveThought =
   const liveFeedHtml = isRunning
     ? renderLiveProgressFeedHtml(safeItems, digest, { liveThought, livePhase })
     : "";
+  const lazyTurnAttr = digest.lazySummary?.turnId
+    ? ` data-lazy-process-turn-id="${escapeHtml(digest.lazySummary.turnId)}"`
+    : "";
   return `
     <div class="process-card${isRunning ? " is-live" : ""}">
-      <details class="process-summary-box${isRunning ? " is-live" : ""}">
+      <details class="process-summary-box${isRunning ? " is-live" : ""}"${lazyTurnAttr}>
         <summary>
           <span class="process-summary-dot"></span>
           <span class="process-summary-text">${escapeHtml(summaryLabel)}</span>
@@ -3140,14 +3235,20 @@ function classifyTurnItems(turn, { hideSyntheticLiveReply = false } = {}) {
   const primaryAgentIndexes = new Set();
   for (let i = 0; i < cleanItems.length; i += 1) {
     const item = cleanItems[i];
-    if (item?.type === "agentMessage" && item.phase !== "commentary" && String(item.text || "").trim()) {
+    const hasQuestions = Array.isArray(item?.questions) && item.questions.length > 0;
+    const hasAgentContent = Boolean(String(item?.text || "").trim() || hasQuestions);
+    if (item?.type === "agentMessage" && (item.phase !== "commentary" || hasQuestions) && hasAgentContent) {
       primaryAgentIndexes.add(i);
     }
   }
   if (primaryAgentIndexes.size === 0) {
     for (let i = cleanItems.length - 1; i >= 0; i -= 1) {
       const item = cleanItems[i];
-      if (item?.type === "agentMessage" && String(item.text || "").trim()) {
+      const hasAgentContent = Boolean(
+        String(item?.text || "").trim()
+        || (Array.isArray(item?.questions) && item.questions.length > 0),
+      );
+      if (item?.type === "agentMessage" && hasAgentContent) {
         primaryAgentIndexes.add(i);
         break;
       }
@@ -3163,6 +3264,7 @@ function isTurnProcessItem(item) {
     || item.type === "commandExecution"
     || item.type === "fileChange"
     || item.type === "mcpToolCall"
+    || item.type === "processSummary"
     || (item.type === "agentMessage" && String(item.text || "").trim())
   );
 }
@@ -3197,7 +3299,7 @@ function detectQuietHeartbeatGroup(turn) {
 
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
-    if (item.type === "fileChange") {
+    if (item.type === "fileChange" || (item.type === "processSummary" && Array.isArray(item.editedFiles) && item.editedFiles.length > 0)) {
       hasFileChange = true;
     } else if (item.type === "userMessage") {
       const parsed = parseUserMessageContent(item);

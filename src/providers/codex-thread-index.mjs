@@ -1,4 +1,5 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { open, readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -35,6 +36,60 @@ function extractCodexResponseUserText(payload) {
     .map((item) => item.text)
     .join("\n")
     .trim();
+}
+
+function parseCodexRolloutPromptHintsRaw(raw, offset, cleanFirstParam) {
+  let firstUserText = "";
+  let lastUserText = "";
+  let lastSubstantiveUserText = "";
+  let prevSig = "";
+  let distinctUserTurns = 0;
+
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const payload = record?.payload;
+    let rawText = "";
+    if (record?.type === "event_msg" && payload?.type === "user_message" && typeof payload.message === "string") {
+      rawText = payload.message.trim();
+    } else if (record?.type === "event_msg" && payload?.type === "item_completed" && payload.item?.type === "UserMessage") {
+      rawText = extractCodexResponseUserText(payload.item);
+    } else if (record?.type === "response_item" && payload?.type === "message" && payload?.role === "user") {
+      rawText = extractCodexResponseUserText(payload);
+    }
+    if (!rawText || isInjectedCodexUserText(rawText)) continue;
+
+    const cleanText = stripCodexPromptWrappers(rawText);
+    if (!cleanText) continue;
+
+    const sig = threadTitleSourceSig(cleanText);
+    if (!sig) continue;
+    if (sig !== prevSig) {
+      distinctUserTurns += 1;
+      prevSig = sig;
+    }
+    if (offset === 0 && !firstUserText) firstUserText = cleanText;
+    lastUserText = cleanText;
+    if (!isContinuationOrControlPrompt(rawText) && !isContinuationOrControlPrompt(cleanText)) {
+      lastSubstantiveUserText = cleanText;
+    }
+  }
+
+  const effectiveLast = lastSubstantiveUserText || lastUserText;
+  const firstSig = threadTitleSourceSig(cleanFirstParam || firstUserText);
+  const lastSig = threadTitleSourceSig(effectiveLast);
+  return {
+    firstUserText: cleanFirstParam || firstUserText,
+    lastUserText: effectiveLast,
+    hasFollowUpTurns: Boolean(
+      distinctUserTurns > 1 || (firstSig && lastSig && firstSig !== lastSig),
+    ),
+  };
 }
 
 function readCodexRolloutPromptHintsSync(rolloutPath, firstUserMessage = "") {
@@ -81,58 +136,55 @@ function readCodexRolloutPromptHintsSync(rolloutPath, firstUserMessage = "") {
     return null;
   }
 
-  let firstUserText = "";
-  let lastUserText = "";
-  let lastSubstantiveUserText = "";
-  let prevSig = "";
-  let distinctUserTurns = 0;
+  const hints = parseCodexRolloutPromptHintsRaw(raw, offset, cleanFirstParam);
+  setRolloutPromptHintCache(cleanPath, {
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    hints,
+  });
+  return hints;
+}
 
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
-    let record;
-    try {
-      record = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const payload = record?.payload;
-    let rawText = "";
-    if (record?.type === "event_msg" && payload?.type === "user_message" && typeof payload.message === "string") {
-      rawText = payload.message.trim();
-    } else if (record?.type === "event_msg" && payload?.type === "item_completed" && payload.item?.type === "UserMessage") {
-      rawText = extractCodexResponseUserText(payload.item);
-    } else if (record?.type === "response_item" && payload?.type === "message" && payload?.role === "user") {
-      rawText = extractCodexResponseUserText(payload);
-    }
-    if (!rawText || isInjectedCodexUserText(rawText)) continue;
+async function readCodexRolloutPromptHints(rolloutPath, firstUserMessage = "") {
+  const cleanFirstParam = stripCodexPromptWrappers(firstUserMessage);
+  const cleanPath = String(rolloutPath || "").trim();
+  if (!cleanPath) return null;
+  const st = await stat(cleanPath).catch(() => null);
+  if (!st?.isFile() || st.size <= 0) return null;
 
-    const cleanText = stripCodexPromptWrappers(rawText);
-    if (!cleanText) continue;
-
-    const sig = threadTitleSourceSig(cleanText);
-    if (!sig) continue;
-    if (sig !== prevSig) {
-      distinctUserTurns += 1;
-      prevSig = sig;
-    }
-    if (offset === 0 && !firstUserText) firstUserText = cleanText;
-    lastUserText = cleanText;
-    if (!isContinuationOrControlPrompt(rawText) && !isContinuationOrControlPrompt(cleanText)) {
-      lastSubstantiveUserText = cleanText;
-    }
+  const cached = rolloutPromptHintCache.get(cleanPath);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    setRolloutPromptHintCache(cleanPath, cached);
+    return {
+      ...cached.hints,
+      firstUserText: cleanFirstParam || cached.hints.firstUserText,
+    };
   }
 
-  const effectiveLast = lastSubstantiveUserText || lastUserText;
-  const firstSig = threadTitleSourceSig(cleanFirstParam || firstUserText);
-  const lastSig = threadTitleSourceSig(effectiveLast);
-  const hints = {
-    firstUserText: cleanFirstParam || firstUserText,
-    lastUserText: effectiveLast,
-    hasFollowUpTurns: Boolean(
-      distinctUserTurns > 1 || (firstSig && lastSig && firstSig !== lastSig),
-    ),
-  };
+  let raw = "";
+  let offset = 0;
+  try {
+    if (st.size <= CODEX_PROMPT_HINT_TAIL_BYTES) {
+      raw = await readFile(cleanPath, "utf8");
+    } else {
+      offset = Math.max(0, st.size - CODEX_PROMPT_HINT_TAIL_BYTES);
+      const len = st.size - offset;
+      const fh = await open(cleanPath, "r");
+      try {
+        const buf = Buffer.allocUnsafe(len);
+        const { bytesRead } = await fh.read(buf, 0, len, offset);
+        raw = buf.subarray(0, bytesRead).toString("utf8");
+      } finally {
+        await fh.close();
+      }
+      const nl = raw.indexOf("\n");
+      raw = nl >= 0 ? raw.slice(nl + 1) : "";
+    }
+  } catch {
+    return null;
+  }
 
+  const hints = parseCodexRolloutPromptHintsRaw(raw, offset, cleanFirstParam);
   setRolloutPromptHintCache(cleanPath, {
     mtimeMs: st.mtimeMs,
     size: st.size,
@@ -243,6 +295,53 @@ export function readIndexedThreadById(codexHome, rawId) {
   } finally {
     db.close();
   }
+}
+
+export async function readIndexedThreadsAsync(codexHome, {
+  limit = 400,
+  includeArchived = false,
+} = {}) {
+  const dbFile = indexDbPath(codexHome);
+  const st = await stat(dbFile).catch(() => null);
+  if (!st?.isFile()) return null;
+  let rows;
+  const db = new DatabaseSync(dbFile, { readOnly: true });
+  try {
+    const whereClause = includeArchived ? "1=1" : "archived = 0";
+    const sql = `
+      SELECT ${INDEXED_THREAD_COLUMNS}
+      FROM threads
+      WHERE ${whereClause}
+      ORDER BY updated_at DESC
+      LIMIT ?
+    `;
+    rows = db.prepare(sql).all(Math.max(1, Number(limit) || 400));
+  } finally {
+    db.close();
+  }
+  const normalized = rows.map(normalizeCodexIndexedRow);
+  const toEnrich = [];
+  for (const item of normalized) {
+    if (toEnrich.length >= 80) break;
+    if (item && item.threadSource !== "subagent" && item.rolloutPath) {
+      toEnrich.push(item);
+    }
+  }
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(8, toEnrich.length) }, async () => {
+    while (idx < toEnrich.length) {
+      const item = toEnrich[idx++];
+      const hints = await readCodexRolloutPromptHints(item.rolloutPath, item.firstUserMessage);
+      if (hints) {
+        if (hints.firstUserText && !item.firstUserText) item.firstUserText = hints.firstUserText;
+        if (hints.lastUserText) item.lastUserText = hints.lastUserText;
+        if (hints.hasFollowUpTurns) item.hasFollowUpTurns = true;
+        if (!item.preview) item.preview = hints.firstUserText || hints.lastUserText || "";
+      }
+    }
+  });
+  await Promise.all(workers);
+  return normalized;
 }
 
 export function readIndexedThreads(codexHome, {

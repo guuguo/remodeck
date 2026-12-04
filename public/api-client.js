@@ -22,6 +22,8 @@ export function apiUrl(path, base = resolveAppBaseUrl()) {
   return new URL(clean, base).toString();
 }
 
+const DEFAULT_READ_TIMEOUT_MS = 25_000;
+const TRANSIENT_DISCONNECT_RETRY_DELAYS_MS = [450, 1100];
 const MAX_ETAG_CACHE_ENTRIES = 48;
 const MAX_SINGLE_CACHE_CHARS = 2_500_000;
 const MAX_TOTAL_CACHE_CHARS = 6_000_000;
@@ -63,12 +65,38 @@ function setEtagCacheEntry(key, etag, rawText) {
   getEtagCacheChars += rawText.length;
 }
 
-export async function apiRequest(path, { method = "GET", body = null, signal, timeoutMs = 0, useEtagCache = true } = {}) {
+function waitAbortable(ms, signal) {
+  if (!ms || ms <= 0) return Promise.resolve();
+  return new Promise((resolveWait, rejectWait) => {
+    if (signal?.aborted) {
+      rejectWait(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
+      return;
+    }
+    let onAbort = null;
+    const timer = setTimeout(() => {
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+      resolveWait();
+    }, ms);
+    if (signal) {
+      onAbort = () => {
+        clearTimeout(timer);
+        rejectWait(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
+
+export async function apiRequest(path, { method = "GET", body = null, signal, timeoutMs, useEtagCache = true } = {}) {
   if (isDemoMode()) {
     const { handleDemoApiRequest } = await import("./demo-fixtures.js");
     return handleDemoApiRequest(path, { method, body });
   }
-  const timeout = Number(timeoutMs) > 0 ? Number(timeoutMs) : 0;
+  const methodUpper = String(method || "GET").toUpperCase();
+  const hasExplicitTimeout = timeoutMs !== undefined && timeoutMs !== null;
+  const timeout = hasExplicitTimeout
+    ? (Number(timeoutMs) > 0 ? Number(timeoutMs) : 0)
+    : (methodUpper === "GET" || methodUpper === "HEAD" ? DEFAULT_READ_TIMEOUT_MS : 0);
   let controller = null;
   let timer = null;
   let timedOut = false;
@@ -92,7 +120,6 @@ export async function apiRequest(path, { method = "GET", body = null, signal, ti
   }
 
   const url = apiUrl(path);
-  const methodUpper = String(method || "GET").toUpperCase();
   const isCacheableGet = methodUpper === "GET" && (body === null || body === undefined) && useEtagCache !== false;
   const cached = isCacheableGet ? getEtagCache.get(url) : null;
 
@@ -113,51 +140,71 @@ export async function apiRequest(path, { method = "GET", body = null, signal, ti
     options.body = JSON.stringify(body);
   }
 
+  const maxAttempts = (methodUpper === "GET" || methodUpper === "HEAD")
+    ? (1 + TRANSIENT_DISCONNECT_RETRY_DELAYS_MS.length)
+    : 1;
   try {
-    const response = await fetch(url, options);
-    if (response.status === 304 && cached) {
-      touchEtagCacheEntry(url, cached);
-      return JSON.parse(cached.rawText);
-    }
-    const contentType = String(response.headers?.get?.("content-type") || "");
-    let data = null;
-    let rawJsonText = "";
-    if (contentType.includes("application/json")) {
-      if (typeof response.text === "function") {
-        rawJsonText = await response.text().catch(() => "");
-        if (rawJsonText) {
-          try {
-            data = JSON.parse(rawJsonText);
-          } catch {
-            data = null;
-            rawJsonText = "";
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const response = await fetch(url, options);
+      if (response.status === 304 && cached) {
+        touchEtagCacheEntry(url, cached);
+        return JSON.parse(cached.rawText);
+      }
+      const contentType = String(response.headers?.get?.("content-type") || "");
+      let data = null;
+      let rawJsonText = "";
+      if (contentType.includes("application/json")) {
+        if (typeof response.text === "function") {
+          rawJsonText = await response.text().catch(() => "");
+          if (rawJsonText) {
+            try {
+              data = JSON.parse(rawJsonText);
+            } catch {
+              data = null;
+              rawJsonText = "";
+            }
+          }
+        } else if (typeof response.json === "function") {
+          data = await response.json().catch(() => null);
+          if (data !== null) {
+            rawJsonText = JSON.stringify(data);
           }
         }
-      } else if (typeof response.json === "function") {
-        data = await response.json().catch(() => null);
-        if (data !== null) {
-          rawJsonText = JSON.stringify(data);
+      } else {
+        const text = await response.text?.().catch(() => "");
+        data = text ? { message: text } : null;
+      }
+      const isTransientHostGap = (
+        (response.status === 502 && data?.error?.code === "host_disconnected")
+        || (response.status === 503 && data?.error?.code === "host_offline")
+      );
+      if (
+        !response.ok
+        && isTransientHostGap
+        && attempt + 1 < maxAttempts
+        && !timedOut
+        && !options.signal?.aborted
+      ) {
+        const retryDelay = TRANSIENT_DISCONNECT_RETRY_DELAYS_MS[attempt] ?? 450;
+        await waitAbortable(retryDelay, options.signal);
+        continue;
+      }
+      if (!response.ok) {
+        const message = data?.error?.message || data?.message || `请求失败（HTTP ${response.status}）`;
+        const error = new Error(message);
+        error.status = response.status;
+        error.code = data?.error?.code || null;
+        error.data = data;
+        throw error;
+      }
+      if (isCacheableGet && rawJsonText) {
+        const etag = String(response.headers?.get?.("etag") || "").trim();
+        if (etag) {
+          setEtagCacheEntry(url, etag, rawJsonText);
         }
       }
-    } else {
-      const text = await response.text?.().catch(() => "");
-      data = text ? { message: text } : null;
+      return data;
     }
-    if (!response.ok) {
-      const message = data?.error?.message || data?.message || `请求失败（HTTP ${response.status}）`;
-      const error = new Error(message);
-      error.status = response.status;
-      error.code = data?.error?.code || null;
-      error.data = data;
-      throw error;
-    }
-    if (isCacheableGet && rawJsonText) {
-      const etag = String(response.headers?.get?.("etag") || "").trim();
-      if (etag) {
-        setEtagCacheEntry(url, etag, rawJsonText);
-      }
-    }
-    return data;
   } catch (error) {
     if (timedOut) {
       const timeoutError = new Error("请求发送超时，远控网络较慢或连接中断，请检查连接后重试");

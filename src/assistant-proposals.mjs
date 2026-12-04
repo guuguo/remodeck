@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { isValidProvider } from "./composite-id.mjs";
 import { shortText } from "./assistant-signals.mjs";
 import { cleanTaskCriteria } from "./task-store.mjs";
 
-const ASSISTANT_PROVIDERS = new Set(["codex", "claude", "antigravity", "grok", "qoder"]);
+const ASSISTANT_PROVIDERS = new Set(["codex", "claude", "antigravity", "grok", "qoder", "zcode"]);
 const topicsOf = (overview) => (overview?.domains || []).flatMap((d) => d.topics || []);
 const threadsOfTopic = (topic) => [...(topic?.activeThreads || []), ...(topic?.archivedThreads || [])];
 const error = (message, status = 400) => Object.assign(new Error(message), { status });
@@ -27,7 +28,7 @@ export function normalizeAssistantProvider(value) {
   const lower = String(value || "").trim().toLowerCase();
   if (!lower || lower === "auto") return "";
   if (lower === "agy") return "antigravity";
-  return ASSISTANT_PROVIDERS.has(lower) ? lower : "";
+  return (ASSISTANT_PROVIDERS.has(lower) || isValidProvider(lower)) ? lower : "";
 }
 
 export function resolveAssistantDispatchAgent(rawAgentKey, availableProfiles = []) {
@@ -560,42 +561,54 @@ export class AssistantProposalManager {
           if (item?.threadId) this.#ctx.rememberDispatchedThread?.(item.threadId);
         }
         if (taskStore) {
-          let parentId = "";
-          if (dispatched.length > 1) {
-            const parent = await taskStore.create({
-              title: shortText(instruction, 40) || "语音派工任务",
-              goal: shortText(instruction, 200),
-              criteria: [],
-              topicId: data.topicId || dispatched[0]?.topicId || "",
-              cwd: dispatched[0]?.cwd || "",
-              threadIds: [],
-              draftedBy: "assistant",
-              actor: "assistant",
-            }).catch(() => null);
-            if (parent?.id) {
-              parentId = parent.id;
-              taskIds.push(parent.id);
-            }
-          }
+          // One main task per project: routes landing in the same project
+          // share a parent; a lone route is the main task itself. Cross-project
+          // splits never share a parent, so each chain stays inside its project.
+          const groups = new Map();
           for (const item of dispatched) {
-            const tid = String(item?.threadId || "").trim();
-            const title = shortText(item?.segmentText || item?.threadTitle || instruction, 40) || "派工子任务";
-            const goal = shortText(item?.segmentText || instruction, 200);
-            const createdTask = await taskStore.create({
-              title,
-              goal,
-              criteria: [],
-              topicId: item?.topicId || data.topicId || "",
-              cwd: item?.cwd || "",
-              parentId,
-              threadIds: tid ? [tid] : [],
-              draftedBy: "assistant",
-              actor: "assistant",
-            }).catch(() => null);
-            if (createdTask?.id) {
-              taskIds.push(createdTask.id);
-              leafTasks.push(createdTask);
-              if (tid) await hub?.setThreadTask?.(tid, createdTask.id).catch(() => {});
+            const topicId = String(item?.topicId || data.topicId || "").trim();
+            const key = topicId ? `topic:${topicId}` : `cwd:${String(item?.cwd || "").trim()}`;
+            if (!groups.has(key)) groups.set(key, { topicId, cwd: String(item?.cwd || "").trim(), items: [] });
+            groups.get(key).items.push(item);
+          }
+          for (const group of groups.values()) {
+            let parentId = "";
+            if (group.items.length > 1) {
+              const parent = await taskStore.create({
+                title: shortText(instruction, 40) || "语音派工任务",
+                goal: shortText(instruction, 200),
+                criteria: [],
+                topicId: group.topicId,
+                cwd: group.cwd,
+                threadIds: [],
+                draftedBy: "assistant",
+                actor: "assistant",
+              }).catch(() => null);
+              if (parent?.id) {
+                parentId = parent.id;
+                taskIds.push(parent.id);
+              }
+            }
+            for (const item of group.items) {
+              const tid = String(item?.threadId || "").trim();
+              const title = shortText(item?.segmentText || item?.threadTitle || instruction, 40) || "派工子任务";
+              const goal = shortText(item?.segmentText || instruction, 200);
+              const createdTask = await taskStore.create({
+                title,
+                goal,
+                criteria: [],
+                topicId: group.topicId,
+                cwd: item?.cwd || group.cwd,
+                parentId,
+                threadIds: tid ? [tid] : [],
+                draftedBy: "assistant",
+                actor: "assistant",
+              }).catch(() => null);
+              if (createdTask?.id) {
+                if (!taskIds.includes(createdTask.id)) taskIds.push(createdTask.id);
+                if (!createdTask.reused || !createdTask.criteria?.length) leafTasks.push(createdTask);
+                if (tid) await hub?.setThreadTask?.(tid, createdTask.id).catch(() => {});
+              }
             }
           }
           if (leafTasks.length) {

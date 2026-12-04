@@ -64,7 +64,12 @@ function phaseFromCompletedItem(item) {
   const itemType = String(item?.type || "");
   if (itemType === "Reasoning") return "思考中";
   if (itemType === "CommandExecution") return "执行命令";
-  if (itemType === "AgentMessage") return "生成回复";
+  if (itemType === "AgentMessage") {
+    if (item?.delivery === "async" || (Array.isArray(item?.questions) && item.questions.length > 0)) {
+      return "已发出提问 · 继续执行中";
+    }
+    return "生成回复";
+  }
   if (itemType === "UserMessage") return "已收到指令";
   if (itemType === "Extension" && item?.kind === "clock.sleep") return "等待完成";
   return "Codex 执行中";

@@ -293,3 +293,196 @@ test("CliMaintenanceManager reports honest failure when upgrade leaves active ve
   assert.equal(after.codex.updateAvailable, true);
   assert.match(after.codex.lastError, /多份安装路径遮蔽/);
 });
+
+test("CliMaintenanceManager supports Grok JSON self-update and Qoder standalone vs npm updates", async () => {
+  let grokVersion = "1.0.77";
+  let qoderStandaloneVer = "1.1.90";
+  let qoderNpmVer = "1.1.80";
+
+  const standaloneManager = new CliMaintenanceManager({
+    platform: "darwin",
+    resolveExecutableImpl: ({ binaryName }) => {
+      if (binaryName === "grok") return "/Users/alice/.local/bin/grok";
+      if (binaryName === "qoder") return "/Users/alice/.local/bin/qoder";
+      return null;
+    },
+    realpathImpl: (p) => {
+      if (p.endsWith("/qoder")) return "/Users/alice/.qoder/bin/qodercli/qodercli-1.1.90";
+      if (p.endsWith("/grok")) return "/Users/alice/.grok/downloads/grok-1.0.77";
+      return p;
+    },
+    execImpl: async (bin, args) => {
+      if (bin.endsWith("/grok") && args[0] === "--version") {
+        return { stdout: `grok ${grokVersion}\n`, stderr: "" };
+      }
+      if (bin.endsWith("/grok") && args[0] === "update" && args.includes("--check")) {
+        return { stdout: JSON.stringify({ currentVersion: grokVersion, latestVersion: "1.0.100", updateAvailable: grokVersion !== "1.0.100" }), stderr: "" };
+      }
+      if (bin.endsWith("/grok") && args[0] === "update" && !args.includes("--check")) {
+        grokVersion = "1.0.100";
+        return { stdout: "Updated\n", stderr: "" };
+      }
+      if (bin.endsWith("/qoder") && args[0] === "--version") {
+        return { stdout: `${qoderStandaloneVer}\n`, stderr: "" };
+      }
+      if (bin.endsWith("/qoder") && args[0] === "update" && args.includes("--check")) {
+        return { stdout: `Update available: ${qoderStandaloneVer} -> 1.1.104\n`, stderr: "" };
+      }
+      if (bin.endsWith("/qoder") && args[0] === "update" && !args.includes("--check")) {
+        qoderStandaloneVer = "1.1.104";
+        return { stdout: "Updated Qoder CLI\n", stderr: "" };
+      }
+      throw new Error(`Unexpected command: ${bin} ${args.join(" ")}`);
+    },
+  });
+
+  const checked = await standaloneManager.checkUpdates([], { force: true });
+  assert.equal(checked.grok.installSource, "standalone");
+  assert.equal(checked.grok.installedVersion, "1.0.77");
+  assert.equal(checked.grok.latestVersion, "1.0.100");
+  assert.equal(checked.grok.updateAvailable, true);
+
+  assert.equal(checked.qoder.installSource, "standalone");
+  assert.equal(checked.qoder.installedVersion, "1.1.90");
+  assert.equal(checked.qoder.latestVersion, "1.1.104");
+  assert.equal(checked.qoder.updateAvailable, true);
+
+  const idleRes = await standaloneManager.ensureUpToDateClis([], { isIdle: () => true, autoUpgrade: true, forceCheck: false });
+  assert.equal(idleRes.upgraded.includes("grok"), true);
+  assert.equal(idleRes.upgraded.includes("qoder"), true);
+  assert.equal(idleRes.checked.grok.installedVersion, "1.0.100");
+  assert.equal(idleRes.checked.qoder.installedVersion, "1.1.104");
+
+  // npm-installed Qoder prefers npm update channel
+  const npmCalls = [];
+  const npmQoderManager = new CliMaintenanceManager({
+    platform: "linux",
+    resolveExecutableImpl: ({ binaryName }) => {
+      if (binaryName === "qoder") return "/usr/local/bin/qoder";
+      if (binaryName === "npm") return "/usr/local/bin/npm";
+      return null;
+    },
+    realpathImpl: (p) => (p.endsWith("/qoder") ? "/usr/local/lib/node_modules/@qoder-ai/qodercli/bin/qoder.js" : p),
+    execImpl: async (bin, args) => {
+      npmCalls.push({ bin, args });
+      if (bin.endsWith("/qoder") && args[0] === "--version") return { stdout: `${qoderNpmVer}\n`, stderr: "" };
+      if (bin.endsWith("/npm") && args[0] === "view" && args[1] === "@qoder-ai/qodercli") return { stdout: "1.1.104\n", stderr: "" };
+      if (bin.endsWith("/npm") && args[0] === "install" && args[2] === "@qoder-ai/qodercli@latest") {
+        qoderNpmVer = "1.1.104";
+        return { stdout: "added 1 package\n", stderr: "" };
+      }
+      throw new Error(`Unexpected: ${bin} ${args.join(" ")}`);
+    },
+  });
+  const qCheck = await npmQoderManager.checkUpdates([], { force: true });
+  assert.equal(qCheck.qoder.installSource, "npm");
+  assert.equal(qCheck.qoder.updateAvailable, true);
+  const qUp = await npmQoderManager.upgradeCli("qoder", { force: true });
+  assert.equal(qUp.ok, true);
+  assert.equal(qUp.version, "1.1.104");
+  assert.ok(npmCalls.some((c) => c.args[2] === "@qoder-ai/qodercli@latest"));
+});
+
+test("CliMaintenanceManager handles Antigravity selfUpdateOnly, ZCode desktop bundle vs npm, and dynamic ACP CLIs", async () => {
+  let agyVer = "1.5.20";
+  let geminiVer = "0.60.0";
+  let zcodeNpmVer = "1.2.0";
+  const calls = [];
+
+  // 1. Antigravity selfUpdateOnly + ZCode desktop-bundle + dynamic Gemini ACP CLI
+  const manager = new CliMaintenanceManager({
+    platform: "darwin",
+    resolveExecutableImpl: ({ binaryName }) => {
+      if (binaryName === "agy") return "/Users/alice/.local/bin/agy";
+      if (binaryName === "zcode") return "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs";
+      if (binaryName === "gemini") return "/Users/alice/.npm-global/bin/gemini";
+      if (binaryName === "npm") return "/usr/local/bin/npm";
+      return null;
+    },
+    realpathImpl: (p) => {
+      if (p.endsWith("/gemini")) return "/Users/alice/.npm-global/lib/node_modules/@google/gemini-cli/bundle/gemini.js";
+      return p;
+    },
+    execImpl: async (bin, args) => {
+      calls.push({ bin, args });
+      if (bin.endsWith("/agy") && args[0] === "--version") return { stdout: `${agyVer}\n`, stderr: "" };
+      if (bin.endsWith("/agy") && args[0] === "update") {
+        agyVer = "1.5.23";
+        return { stdout: "Updated agy\n", stderr: "" };
+      }
+      if (bin.endsWith("/zcode.cjs") && args[0] === "--version") return { stdout: "0.16.9\n", stderr: "" };
+      if (bin.endsWith("/gemini") && args[0] === "--version") return { stdout: `${geminiVer}\n`, stderr: "" };
+      if (bin.endsWith("/npm") && args[0] === "view" && args[1] === "@google/gemini-cli") return { stdout: "0.63.0\n", stderr: "" };
+      if (bin.endsWith("/npm") && args[0] === "install" && args[2] === "@google/gemini-cli@latest") {
+        geminiVer = "0.63.0";
+        return { stdout: "updated\n", stderr: "" };
+      }
+      throw new Error(`Unexpected: ${bin} ${args.join(" ")}`);
+    },
+  });
+
+  manager.registerSpec({
+    id: "gemini",
+    label: "Gemini CLI",
+    binaryName: "gemini",
+    envVar: "GEMINI_BIN",
+    npmPackage: "@google/gemini-cli",
+    autoDiscovered: true,
+  });
+
+  const checked = await manager.checkUpdates([], { force: true });
+  assert.equal(checked.antigravity.installedVersion, "1.5.20");
+  assert.equal(checked.antigravity.selfUpdateOnly, true);
+  assert.equal(checked.antigravity.updatable, true);
+
+  assert.equal(checked.zcode.installSource, "desktop-bundle");
+  assert.equal(checked.zcode.installedVersion, "0.16.9");
+  assert.equal(checked.zcode.updatable, false);
+
+  assert.equal(checked.gemini.installSource, "npm");
+  assert.equal(checked.gemini.autoDiscovered, true);
+  assert.equal(checked.gemini.installedVersion, "0.60.0");
+  assert.equal(checked.gemini.latestVersion, "0.63.0");
+  assert.equal(checked.gemini.updateAvailable, true);
+
+  // ensureUpToDateClis updates gemini automatically, never blindly upgrades selfUpdateOnly agy or desktop-bundle zcode
+  const autoRes = await manager.ensureUpToDateClis([], { isIdle: () => true, autoUpgrade: true, forceCheck: false });
+  assert.deepEqual(autoRes.upgraded, ["gemini"]);
+  assert.equal(agyVer, "1.5.20");
+
+  // Manual upgrade works for antigravity, while desktop-bundle zcode explains honestly
+  const agyUp = await manager.upgradeCli("antigravity", { force: true });
+  assert.equal(agyUp.ok, true);
+  assert.equal(agyUp.version, "1.5.23");
+  const zcodeUp = await manager.upgradeCli("zcode", { force: true });
+  assert.equal(zcodeUp.ok, false);
+  assert.equal(zcodeUp.manualRequired, true);
+  assert.equal(calls.some((c) => c.args.some((a) => String(a).includes("zcode") && c.args[0] === "install")), false);
+
+  // 2. Standalone npm-installed zcode infers its real package dynamically from realpath
+  const zcodeNpmManager = new CliMaintenanceManager({
+    platform: "linux",
+    resolveExecutableImpl: ({ binaryName }) => {
+      if (binaryName === "zcode") return "/usr/local/bin/zcode";
+      if (binaryName === "npm") return "/usr/local/bin/npm";
+      return null;
+    },
+    realpathImpl: (p) => (p.endsWith("/zcode") ? "/usr/local/lib/node_modules/@demo/custom-zcode/bin/zcode.js" : p),
+    execImpl: async (bin, args) => {
+      if (bin.endsWith("/zcode") && args[0] === "--version") return { stdout: `${zcodeNpmVer}\n`, stderr: "" };
+      if (bin.endsWith("/npm") && args[0] === "view" && args[1] === "@demo/custom-zcode") return { stdout: "1.3.0\n", stderr: "" };
+      if (bin.endsWith("/npm") && args[0] === "install" && args[2] === "@demo/custom-zcode@latest") {
+        zcodeNpmVer = "1.3.0";
+        return { stdout: "updated\n", stderr: "" };
+      }
+      throw new Error(`Unexpected: ${bin} ${args.join(" ")}`);
+    },
+  });
+  const znCheck = await zcodeNpmManager.checkUpdates([], { force: true });
+  assert.equal(znCheck.zcode.installSource, "npm");
+  assert.equal(znCheck.zcode.updatable, true);
+  assert.equal(znCheck.zcode.latestVersion, "1.3.0");
+  const znUp = await zcodeNpmManager.upgradeCli("zcode", { force: true });
+  assert.equal(znUp.ok, true);
+  assert.equal(znUp.version, "1.3.0");
+});

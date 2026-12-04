@@ -40,6 +40,45 @@ function setTranscriptPromptHintCache(key, value) {
   setBoundedLruCache(transcriptPromptHintCache, MAX_TRANSCRIPT_PROMPT_HINT_CACHE, key, value);
 }
 
+function parseAntigravityPromptHintsRaw(raw, offset) {
+  let firstUserText = "";
+  let lastUserText = "";
+  let lastSubstantiveUserText = "";
+  let userCount = 0;
+  let hasLaterStep = false;
+  const tailSteps = [];
+
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    let step;
+    try {
+      step = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!step || typeof step !== "object") continue;
+    tailSteps.push(step);
+    if (step.type !== "USER_INPUT") continue;
+    if (step.source && step.source !== "USER_EXPLICIT") continue;
+    const text = stripPromptNoise(step.content || "");
+    if (!text) continue;
+    userCount += 1;
+    if (Number(step.step_index) > 0) hasLaterStep = true;
+    if (offset === 0 && !firstUserText) firstUserText = text;
+    lastUserText = text;
+    if (!isContinuationOrControlPrompt(text)) {
+      lastSubstantiveUserText = text;
+    }
+  }
+
+  return {
+    firstUserText,
+    lastUserText: lastSubstantiveUserText || lastUserText,
+    hasFollowUpTurns: Boolean(userCount > 1 || hasLaterStep),
+    hasPendingAskQuestion: isPendingAskQuestionInSteps(tailSteps),
+  };
+}
+
 function readAntigravityPromptHintsSync(appDataDir, rawId, { updatedAt = 0, stepCount = 0 } = {}) {
   const cleanId = String(rawId || "").trim();
   if (!appDataDir || !cleanId) return null;
@@ -88,42 +127,61 @@ function readAntigravityPromptHintsSync(appDataDir, rawId, { updatedAt = 0, step
     return null;
   }
 
-  let firstUserText = "";
-  let lastUserText = "";
-  let lastSubstantiveUserText = "";
-  let userCount = 0;
-  let hasLaterStep = false;
-  const tailSteps = [];
+  const hints = parseAntigravityPromptHintsRaw(raw, offset);
+  setTranscriptPromptHintCache(cacheKey, {
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    updatedAt,
+    stepCount,
+    hints,
+  });
+  return hints;
+}
 
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
-    let step;
-    try {
-      step = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!step || typeof step !== "object") continue;
-    tailSteps.push(step);
-    if (step.type !== "USER_INPUT") continue;
-    if (step.source && step.source !== "USER_EXPLICIT") continue;
-    const text = stripPromptNoise(step.content || "");
-    if (!text) continue;
-    userCount += 1;
-    if (Number(step.step_index) > 0) hasLaterStep = true;
-    if (offset === 0 && !firstUserText) firstUserText = text;
-    lastUserText = text;
-    if (!isContinuationOrControlPrompt(text)) {
-      lastSubstantiveUserText = text;
-    }
+async function readAntigravityPromptHints(appDataDir, rawId, { updatedAt = 0, stepCount = 0 } = {}) {
+  const cleanId = String(rawId || "").trim();
+  if (!appDataDir || !cleanId) return null;
+  const compactPath = resolve(appDataDir, "brain", cleanId, ".system_generated", "logs", "transcript.jsonl");
+  const st = await stat(compactPath).catch(() => null);
+  if (!st?.isFile() || st.size <= 0) return null;
+
+  const cacheKey = `${appDataDir}|${cleanId}`;
+  const cached = transcriptPromptHintCache.get(cacheKey);
+  if (
+    cached
+    && cached.mtimeMs === st.mtimeMs
+    && cached.size === st.size
+    && cached.updatedAt === updatedAt
+    && cached.stepCount === stepCount
+  ) {
+    setTranscriptPromptHintCache(cacheKey, cached);
+    return cached.hints;
   }
 
-  const hints = {
-    firstUserText,
-    lastUserText: lastSubstantiveUserText || lastUserText,
-    hasFollowUpTurns: Boolean(userCount > 1 || hasLaterStep),
-    hasPendingAskQuestion: isPendingAskQuestionInSteps(tailSteps),
-  };
+  let raw = "";
+  let offset = 0;
+  try {
+    if (st.size <= AGY_PROMPT_HINT_TAIL_BYTES) {
+      raw = await readFile(compactPath, "utf8");
+    } else {
+      offset = Math.max(0, st.size - AGY_PROMPT_HINT_TAIL_BYTES);
+      const len = st.size - offset;
+      const fh = await open(compactPath, "r");
+      try {
+        const buf = Buffer.allocUnsafe(len);
+        const { bytesRead } = await fh.read(buf, 0, len, offset);
+        raw = buf.subarray(0, bytesRead).toString("utf8");
+      } finally {
+        await fh.close();
+      }
+      const nl = raw.indexOf("\n");
+      raw = nl >= 0 ? raw.slice(nl + 1) : "";
+    }
+  } catch {
+    return null;
+  }
+
+  const hints = parseAntigravityPromptHintsRaw(raw, offset);
   setTranscriptPromptHintCache(cacheKey, {
     mtimeMs: st.mtimeMs,
     size: st.size,
@@ -398,6 +456,78 @@ export function readAntigravityTailErrorSync(appDataDir, rawId) {
   }
 }
 
+export async function readAntigravityTailError(appDataDir, rawId) {
+  const cleanId = String(rawId || "").trim();
+  if (!appDataDir || !cleanId) return null;
+  const dbPath = resolve(appDataDir, "conversations", `${cleanId}.db`);
+  const dbSt = await stat(dbPath).catch(() => null);
+  if (!dbSt?.isFile() || dbSt.size <= 0) return null;
+
+  const walSt = await stat(`${dbPath}-wal`).catch(() => null);
+  const walMtimeMs = walSt?.isFile() ? Number(walSt.mtimeMs || 0) : 0;
+  const walSize = walSt?.isFile() ? Number(walSt.size || 0) : 0;
+
+  const cacheKey = `${appDataDir}|${cleanId}`;
+  const cached = tailErrorCache.get(cacheKey);
+  if (
+    cached
+    && cached.dbMtimeMs === dbSt.mtimeMs
+    && cached.dbSize === dbSt.size
+    && cached.walMtimeMs === walMtimeMs
+    && cached.walSize === walSize
+  ) {
+    setBoundedLruCache(tailErrorCache, MAX_TAIL_ERROR_CACHE, cacheKey, cached);
+    return cached.value ? { ...cached.value } : null;
+  }
+
+  await new Promise((resolveYield) => setImmediate(resolveYield));
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { open: true, readOnly: true });
+    const rows = db.prepare(
+      "SELECT idx, step_type, metadata, step_payload FROM steps ORDER BY idx DESC LIMIT 6",
+    ).all();
+    let tailErr = null;
+    for (const row of rows) {
+      const stepType = Number(row?.step_type);
+      if (stepType === 101) continue;
+      if (stepType === 17) {
+        const decoded = decodeAntigravityErrorStepPayload(row?.step_payload, row?.metadata);
+        if (decoded?.message) {
+          tailErr = {
+            stepIndex: Number(row.idx),
+            message: decoded.message,
+            shortError: decoded.shortError,
+            detail: decoded.detail,
+            model: decoded.model,
+            reason: decoded.reason,
+            isRetryAttempt: decoded.isRetryAttempt,
+            createdAt: decoded.createdAt,
+            createdAtSec: decoded.createdAtSec,
+          };
+        }
+      }
+      break;
+    }
+    setBoundedLruCache(tailErrorCache, MAX_TAIL_ERROR_CACHE, cacheKey, {
+      dbMtimeMs: dbSt.mtimeMs,
+      dbSize: dbSt.size,
+      walMtimeMs,
+      walSize,
+      value: tailErr,
+    });
+    return tailErr ? { ...tailErr } : null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore close errors.
+    }
+  }
+}
+
 function readAntigravityErrorSteps(appDataDir, rawId) {
   const dbPath = resolve(appDataDir, "conversations", `${rawId}.db`);
   if (!existsSync(dbPath)) return [];
@@ -549,6 +679,41 @@ function parseAntigravityMessageRecord(rawJson, msgId, mtimeMs, size, msgPath, p
     sourceLabel: isCli ? "CLI 队列" : "桌面端队列",
     canCancel: false,
   };
+}
+
+export async function countAntigravityNativeQueuedMessagesAsync(appDataDir, rawId) {
+  const messagesDir = antigravityMessagesDir(appDataDir, rawId);
+  if (!messagesDir) return 0;
+  const undeliveredDir = resolve(messagesDir, "undelivered");
+  const names = await readdir(undeliveredDir).catch(() => null);
+  if (!names) return 0;
+  const candidateIds = names.filter((name) => name && !name.startsWith("."));
+  if (!candidateIds.length) return 0;
+
+  let readMap = null;
+  try {
+    const rawRead = await readFile(resolve(messagesDir, "read.json"), "utf8");
+    const parsedRead = JSON.parse(rawRead);
+    if (parsedRead && typeof parsedRead === "object") readMap = parsedRead;
+  } catch {
+    readMap = null;
+  }
+
+  let count = 0;
+  for (const msgId of candidateIds) {
+    if (readMap?.[msgId] === true) continue;
+    const msgPath = resolve(messagesDir, `${msgId}.json`);
+    try {
+      const st = await stat(msgPath);
+      if (!st.isFile()) continue;
+      const raw = JSON.parse(await readFile(msgPath, "utf8"));
+      if (raw?.hideFromUser === true || (raw?.sender && raw.sender !== "user")) continue;
+      count += 1;
+    } catch {
+      // Ignore transient or missing message JSON files.
+    }
+  }
+  return count;
 }
 
 /**
@@ -716,6 +881,7 @@ export function decodeWorkspaceUri(workspaceUrisRaw, { homeDir = os.homedir() } 
 function mapIndexedRowToThread(row, appDataDir, profileType = "desktop", {
   nowMs = Date.now(),
   staleLiveAgeMs = ANTIGRAVITY_STALE_LIVE_AGE_MS,
+  skipNativeQueueCount = false,
 } = {}) {
   const id = String(row?.conversation_id || "").trim();
   if (!id) return null;
@@ -761,7 +927,7 @@ function mapIndexedRowToThread(row, appDataDir, profileType = "desktop", {
     threadSource: isSubagent ? "subagent" : "user",
     parentConversationId: row.parent_conversation_id || "",
     live,
-    nativeQueuedCount: countAntigravityNativeQueuedMessages(appDataDir, id),
+    nativeQueuedCount: skipNativeQueueCount ? 0 : countAntigravityNativeQueuedMessages(appDataDir, id),
   };
 }
 
@@ -1182,6 +1348,95 @@ export async function readAntigravityLiveActivity(appDataDir, rawId, {
     lastThought,
     nativeQueuedTurns,
   };
+}
+
+export async function readAntigravityIndexedThreadsAsync(appDataDir, {
+  profileType = "desktop",
+  limit = 300,
+  nowMs = Date.now(),
+  staleLiveAgeMs = ANTIGRAVITY_STALE_LIVE_AGE_MS,
+} = {}) {
+  const dbPath = antigravitySummaryDbPath(appDataDir);
+  const dbSt = await stat(dbPath).catch(() => null);
+  if (!dbSt?.isFile()) return null;
+
+  let rows;
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const sql = `
+      SELECT
+        conversation_id,
+        title,
+        preview,
+        step_count,
+        last_modified_time,
+        workspace_uris,
+        status,
+        source,
+        parent_conversation_id,
+        not_fully_idle,
+        killed,
+        app_data_dir
+      FROM conversation_summaries
+      ORDER BY last_modified_time DESC
+      LIMIT ?
+    `;
+    rows = db.prepare(sql).all(Math.max(1, Number(limit) || 300) * 2);
+  } finally {
+    db.close();
+  }
+
+  const results = [];
+  const enrichTargets = [];
+  let hintProbed = 0;
+  for (const row of rows) {
+    const mapped = mapIndexedRowToThread(row, appDataDir, profileType, {
+      nowMs,
+      staleLiveAgeMs,
+      skipNativeQueueCount: true,
+    });
+    if (!mapped) continue;
+    const shouldEnrichHints = mapped.threadSource !== "subagent"
+      && (mapped.stepCount >= 1 || mapped.live)
+      && (mapped.live || hintProbed < 80);
+    if (shouldEnrichHints && !mapped.live) {
+      hintProbed += 1;
+    }
+    enrichTargets.push({ mapped, shouldEnrichHints });
+    results.push(mapped);
+    if (results.length >= limit) break;
+  }
+
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(8, enrichTargets.length) }, async () => {
+    while (idx < enrichTargets.length) {
+      const { mapped, shouldEnrichHints } = enrichTargets[idx++];
+      mapped.nativeQueuedCount = await countAntigravityNativeQueuedMessagesAsync(appDataDir, mapped.id);
+      if (!shouldEnrichHints) continue;
+      if (mapped.stepCount >= 2 || mapped.live) {
+        const hints = await readAntigravityPromptHints(appDataDir, mapped.id, {
+          updatedAt: mapped.updatedAt,
+          stepCount: mapped.stepCount,
+        });
+        if (hints) {
+          if (hints.firstUserText) mapped.firstUserText = hints.firstUserText;
+          if (hints.lastUserText) mapped.lastUserText = hints.lastUserText;
+          if (hints.hasFollowUpTurns) mapped.hasFollowUpTurns = true;
+          if (hints.hasPendingAskQuestion) mapped.live = false;
+        }
+      }
+      if (!mapped.live) {
+        const tailErr = await readAntigravityTailError(appDataDir, mapped.id);
+        if (tailErr?.message) {
+          mapped.lastTurnStatus = "failed";
+          mapped.lastError = tailErr.shortError || tailErr.message;
+          mapped.lastErrorAt = tailErr.createdAtSec || mapped.updatedAt;
+        }
+      }
+    }
+  });
+  await Promise.all(workers);
+  return results;
 }
 
 export function readAntigravityIndexedThreads(appDataDir, {

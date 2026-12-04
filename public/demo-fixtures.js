@@ -569,8 +569,8 @@ function buildDemoOverview() {
     {
       id: "drama-studio",
       code: "ROOM 02",
-      name: "漫剧与小说制片厂",
-      shortName: "漫剧制片厂",
+      name: "内容与创作工坊",
+      shortName: "内容工坊",
       liveCount: 2,
       pendingCount: 0,
       harvestCount: 0,
@@ -579,8 +579,8 @@ function buildDemoOverview() {
     {
       id: "global-pub",
       code: "ROOM 03",
-      name: "海外发行与基建部",
-      shortName: "海外发行部",
+      name: "发布与增长部",
+      shortName: "发布增长部",
       liveCount: 1,
       pendingCount: 0,
       harvestCount: 1,
@@ -589,8 +589,8 @@ function buildDemoOverview() {
     {
       id: "bounty-guild",
       code: "ROOM 04",
-      name: "赏金委托与专项所",
-      shortName: "赏金委托所",
+      name: "专项与运维所",
+      shortName: "专项运维所",
       liveCount: 1,
       pendingCount: 1,
       harvestCount: 0,
@@ -916,20 +916,241 @@ export async function handleDemoApiRequest(rawPath, { method = "GET", body = nul
   }
 
   if (pathname === "api/executions") {
-    return {
-      ok: true,
-      windowDays: 7,
-      totals: {
-        turns: 186,
-        activeThreads: 9,
-        totalTokens: 14_820_000,
+    const rawTrendDays = params.get("trendDays");
+    const rawDays = Number(params.get("days") ?? 7);
+    const trendDays = rawTrendDays !== null && rawTrendDays !== "" ? Number(rawTrendDays) : (rawDays === 1 ? 7 : rawDays);
+    const provider = params.get("provider") || "all";
+    const span = trendDays === 0 ? 14 : Math.max(1, Math.min(90, trendDays || 7));
+    const anchor = new Date(NOW_MS);
+    anchor.setHours(12, 0, 0, 0);
+    const dates = [];
+    for (let i = span - 1; i >= 0; i -= 1) {
+      const d = new Date(anchor.getTime() - i * 86400000);
+      dates.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
+    }
+    const allGroups = [
+      {
+        provider: "codex",
+        model: "gpt-5.4-codex",
+        effort: "high",
+        count: 84,
+        completed: 81,
+        failed: 3,
+        interrupted: 0,
+        running: 0,
+        incomplete: 0,
+        medianMs: 42_000,
+        p90Ms: 118_000,
+        firstResponseMs: 3_200,
+        reportedCount: 81,
+        meanInputTokens: 54_000,
+        meanOutputTokens: 1_850,
+        meanCachedTokens: 31_000,
+        meanReasoningTokens: 420,
+        meanToolCalls: 3.1,
+        medianTokensPerSec: 46,
+        tokensPerSecSource: "reported",
+        speedSampleCount: 81,
       },
-      byProvider: {
-        codex: { turns: 84, totalTokens: 6_400_000 },
-        claude: { turns: 52, totalTokens: 4_120_000 },
-        antigravity: { turns: 50, totalTokens: 4_300_000 },
+      {
+        provider: "claude",
+        model: "claude-opus-4-6",
+        effort: "high",
+        count: 52,
+        completed: 49,
+        failed: 2,
+        interrupted: 1,
+        running: 0,
+        incomplete: 0,
+        medianMs: 64_000,
+        p90Ms: 168_000,
+        firstResponseMs: 4_800,
+        reportedCount: 49,
+        meanInputTokens: 68_000,
+        meanOutputTokens: 2_120,
+        meanCachedTokens: 42_000,
+        meanReasoningTokens: null,
+        meanToolCalls: 2.7,
+        medianTokensPerSec: 34,
+        tokensPerSecSource: "reported",
+        speedSampleCount: 49,
+      },
+      {
+        provider: "antigravity",
+        model: "gemini-3-pro",
+        effort: "medium",
+        count: 50,
+        completed: 47,
+        failed: 3,
+        interrupted: 0,
+        running: 0,
+        incomplete: 0,
+        medianMs: 28_500,
+        p90Ms: 79_000,
+        firstResponseMs: 2_100,
+        reportedCount: 0,
+        meanInputTokens: null,
+        meanOutputTokens: null,
+        meanCachedTokens: null,
+        meanReasoningTokens: null,
+        meanToolCalls: 2.2,
+        medianTokensPerSec: 62,
+        tokensPerSecSource: "estimated",
+        speedSampleCount: 47,
+      },
+    ];
+    const filteredGroups = provider === "all" ? allGroups : allGroups.filter((g) => g.provider === provider);
+    const makePoints = (baseSpeed, baseFirst, baseMed, source, gapEvery) => dates.map((day, idx) => {
+      if (gapEvery && idx % gapEvery === 2) return null;
+      const wave = Math.sin(idx * 0.7) * 4;
+      return {
+        day,
+        count: 8 + (idx % 5),
+        completed: 7 + (idx % 5),
+        medianTokensPerSec: Math.max(8, Math.round(baseSpeed + wave)),
+        tokensPerSecSource: source,
+        speedSampleCount: 7 + (idx % 5),
+        firstResponseMs: Math.round(baseFirst + (idx % 3) * 240),
+        medianMs: Math.round(baseMed + (idx % 4) * 2100),
+      };
+    });
+    const allSeries = [
+      {
+        key: "codex::gpt-5.4-codex::high",
+        provider: "codex",
+        model: "gpt-5.4-codex",
+        effort: "high",
+        totalCount: 84,
+        totalCompleted: 81,
+        activeDays: dates.length,
+        tokensPerSecSource: "reported",
+        points: makePoints(46, 3200, 42000, "reported", 0),
+      },
+      {
+        key: "claude::claude-opus-4-6::high",
+        provider: "claude",
+        model: "claude-opus-4-6",
+        effort: "high",
+        totalCount: 52,
+        totalCompleted: 49,
+        activeDays: dates.length - Math.floor(dates.length / 5),
+        tokensPerSecSource: "reported",
+        points: makePoints(34, 4800, 64000, "reported", 5),
+      },
+      {
+        key: "antigravity::gemini-3-pro::medium",
+        provider: "antigravity",
+        model: "gemini-3-pro",
+        effort: "medium",
+        totalCount: 50,
+        totalCompleted: 47,
+        activeDays: dates.length,
+        tokensPerSecSource: "estimated",
+        points: makePoints(62, 2100, 28500, "estimated", 0),
+      },
+    ];
+    return {
+      startedAt: NOW_MS - 14 * 86400000,
+      updatedAt: NOW_MS,
+      days: rawDays || 7,
+      retainedLimit: 5000,
+      count: filteredGroups.reduce((sum, g) => sum + g.count, 0),
+      groups: filteredGroups,
+      runs: [
+        {
+          id: "demo-run-1",
+          startedAt: NOW_MS - 300_000,
+          threadId: "codex:default:demo-ac-3d",
+          profileId: "default",
+          provider: "codex",
+          model: "gpt-5.4-codex",
+          effort: "high",
+          status: "completed",
+          durationMs: 38_400,
+          firstResponseMs: 2_900,
+          inputTokens: 48_200,
+          outputTokens: 1_740,
+          estimatedOutputTokens: 1_740,
+          toolCalls: 3,
+          tokenSource: "reported",
+        },
+      ],
+      dailyTrend: {
+        days: trendDays,
+        dates,
+        series: provider === "all" ? allSeries : allSeries.filter((s) => s.provider === provider),
       },
     };
+  }
+
+  if (pathname === "api/usage/summary") {
+    const days = Math.max(1, Math.min(365, Number(params.get("days") ?? 14) || 14));
+    return {
+      ok: true,
+      windowDays: days,
+      generatedAt: NOW_MS,
+      enabled: true,
+      filePath: "~/.local/share/agent-control/usage-events.jsonl",
+      fileBytes: 18_420,
+      totalEventsAllTime: 142,
+      totalEvents: 96,
+      totalActionEvents: 78,
+      activeDays: 6,
+      byArea: [
+        { area: "inspector", count: 34, share: 43.6 },
+        { area: "tycoon", count: 22, share: 28.2 },
+        { area: "composer", count: 14, share: 17.9 },
+        { area: "topbar", count: 8, share: 10.3 },
+      ],
+      byView: [
+        { view: "tycoon3d", switches: 9, events: 42, dwellSec: 1840, share: 58.2 },
+        { view: "chat", switches: 11, events: 24, dwellSec: 1120, share: 35.4 },
+        { view: "folders", switches: 3, events: 6, dwellSec: 200, share: 6.4 },
+      ],
+      topActions: [
+        { target: "inspector.open_thread", area: "inspector", label: "弹窗打开会话", count: 18, lastAt: NOW_MS - 120_000 },
+        { target: "tycoon.select_topic", area: "tycoon", label: "3D 打开项目弹窗", count: 15, lastAt: NOW_MS - 180_000 },
+        { target: "composer.turn_send", area: "composer", label: "对话发送指令", count: 14, lastAt: NOW_MS - 90_000 },
+        { target: "inspector.filter.live", area: "inspector", label: "弹窗筛选：运行中", count: 8, lastAt: NOW_MS - 600_000 },
+        { target: "topbar.terminal", area: "topbar", label: "内置交互终端", count: 5, lastAt: NOW_MS - 900_000 },
+      ],
+      rareOrUnusedFeatures: [
+        { target: "inspector.metrics_edit", area: "inspector", label: "数据与创收编辑", count: 0 },
+        { target: "inspector.pod_search", area: "inspector", label: "并发工位组筛选", count: 0 },
+        { target: "tycoon.vis_toggle", area: "tycoon", label: "3D 画面视角开关", count: 1 },
+      ],
+      inspectorFunnel: {
+        opens: 24,
+        closes: 24,
+        openedThread: 18,
+        dispatchedOrNew: 2,
+        expandedDetails: 3,
+        closedWithoutAction: 4,
+        threadConversionRate: 75,
+        actionConversionRate: 83.3,
+        avgDurationSec: 6.4,
+        filterClicks: { focus: 6, live: 8, recent: 4, all: 2 },
+      },
+      hourlyHistogram: Array.from({ length: 24 }, (_, h) => (h >= 9 && h <= 22 ? (h % 5) + 2 : 0)),
+      dailyCounts: [
+        { date: "2026-11-28", count: 14 },
+        { date: "2026-11-29", count: 19 },
+        { date: "2026-12-01", count: 23 },
+        { date: "2026-12-03", count: 40 },
+      ],
+      deviceSplit: { desktop: 82, mobile: 14 },
+      topTransitions: [
+        { from: "tycoon.select_topic", fromLabel: "3D 打开项目弹窗", to: "inspector.open_thread", toLabel: "弹窗打开会话", count: 12 },
+      ],
+      autoInsights: [
+        "近 6 个活跃日共记录 96 次操作，最高频入口为「弹窗打开会话」(18次)、「3D 打开项目弹窗」(15次)、「对话发送指令」(14次)。",
+        "3D 项目弹窗打开 24 次，点击会话直达率 75%（平均停留 6.4 秒）。",
+      ],
+    };
+  }
+
+  if (pathname === "api/usage/events" || pathname === "api/usage/clear") {
+    return { ok: true, accepted: 0 };
   }
 
   if (pathname === "api/cli/status") {

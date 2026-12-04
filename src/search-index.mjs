@@ -4,9 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { parseCompositeThreadId } from "./composite-id.mjs";
-import { extractMatchSnippet } from "./search-extractors.mjs";
+import { executeSearchQuery } from "./search-index-query.mjs";
 import { normalizeProjectCwd } from "./thread-meta-store.mjs";
-import { isInternalAssistantThread } from "./assistant-signals.mjs";
 
 const WORKER_FILE = fileURLToPath(new URL("./search-index-worker.mjs", import.meta.url));
 const MAX_SEARCH_TERMS = 6;
@@ -130,6 +129,7 @@ export class SearchIndexService {
   #autoStartDelayMs;
   #sweepIntervalMs;
   #worker = null;
+  #queryWorker = null;
   #readDb = null;
   #closed = false;
   #started = false;
@@ -139,6 +139,7 @@ export class SearchIndexService {
   #syncInFlight = null;
   #nextRequestId = 1;
   #pendingRequests = new Map();
+  #queryPending = new Map();
   #status = {
     ready: false,
     indexing: false,
@@ -209,6 +210,8 @@ export class SearchIndexService {
         this.#status.totalThreads = Number(msg.totalThreads) || 0;
         this.#status.lastSyncAt = Math.floor(Date.now() / 1000);
         this.#status.lastError = "";
+        this.#closeReadDb();
+        try { this.#queryWorker?.postMessage({ type: "reset_read_db" }); } catch {}
         const pending = this.#pendingRequests.get(msg.requestId);
         if (pending) {
           this.#pendingRequests.delete(msg.requestId);
@@ -254,6 +257,59 @@ export class SearchIndexService {
     });
     this.#worker = worker;
     return worker;
+  }
+
+  #ensureQueryWorker() {
+    if (this.#closed || !this.#enabled) return null;
+    if (this.#queryWorker) return this.#queryWorker;
+    const worker = new Worker(WORKER_FILE, { workerData: { role: "query" } });
+    worker.unref?.();
+    worker.on("message", (msg) => {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "query_done") {
+        const pending = this.#queryPending.get(msg.requestId);
+        if (pending) {
+          this.#queryPending.delete(msg.requestId);
+          pending.resolve(Array.isArray(msg.hits) ? msg.hits : []);
+        }
+      }
+    });
+    worker.on("error", (err) => {
+      for (const pending of this.#queryPending.values()) {
+        pending.reject(err);
+      }
+      this.#queryPending.clear();
+      if (this.#queryWorker === worker) {
+        this.#queryWorker = null;
+      }
+    });
+    worker.on("exit", () => {
+      if (this.#queryWorker === worker) {
+        this.#queryWorker = null;
+      }
+      for (const pending of this.#queryPending.values()) {
+        pending.reject(new Error("搜索查询工作线程已退出"));
+      }
+      this.#queryPending.clear();
+    });
+    this.#queryWorker = worker;
+    return worker;
+  }
+
+  #buildCompactMetaThreadsMap() {
+    const rawMap = this.#metaStore?.listThreads?.() || {};
+    const compact = {};
+    for (const [tid, item] of Object.entries(rawMap)) {
+      if (!tid || !item || typeof item !== "object") continue;
+      if (!item.customName && item.archived === undefined && !item.cwd && !item.internal) continue;
+      compact[tid] = {
+        ...(item.customName ? { customName: item.customName } : {}),
+        ...(item.archived !== undefined && item.archived !== null ? { archived: item.archived } : {}),
+        ...(item.cwd ? { cwd: item.cwd } : {}),
+        ...(item.internal ? { internal: true } : {}),
+      };
+    }
+    return compact;
   }
 
   async syncNow() {
@@ -375,261 +431,76 @@ export class SearchIndexService {
     this.#readDb = null;
   }
 
-  #runSearchQuery(db, {
-    terms,
+  #runSearchQuery(db, options) {
+    return executeSearchQuery(db, {
+      ...options,
+      metaThreadsMap: this.#metaStore?.listThreads?.() || {},
+      hasUnarchivedOverrides: Boolean(this.#metaStore?.hasUnarchivedOverrides?.()),
+      applyThreadMeta: this.#metaStore?.applyToThread
+        ? (base) => this.#metaStore.applyToThread(base)
+        : null,
+    });
+  }
+
+  async searchAsync({
+    query = "",
     provider = "",
     profileId = "",
     archived = "0",
     cwd = "",
     limit = 60,
     projectsMeta = {},
-  }) {
-    const scopeParts = [];
-    const scopeParams = [];
-    if (provider && provider !== "all") {
-      scopeParts.push("t.provider = ?");
-      scopeParams.push(provider);
-    }
-    if (profileId && profileId !== "all") {
-      scopeParts.push("t.profile_id = ?");
-      scopeParams.push(profileId);
-    }
-    if (cwd) {
-      const normCwd = normalizeProjectCwd(cwd) || cwd;
-      if (normCwd !== cwd) {
-        scopeParts.push("(t.cwd = ? OR t.cwd = ?)");
-        scopeParams.push(normCwd, cwd);
-      } else {
-        scopeParts.push("t.cwd = ?");
-        scopeParams.push(normCwd);
-      }
-    }
-    const metaThreadsMap = this.#metaStore?.listThreads?.() || {};
-    const memArchivedIds = [];
-    const memCustomTitleMatchedIds = [];
-    const lowerTerms = terms.map((t) => t.toLowerCase());
-    for (const [tid, metaItem] of Object.entries(metaThreadsMap)) {
-      if (!tid || !metaItem || typeof metaItem !== "object") continue;
-      if (metaItem.archived === true) memArchivedIds.push(tid);
-      const customLower = String(metaItem.customName || "").trim().toLowerCase();
-      if (customLower && lowerTerms.some((t) => customLower.includes(t))) {
-        memCustomTitleMatchedIds.push(tid);
-      }
+  } = {}) {
+    const terms = splitSearchTerms(query);
+    if (!terms.length || !this.#enabled || this.#closed) {
+      return { query: String(query || ""), terms, hits: [], indexStatus: this.getStatus() };
     }
 
-    const hasUnarchivedOverrides = Boolean(this.#metaStore?.hasUnarchivedOverrides?.());
-    if (archived === "0" && !hasUnarchivedOverrides) {
-      scopeParts.push("t.archived = 0");
-    } else if (archived === "1") {
-      if (memArchivedIds.length > 0 && memArchivedIds.length <= 200) {
-        scopeParts.push(`(t.archived = 1 OR t.thread_id IN (${memArchivedIds.map(() => "?").join(", ")}))`);
-        scopeParams.push(...memArchivedIds);
-      } else if (memArchivedIds.length === 0) {
-        scopeParts.push("t.archived = 1");
-      }
-    }
-    const scopeSql = scopeParts.length ? scopeParts.join(" AND ") : "1=1";
-    const aliasCwdsByTerm = buildAliasMatchedCwdsByTerm(terms, projectsMeta);
-
-    const byThread = new Map();
-    const ensureEntry = (row, fromCustomMeta = false) => {
-      let entry = byThread.get(row.thread_id);
-      if (!entry) {
-        entry = {
-          row,
-          singleMsgMatched: false,
-          hasContentMatch: false,
-          fromCustomMeta: Boolean(fromCustomMeta),
-          bestMsgRole: "",
-          bestMsgBody: "",
-          matchCount: 0,
-        };
-        byThread.set(row.thread_id, entry);
-      }
-      return entry;
-    };
-
-    // 1) Fast pass: single message contains ALL terms (ordered newest first).
-    const msgConds = terms.map(() => "m.body LIKE ? ESCAPE '\\'").join(" AND ");
-    const msgParams = [...scopeParams, ...terms.map(escapeLikePattern), Math.max(limit * 10, 600)];
-    const msgRows = db.prepare(`
-      SELECT m.thread_id, m.role, m.body, m.updated_at AS msg_updated_at,
-             t.provider, t.profile_id, t.profile_label, t.raw_id,
-             t.title, t.preview, t.cwd, t.created_at, t.updated_at, t.archived
-      FROM indexed_messages m
-      JOIN indexed_threads t ON t.thread_id = m.thread_id
-      WHERE ${scopeSql} AND ${msgConds}
-      ORDER BY m.updated_at DESC, m.id DESC
-      LIMIT ?
-    `).all(...msgParams);
-
-    for (const row of msgRows) {
-      const entry = ensureEntry(row);
-      entry.singleMsgMatched = true;
-      entry.hasContentMatch = true;
-      entry.matchCount += 1;
-      if (!entry.bestMsgBody) {
-        entry.bestMsgRole = row.role;
-        entry.bestMsgBody = row.body;
-      }
+    if (!this.#status.ready && !this.#syncInFlight) {
+      void this.syncNow().catch(() => {});
     }
 
-    // 2) Metadata matches & cross-message/cross-field AND matches on indexed_threads.
-    const metaOrContentParts = [];
-    const metaOrContentParams = [];
-    if (terms.length === 1) {
-      const metaCond = buildMetaTermCondition(terms[0], aliasCwdsByTerm[0]);
-      metaOrContentParts.push(metaCond.sql);
-      metaOrContentParams.push(...metaCond.params);
-    } else {
-      for (let i = 0; i < terms.length; i += 1) {
-        const metaCond = buildMetaTermCondition(terms[i], aliasCwdsByTerm[i]);
-        metaOrContentParts.push(
-          `(${metaCond.sql} OR EXISTS (SELECT 1 FROM indexed_messages m WHERE m.thread_id = t.thread_id AND m.body LIKE ? ESCAPE '\\'))`,
-        );
-        metaOrContentParams.push(...metaCond.params, escapeLikePattern(terms[i]));
-      }
+    const dbPath = searchIndexDbPath(this.#dataDir);
+    if (!existsSync(dbPath)) {
+      return { query: String(query || ""), terms, hits: [], indexStatus: this.getStatus() };
     }
 
-    const threadRows = db.prepare(`
-      SELECT t.thread_id, t.provider, t.profile_id, t.profile_label, t.raw_id,
-             t.title, t.preview, t.cwd, t.created_at, t.updated_at, t.archived
-      FROM indexed_threads t
-      WHERE ${scopeSql} AND ${metaOrContentParts.join(" AND ")}
-      ORDER BY t.updated_at DESC
-      LIMIT ?
-    `).all(...scopeParams, ...metaOrContentParams, Math.max(limit * 4, 240));
-
-    // If a single-term query hit the message row cap across few threads, catch remaining threads via EXISTS.
-    if (terms.length === 1 && msgRows.length >= Math.max(limit * 10, 600) && byThread.size < limit) {
-      const extraRows = db.prepare(`
-        SELECT t.thread_id, t.provider, t.profile_id, t.profile_label, t.raw_id,
-               t.title, t.preview, t.cwd, t.created_at, t.updated_at, t.archived
-        FROM indexed_threads t
-        WHERE ${scopeSql}
-          AND EXISTS (SELECT 1 FROM indexed_messages m WHERE m.thread_id = t.thread_id AND m.body LIKE ? ESCAPE '\\')
-        ORDER BY t.updated_at DESC
-        LIMIT ?
-      `).all(...scopeParams, escapeLikePattern(terms[0]), Math.max(limit * 2, 120));
-      for (const row of extraRows) {
-        if (!byThread.has(row.thread_id)) {
-          const entry = ensureEntry(row);
-          entry.singleMsgMatched = true;
-          entry.hasContentMatch = true;
-          entry.matchCount = 1;
-        }
-      }
+    const worker = this.#ensureQueryWorker();
+    if (!worker) {
+      return { query: String(query || ""), terms, hits: [], indexStatus: this.getStatus() };
     }
 
-    for (const row of threadRows) {
-      ensureEntry(row);
-    }
-
-    if (memCustomTitleMatchedIds.length > 0) {
-      for (let i = 0; i < memCustomTitleMatchedIds.length; i += 200) {
-        const chunk = memCustomTitleMatchedIds.slice(i, i + 200);
-        const placeholders = chunk.map(() => "?").join(", ");
-        const customRows = db.prepare(`
-          SELECT t.thread_id, t.provider, t.profile_id, t.profile_label, t.raw_id,
-                 t.title, t.preview, t.cwd, t.created_at, t.updated_at, t.archived
-          FROM indexed_threads t
-          WHERE ${scopeSql} AND t.thread_id IN (${placeholders})
-        `).all(...scopeParams, ...chunk);
-        for (const row of customRows) {
-          ensureEntry(row, true);
-        }
-      }
-    }
-
-    // Fetch a snippet message for cross-message/cross-field hits that weren't in Step 1.
-    const anyTermCond = terms.map(() => "body LIKE ? ESCAPE '\\'").join(" OR ");
-    const anyTermParams = terms.map(escapeLikePattern);
-    const findSnippetStmt = db.prepare(`
-      SELECT role, body
-      FROM indexed_messages
-      WHERE thread_id = ? AND (${anyTermCond})
-      ORDER BY updated_at DESC, id DESC
-      LIMIT 1
-    `);
-    const hasMsgTermStmt = db.prepare(`
-      SELECT 1 AS ok
-      FROM indexed_messages
-      WHERE thread_id = ? AND body LIKE ? ESCAPE '\\'
-      LIMIT 1
-    `);
-
-    const ranked = [];
-    for (const entry of byThread.values()) {
-      const { applied, allMatched, anyMatched } = evaluateMetaMatchFlags(
-        entry.row,
-        terms,
-        aliasCwdsByTerm,
-        this.#metaStore,
-      );
-      if (isInternalAssistantThread(applied)) continue;
-      if (archived === "0" && applied.archived) continue;
-      if (archived === "1" && !applied.archived) continue;
-
-      if (entry.fromCustomMeta && !allMatched) {
-        const metaHay = [
-          applied.title || "",
-          applied.preview || "",
-          applied.cwd || "",
-          applied.provider || "",
-          applied.profileLabel || "",
-        ].join(" ").toLowerCase();
-        let allTermsSatisfied = true;
-        for (let i = 0; i < terms.length; i += 1) {
-          const inMeta = metaHay.includes(lowerTerms[i]) || Boolean(aliasCwdsByTerm[i]?.includes(applied.cwd));
-          if (inMeta) continue;
-          const inMsg = Boolean(hasMsgTermStmt.get(entry.row.thread_id, escapeLikePattern(terms[i])));
-          if (!inMsg) {
-            allTermsSatisfied = false;
-            break;
-          }
-        }
-        if (!allTermsSatisfied) continue;
-      }
-
-      if (!entry.bestMsgBody) {
-        const hitMsg = findSnippetStmt.get(entry.row.thread_id, ...anyTermParams);
-        if (hitMsg?.body) {
-          entry.hasContentMatch = true;
-          entry.bestMsgRole = hitMsg.role;
-          entry.bestMsgBody = hitMsg.body;
-          entry.matchCount = Math.max(1, entry.matchCount);
-        }
-      }
-
-      if (!entry.hasContentMatch && !allMatched) {
-        continue;
-      }
-
-      const rank = entry.singleMsgMatched
-        ? (anyMatched ? 4 : 3)
-        : (allMatched ? 2 : 1);
-      const matchSource = entry.hasContentMatch
-        ? (anyMatched ? "both" : "content")
-        : "meta";
-      const matchSnippet = entry.bestMsgBody
-        ? extractMatchSnippet(entry.bestMsgBody, terms)
-        : "";
-
-      ranked.push({
-        thread: applied,
-        rank,
-        updatedAt: Number(applied.updatedAt) || 0,
-        searchMatch: {
-          matchSource,
-          matchRole: entry.bestMsgRole || "",
-          matchSnippet,
-          matchCount: entry.matchCount || (matchSource === "meta" ? 1 : 0),
-        },
+    const requestId = this.#nextRequestId++;
+    try {
+      const rawHits = await new Promise((resolveReq, rejectReq) => {
+        this.#queryPending.set(requestId, { resolve: resolveReq, reject: rejectReq });
+        worker.postMessage({
+          type: "query",
+          requestId,
+          dataDir: this.#dataDir,
+          params: {
+            terms,
+            provider,
+            profileId,
+            archived,
+            cwd,
+            limit,
+            projectsMeta,
+            metaThreadsMap: this.#buildCompactMetaThreadsMap(),
+            hasUnarchivedOverrides: Boolean(this.#metaStore?.hasUnarchivedOverrides?.()),
+          },
+        });
       });
+      const hits = this.#metaStore?.applyToThread
+        ? rawHits.map((hit) => ({
+            ...hit,
+            thread: this.#metaStore.applyToThread(hit.thread),
+          }))
+        : rawHits;
+      return { query: String(query || ""), terms, hits, indexStatus: this.getStatus() };
+    } catch {
+      return { query: String(query || ""), terms, hits: [], indexStatus: this.getStatus() };
     }
-
-    ranked.sort((a, b) => (b.rank - a.rank) || (b.updatedAt - a.updatedAt));
-    return ranked.slice(0, Math.max(1, Number(limit) || 60));
   }
 
   search({
@@ -694,16 +565,24 @@ export class SearchIndexService {
       pending.reject(new Error("搜索索引服务已关闭"));
     }
     this.#pendingRequests.clear();
+    for (const pending of this.#queryPending.values()) {
+      pending.reject(new Error("搜索查询服务已关闭"));
+    }
+    this.#queryPending.clear();
 
     const worker = this.#worker;
     this.#worker = null;
-    if (worker) {
-      try {
-        worker.postMessage({ type: "close" });
-      } catch {
-        // Ignore post errors on closing worker.
-      }
-      await worker.terminate().catch(() => {});
-    }
+    const queryWorker = this.#queryWorker;
+    this.#queryWorker = null;
+    await Promise.all([
+      worker ? (async () => {
+        try { worker.postMessage({ type: "close" }); } catch {}
+        await worker.terminate().catch(() => {});
+      })() : Promise.resolve(),
+      queryWorker ? (async () => {
+        try { queryWorker.postMessage({ type: "close" }); } catch {}
+        await queryWorker.terminate().catch(() => {});
+      })() : Promise.resolve(),
+    ]);
   }
 }

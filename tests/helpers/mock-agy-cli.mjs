@@ -470,6 +470,8 @@ rl.on("line", async (line) => {
       reply = "Antigravity 第一步已完成，继续推进。";
     } else if (isGoalContinuation || text.includes("[COMPLETE_NOW]")) {
       reply = "Antigravity 目标已完成。\n<!-- GOAL_COMPLETE -->";
+    } else if (text.includes('viewBox="0 0 800 500"')) {
+      reply = '```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500"><style>@keyframes pulse{0%,100%{r:50}50%{r:85}}</style><circle cx="400" cy="250" r="60" fill="#a78bfa" style="animation:pulse 2s ease-in-out infinite"/></svg>\n```';
     }
 
     send({

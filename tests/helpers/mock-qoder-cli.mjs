@@ -79,7 +79,8 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
     notify(p.sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "正在分析" } });
     notify(p.sessionId, { sessionUpdate: "tool_call", toolCallId: "tool-1", title: "检查项目", kind: "read", status: "in_progress" });
     notify(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: "tool-1", status: "completed", content: [{ type: "content", content: { type: "text", text: "已检查" } }] });
-    notify(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `完成：${text}` } });
+    const svgReply = '```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500"><rect x="340" y="190" width="120" height="120" fill="#34d399"><animateTransform attributeName="transform" type="rotate" from="0 400 250" to="360 400 250" dur="5s" repeatCount="indefinite"/></rect></svg>\n```';
+    notify(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: text.includes('viewBox="0 0 800 500"') ? svgReply : `完成：${text}` } });
     setTimeout(() => {
       if (!run.cancelled) reply(msg.id, { stopReason: "end_turn" });
       prompts.delete(p.sessionId);

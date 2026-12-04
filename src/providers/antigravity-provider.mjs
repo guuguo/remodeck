@@ -4,6 +4,8 @@ import os from "node:os";
 import { resolve } from "node:path";
 import { formatCompositeThreadId } from "../composite-id.mjs";
 import { isBypassPermissionMode, normalizePermissionMode } from "../permissions.mjs";
+import { resolveUserHome } from "../platform.mjs";
+import { resolveRealCliExecutable } from "./cli-maintenance.mjs";
 import { cleanPreviewText, displayThreadTitle, mergeActiveTurnIntoHistory } from "../thread-display.mjs";
 import { visibleControlThreads } from "../thread-access.mjs";
 import {
@@ -21,8 +23,10 @@ import {
   readAntigravityContextUsage,
   readAntigravityIndexedThreadById,
   readAntigravityIndexedThreads,
+  readAntigravityIndexedThreadsAsync,
   readAntigravityLiveActivity,
   readAntigravityQueuedMessages,
+  readAntigravityTailError,
   readAntigravityTailErrorSync,
   readAntigravityThreadHistory,
   resolveAntigravityRootConversationId,
@@ -684,7 +688,7 @@ export class AntigravityProvider {
 
   async listThreads(profileId, { limit = 300 } = {}) {
     const profile = await this.#getProfile(profileId);
-    let rows = readAntigravityIndexedThreads(profile.home, {
+    let rows = await readAntigravityIndexedThreadsAsync(profile.home, {
       profileType: profile.profileType || profile.id,
       limit,
     });
@@ -757,7 +761,7 @@ export class AntigravityProvider {
     return items.map((item) => ({ ...item, threadId: compositeId }));
   }
 
-  async readThread(profileId, rawId, { cursor = null, detail = "auto", limit = 30 } = {}) {
+  async readThread(profileId, rawId, { cursor = null, detail = "auto", limit = 30, passive = false } = {}) {
     const profile = await this.#getProfile(profileId);
     const profileType = profile.profileType || profile.id;
     const indexed = readAntigravityIndexedThreadById(profile.home, rawId, {
@@ -823,7 +827,7 @@ export class AntigravityProvider {
       nativeQueuedCount: nativeQueuedTurns.length,
       updatedAt: Math.max(Number(indexed?.updatedAt) || 0, Number(thread?.updatedAt) || 0, diskLive.updatedAt || 0),
     });
-    if (!cursor) {
+    if (!cursor && !passive) {
       if (!normalized.live && pendingAsk) {
         this.#emitAskQuestionRequest(profile.id, rawId, pendingAsk);
       } else if (!pendingAsk && !active) {
@@ -971,10 +975,9 @@ export class AntigravityProvider {
     const client = await this.#getClient(resolvedProfileId, { skipPermissions });
     this.#sessionClients.set(`${resolvedProfileId}:${rawId}`, clientKey);
 
-    const indexed = (readAntigravityIndexedThreads(profile.home, {
+    const indexed = readAntigravityIndexedThreadById(profile.home, rawId, {
       profileType: profile.profileType || profile.id,
-      limit: 500,
-    }) || []).find((item) => item.id === rawId) || this.#knownSessions.get(`${resolvedProfileId}:${rawId}`);
+    }) || this.#knownSessions.get(`${resolvedProfileId}:${rawId}`);
     const knownSession = this.#knownSessions.get(`${resolvedProfileId}:${rawId}`);
     const candidateCwd = cwd || indexed?.cwd || os.homedir();
     const resolvedCwd = candidateCwd && existsSync(candidateCwd) ? candidateCwd : os.homedir();
@@ -1112,7 +1115,7 @@ export class AntigravityProvider {
       const primaryRes = await client.sendPrompt(rawId, promptBlocks);
       const primaryStopReason = String(primaryRes?.stopReason || "end_turn");
       if (!activeEntry.interrupted && primaryStopReason !== "cancelled" && retryAuth401Cfg.enabled) {
-        const tailErr = readAntigravityTailErrorSync(profile.home, rawId);
+        const tailErr = await readAntigravityTailError(profile.home, rawId);
         if (
           tailErr?.message
           && (!tailErr.createdAtSec || tailErr.createdAtSec >= startedAt - 2)
@@ -1140,13 +1143,13 @@ export class AntigravityProvider {
       }
       return primaryRes;
     };
-    const promptPromise = runPrompt().then((res) => {
+    const promptPromise = runPrompt().then(async (res) => {
       const stopReason = String(res?.stopReason || "end_turn");
       if (activeEntry.interrupted || stopReason === "cancelled") {
         finalizePrompt({ status: "interrupted", stopReason, error: null });
         return res;
       }
-      const tailErr = readAntigravityTailErrorSync(profile.home, rawId);
+      const tailErr = await readAntigravityTailError(profile.home, rawId);
       if (tailErr?.message && (!tailErr.createdAtSec || tailErr.createdAtSec >= startedAt - 2)) {
         finalizePrompt({
           status: "failed",
@@ -1228,6 +1231,54 @@ export class AntigravityProvider {
     }
     this.#recordEndedPrompt(profile, rawId, { interrupted: true });
     return { ok: true, turnId: active?.turnId || "", forceReleased };
+  }
+
+  async startProfileLogin(profileId = "default", {
+    mode = "embedded",
+    createLoginTerminal = null,
+  } = {}) {
+    const exe = resolveRealCliExecutable("antigravity", { env: this.#env });
+    if (!exe) {
+      throw Object.assign(new Error("未安装 Antigravity CLI (agy)，请先安装后再登录"), {
+        status: 503,
+        code: "cli_not_installed",
+      });
+    }
+    if (typeof createLoginTerminal === "function" && mode !== "terminal") {
+      const homeDir = resolveUserHome(this.#env);
+      const session = await createLoginTerminal({
+        command: exe,
+        args: [],
+        cwd: homeDir,
+        title: "登录 Antigravity (agy)",
+        meta: { provider: "antigravity", profileId },
+      });
+      return {
+        ok: true,
+        provider: "antigravity",
+        profileId,
+        mode: "embedded",
+        terminalSessionId: session.id,
+        loginCommand: "agy",
+      };
+    }
+    return {
+      ok: true,
+      provider: "antigravity",
+      profileId,
+      mode: "terminal",
+      openedTerminal: false,
+      loginCommand: "agy",
+    };
+  }
+
+  async recycleIdleClients() {
+    if (this.#closed || this.#activePrompts.size > 0) return;
+    for (const client of this.#clients.values()) {
+      await client.close().catch(() => {});
+    }
+    this.#clients.clear();
+    this.#sessionClients.clear();
   }
 
   async close() {

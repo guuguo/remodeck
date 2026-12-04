@@ -78,24 +78,75 @@ export async function readCodexPublicEndpoint(codexHome) {
   };
 }
 
+const CLAUDE_KNOWN_ENDPOINT_HOSTS = Object.freeze([
+  [/^(?:api\.)?deepseek\.com$/i, "DeepSeek"],
+  [/^(?:api\.moonshot\.cn|api\.moonshot\.ai|api\.kimi\.com)$/i, "Kimi"],
+  [/^(?:open\.bigmodel\.cn|api\.z\.ai)$/i, "智谱 GLM"],
+  [/^(?:api\.minimaxi\.com|api\.minimax\.io|api\.minimax\.chat)$/i, "MiniMax"],
+  [/(?:^|\.)(?:dashscope\.)?aliyuncs\.com$/i, "阿里百炼"],
+  [/(?:^|\.)volces\.com$/i, "火山方舟"],
+  [/^(?:api\.)?siliconflow\.(?:cn|com)$/i, "硅基流动"],
+  [/^api\.anthropic\.com$/i, "Anthropic API"],
+]);
+
+export function inferClaudeEndpointLabel(baseUrl = "", hasApiKey = false) {
+  const host = extractPublicEndpointHost(baseUrl);
+  if (host) {
+    for (const [pattern, label] of CLAUDE_KNOWN_ENDPOINT_HOSTS) {
+      if (pattern.test(host)) return label;
+    }
+    return host;
+  }
+  return hasApiKey ? "Anthropic API" : "";
+}
+
 export async function readClaudePublicEndpoint(configDir) {
+  const empty = {
+    baseUrl: "",
+    model: "",
+    hasApiKey: false,
+    authMode: "",
+    apiConfigured: false,
+    endpointHost: "",
+    endpointLabel: "",
+  };
+  if (!configDir) return empty;
   const candidates = [
     resolve(configDir, "settings.json"),
     resolve(configDir, "settings.local.json"),
   ];
+  let baseUrl = "";
+  let model = "";
+  let hasAuthToken = false;
+  let hasApiKeyVar = false;
+
   for (const filePath of candidates) {
     try {
       const parsed = JSON.parse(await readFile(filePath, "utf8"));
-      const baseUrl = parsed?.env?.ANTHROPIC_BASE_URL || "";
-      const host = extractPublicEndpointHost(baseUrl);
-      if (host) {
-        return { endpointHost: host, endpointLabel: host };
-      }
+      const envObj = parsed?.env && typeof parsed.env === "object" ? parsed.env : {};
+      if (!baseUrl) baseUrl = String(envObj.ANTHROPIC_BASE_URL || "").trim();
+      if (!model) model = String(envObj.ANTHROPIC_MODEL || parsed?.model || "").trim();
+      if (!hasAuthToken) hasAuthToken = Boolean(String(envObj.ANTHROPIC_AUTH_TOKEN || "").trim());
+      if (!hasApiKeyVar) hasApiKeyVar = Boolean(String(envObj.ANTHROPIC_API_KEY || "").trim());
     } catch {
       // Ignore missing or invalid settings file.
     }
   }
-  return { endpointHost: "", endpointLabel: "" };
+
+  const hasApiKey = hasAuthToken || hasApiKeyVar;
+  const authMode = hasAuthToken ? "auth_token" : (hasApiKeyVar ? "api_key" : "");
+  const endpointHost = extractPublicEndpointHost(baseUrl);
+  const endpointLabel = inferClaudeEndpointLabel(baseUrl, hasApiKey);
+  const apiConfigured = Boolean(hasApiKey || endpointHost);
+  return {
+    baseUrl,
+    model,
+    hasApiKey,
+    authMode,
+    apiConfigured,
+    endpointHost,
+    endpointLabel,
+  };
 }
 
 async function pathExists(filePath) {

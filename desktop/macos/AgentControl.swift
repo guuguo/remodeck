@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import WebKit
 
@@ -94,8 +95,19 @@ final class AgentControlAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
       let session = pluginSessions.remove(at: idx)
       session.navObservation = nil
       session.titleObservation = nil
+      session.webView.stopLoading()
+      let controller = session.webView.configuration.userContentController
+      let controllerStillShared = (controller === self.webView?.configuration.userContentController)
+        || pluginSessions.contains(where: { $0.webView.configuration.userContentController === controller })
+      if !controllerStillShared {
+        controller.removeScriptMessageHandler(forName: "localFileContextMenu")
+      }
       session.webView.navigationDelegate = nil
       session.webView.uiDelegate = nil
+      session.webView.loadHTMLString("", baseURL: nil)
+      session.webView.removeFromSuperview()
+      closing.contentView = nil
+      closing.delegate = nil
     }
   }
 
@@ -520,6 +532,14 @@ final class AgentControlAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
     return path == "/apps" || path.hasPrefix("/apps/")
   }
 
+  private func shouldOpenIsolatedPluginWindow(from sourceWebView: WKWebView, to url: URL) -> Bool {
+    guard isLocalPluginAppURL(url) else { return false }
+    guard let currentURL = sourceWebView.url, isLocalPluginAppURL(currentURL) else {
+      return true
+    }
+    return pluginWindowKey(for: currentURL) != pluginWindowKey(for: url)
+  }
+
   private func pluginWindowKey(for url: URL) -> String {
     let parts = url.pathComponents.filter { $0 != "/" }
     if parts.count >= 2 && parts[0] == "apps" {
@@ -556,6 +576,17 @@ final class AgentControlAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
 
   private func hostWindow(for targetWebView: WKWebView?) -> NSWindow {
     return targetWebView?.window ?? NSApp.keyWindow ?? window
+  }
+
+  private func pluginWebsiteDataStoreIdentifier(for key: String) -> UUID {
+    let digest = Array(SHA256.hash(data: Data("remodeck-plugin-store:\(key)".utf8)))
+    var b = Array(digest.prefix(16))
+    b[6] = (b[6] & 0x0F) | 0x50
+    b[8] = (b[8] & 0x3F) | 0x80
+    return UUID(uuid: (
+      b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+      b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    ))
   }
 
   @discardableResult
@@ -599,7 +630,11 @@ final class AgentControlAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
       childConfig = provided
     } else {
       childConfig = WKWebViewConfiguration()
-      childConfig.websiteDataStore = .default()
+      if isLocalPluginAppURL(url), #available(macOS 14.0, *) {
+        childConfig.websiteDataStore = WKWebsiteDataStore(forIdentifier: pluginWebsiteDataStoreIdentifier(for: key))
+      } else {
+        childConfig.websiteDataStore = .default()
+      }
       childConfig.preferences.isElementFullscreenEnabled = true
       childConfig.preferences.javaScriptCanOpenWindowsAutomatically = true
       childConfig.userContentController.add(self, name: "localFileContextMenu")
@@ -692,9 +727,8 @@ final class AgentControlAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
     let scheme = url.scheme?.lowercased() ?? ""
     if scheme == "http" || scheme == "https" {
       if isLocalAppURL(url) {
-        if webView === self.webView
-          && navigationAction.navigationType == .linkActivated
-          && isLocalPluginAppURL(url) {
+        if navigationAction.navigationType == .linkActivated
+          && shouldOpenIsolatedPluginWindow(from: webView, to: url) {
           openPluginWindow(url: url)
           decisionHandler(.cancel)
           return
@@ -774,6 +808,10 @@ final class AgentControlAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
     windowFeatures: WKWindowFeatures
   ) -> WKWebView? {
     guard let url = navigationAction.request.url else { return nil }
+    if shouldOpenIsolatedPluginWindow(from: webView, to: url) {
+      openPluginWindow(url: url)
+      return nil
+    }
     if isLocalAppURL(url) {
       return openPluginWindow(url: url, configuration: configuration)
     }

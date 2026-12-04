@@ -1,7 +1,28 @@
 import { createHash } from "node:crypto";
-import { gzipSync } from "node:zlib";
+import { gzip } from "node:zlib";
 
 export const GZIP_MIN_BYTES = 1024;
+const MAX_CONCURRENT_ASYNC_GZIP = 3;
+let activeAsyncGzipCount = 0;
+const pendingJsonResponses = new WeakSet();
+
+export function compressBufferAsync(buffer, { level = 1 } = {}) {
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || "");
+  if (activeAsyncGzipCount >= MAX_CONCURRENT_ASYNC_GZIP) {
+    return Promise.resolve({ body: buf, compressed: false });
+  }
+  activeAsyncGzipCount += 1;
+  return new Promise((resolveCompress) => {
+    gzip(buf, { level }, (err, out) => {
+      activeAsyncGzipCount = Math.max(0, activeAsyncGzipCount - 1);
+      if (err || !out) {
+        resolveCompress({ body: buf, compressed: false });
+        return;
+      }
+      resolveCompress({ body: out, compressed: true });
+    });
+  });
+}
 
 export function matchesIfNoneMatch(headerValue, etag) {
   if (!headerValue || !etag) return false;
@@ -58,7 +79,9 @@ export function mergeVaryHeader(existing, token = "Accept-Encoding") {
 }
 
 export function sendJson(response, status, payload, { requestId, request = null } = {}) {
-  if (response.headersSent || response.writableEnded || response.destroyed) return false;
+  if (response.headersSent || response.writableEnded || response.destroyed || pendingJsonResponses.has(response)) {
+    return false;
+  }
   const req = request || response?.req || null;
   if (status === 204 || status === 304) {
     response.writeHead(status, {
@@ -87,19 +110,36 @@ export function sendJson(response, status, payload, { requestId, request = null 
     response.end();
     return true;
   }
-  const useGzip = raw.length >= GZIP_MIN_BYTES && acceptsGzip(req?.headers?.["accept-encoding"]);
-  const body = useGzip ? gzipSync(raw, { level: 6 }) : raw;
   const isHead = method === "HEAD";
-  response.writeHead(status, {
-    "Cache-Control": "no-store",
-    ...(etag ? { ETag: etag } : {}),
-    "Content-Type": "application/json; charset=utf-8",
-    "Content-Length": String(body.length),
-    "X-Content-Type-Options": "nosniff",
-    Vary: "Accept-Encoding",
-    ...(useGzip ? { "Content-Encoding": "gzip" } : {}),
-    ...(requestId ? { "X-Request-Id": requestId } : {}),
+  const writeFinal = (body, compressed) => {
+    if (response.headersSent || response.writableEnded || response.destroyed) return false;
+    response.writeHead(status, {
+      "Cache-Control": "no-store",
+      ...(etag ? { ETag: etag } : {}),
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": String(body.length),
+      "X-Content-Type-Options": "nosniff",
+      Vary: "Accept-Encoding",
+      ...(compressed ? { "Content-Encoding": "gzip" } : {}),
+      ...(requestId ? { "X-Request-Id": requestId } : {}),
+    });
+    response.end(isHead ? undefined : body);
+    return true;
+  };
+  const shouldGzip = !isHead && raw.length >= GZIP_MIN_BYTES && acceptsGzip(req?.headers?.["accept-encoding"]);
+  if (!shouldGzip || activeAsyncGzipCount >= MAX_CONCURRENT_ASYNC_GZIP) {
+    return writeFinal(raw, false);
+  }
+  pendingJsonResponses.add(response);
+  activeAsyncGzipCount += 1;
+  gzip(raw, { level: 1 }, (err, compressed) => {
+    activeAsyncGzipCount = Math.max(0, activeAsyncGzipCount - 1);
+    pendingJsonResponses.delete(response);
+    if (err || !compressed) {
+      writeFinal(raw, false);
+      return;
+    }
+    writeFinal(compressed, true);
   });
-  response.end(isHead ? undefined : body);
   return true;
 }

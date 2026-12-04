@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
@@ -1168,4 +1168,77 @@ test("ClaudeProvider captures rate_limit_event from CLI stream-json & probe, per
   const afterTurn2 = await provider2.readRateLimits("default");
   assert.equal(afterTurn2?.fiveHour?.utilization, 0.4);
   assert.equal(afterTurn2?.sevenDay?.utilization, 0.5);
+});
+
+test("ClaudeSessionHistoryIndex negatively caches ping/empty files and invalidates when file changes", async (t) => {
+  const dir = await mkdtemp(resolve(os.tmpdir(), "ac-claude-neg-cache-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const projDir = resolve(dir, "projects", "-tmp-neg-cache");
+  await mkdir(projDir, { recursive: true });
+
+  const pingId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const emptyId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const pingFile = resolve(projDir, `${pingId}.jsonl`);
+  const emptyFile = resolve(projDir, `${emptyId}.jsonl`);
+
+  const pingLine = `${JSON.stringify({
+    type: "user",
+    uuid: "u-ping",
+    cwd: "/tmp/neg",
+    timestamp: "2026-11-16T08:10:00Z",
+    message: { role: "user", content: "[AGENT_CONTROL_PING] probe health check" },
+  })}\n`;
+  await writeFile(pingFile, pingLine, "utf8");
+  await writeFile(emptyFile, `${JSON.stringify({ type: "file-history-snapshot", snapshot: {} })}\n`, "utf8");
+  const fixedSec = Math.floor(Date.now() / 1000) - 60;
+  await utimes(pingFile, fixedSec, fixedSec);
+  await utimes(emptyFile, fixedSec, fixedSec);
+
+  const index = new ClaudeSessionHistoryIndex();
+  const initialList = await index.listSessions(dir);
+  assert.equal(initialList.length, 0);
+
+  // Overwrite pingFile with same byte length and preserved mtime to verify negative cache avoids re-reading.
+  const pingStat = await stat(pingFile);
+  const realBase = JSON.stringify({
+    type: "user",
+    uuid: "u-ping",
+    cwd: "/tmp/neg",
+    timestamp: "2026-11-16T08:10:00Z",
+    message: { role: "user", content: "REAL_SESSION_TEXT" },
+  });
+  const padCount = Buffer.byteLength(pingLine, "utf8") - Buffer.byteLength(`${realBase}\n`, "utf8");
+  assert.ok(padCount >= 0);
+  const sameSizeRealLine = `${JSON.stringify({
+    type: "user",
+    uuid: "u-ping",
+    cwd: "/tmp/neg",
+    timestamp: "2026-11-16T08:10:00Z",
+    message: { role: "user", content: `REAL_SESSION_TEXT${" ".repeat(padCount)}` },
+  })}\n`;
+  assert.equal(Buffer.byteLength(sameSizeRealLine, "utf8"), pingStat.size);
+  await writeFile(pingFile, sameSizeRealLine, "utf8");
+  await utimes(pingFile, fixedSec, fixedSec);
+
+  const cachedList = await index.listSessions(dir);
+  assert.equal(cachedList.length, 0);
+
+  // Once file size/mtime changes, negative cache invalidates and loads the real session.
+  await writeFile(pingFile, `${sameSizeRealLine}${JSON.stringify({
+    type: "assistant",
+    uuid: "a-real",
+    timestamp: "2026-11-16T08:10:05Z",
+    message: { id: "m-real", model: "claude-opus-4-5", content: [{ type: "text", text: "ok" }] },
+  })}\n`, "utf8");
+  const updatedList = await index.listSessions(dir);
+  assert.equal(updatedList.length, 1);
+  assert.equal(updatedList[0].id, pingId);
+  assert.equal(updatedList[0].preview, "REAL_SESSION_TEXT");
+
+  // Deleting files cleans up stale entries cleanly without throwing.
+  await rm(pingFile);
+  await rm(emptyFile);
+  const afterDelete = await index.listSessions(dir);
+  assert.equal(afterDelete.length, 0);
 });

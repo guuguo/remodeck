@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import { resolve } from "node:path";
@@ -14,6 +15,8 @@ import {
   parseTailscaleStatusJson,
   resolveCloudflaredExecutable,
   resolveTailscaleExecutable,
+  tunnelAuthPath,
+  TunnelAuthGateway,
 } from "../src/quick-tunnel.mjs";
 import { createAgentControlServer } from "../src/server.mjs";
 
@@ -405,7 +408,10 @@ test("RemoteBridge remains authorized via internal bridge token even when X-Forw
   });
   assert.equal(proxiedProviders.status, 200);
   const proxiedJson = await proxiedProviders.json();
-  assert.equal(proxiedJson.providers.length, 5);
+  assert.ok(proxiedJson.providers.length >= 6);
+  for (const coreId of ["codex", "claude", "antigravity", "grok", "qoder", "zcode"]) {
+    assert.ok(proxiedJson.providers.some((p) => p.id === coreId), `missing core provider ${coreId}`);
+  }
 });
 
 test("Fixed URL pairing (Cloudflare Named Tunnel) and Tailscale Funnel endpoints enforce gateway security", async (t) => {
@@ -547,4 +553,115 @@ if (args[0] === "funnel" && args.includes("off")) {
     Cookie: cookieHeader,
   });
   assert.equal(revokedNamed.status, 401);
+});
+
+test("TunnelAuthGateway issues stateless v2 HMAC cookies without cap eviction, keeps legacy hashes, and revokes on rotate", async (t) => {
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-tunnel-v2-"));
+  const dataDir = resolve(root, "data");
+  await mkdir(dataDir, { recursive: true });
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const gateway = new TunnelAuthGateway({ dataDir, instanceId: "inst-v2" });
+  await gateway.load();
+  const connectToken = gateway.browserToken;
+  const cookieName = gateway.cookieName();
+
+  // Redeem >16 sessions and confirm sessionHashes stays empty and oldest session stays valid.
+  const issuedTokens = [];
+  for (let i = 0; i < 20; i += 1) {
+    const tok = await gateway.redeemConnectToken(connectToken);
+    assert.ok(tok);
+    assert.match(tok, /^v2\.\d+\./);
+    issuedTokens.push(tok);
+  }
+  const persisted = JSON.parse(await readFile(tunnelAuthPath(dataDir), "utf8"));
+  assert.equal(persisted.sessionHashes.length, 0);
+
+  for (const idx of [0, 10, 19]) {
+    assert.equal(
+      gateway.isAuthenticatedRequest({ headers: { cookie: `${cookieName}=${encodeURIComponent(issuedTokens[idx])}` } }),
+      true,
+    );
+  }
+  assert.equal(
+    gateway.isAuthenticatedRequest({ headers: { cookie: `${cookieName}=v2.1.invalid` } }),
+    false,
+  );
+  assert.equal(
+    gateway.isAuthenticatedRequest({ headers: { cookie: `${cookieName}=v2.9999999999.tampered` } }),
+    false,
+  );
+
+  // Legacy random sessionHashes stored on disk remain valid alongside v2 tokens.
+  const legacyToken = "legacy-tunnel-session";
+  persisted.sessionHashes = [createHash("sha256").update(legacyToken).digest("hex")];
+  await writeFile(tunnelAuthPath(dataDir), `${JSON.stringify(persisted, null, 2)}\n`, "utf8");
+
+  const reloaded = new TunnelAuthGateway({ dataDir, instanceId: "inst-v2" });
+  await reloaded.load();
+  assert.equal(
+    reloaded.isAuthenticatedRequest({ headers: { cookie: `${cookieName}=${legacyToken}` } }),
+    true,
+  );
+  assert.equal(
+    reloaded.isAuthenticatedRequest({ headers: { cookie: `${cookieName}=${encodeURIComponent(issuedTokens[0])}` } }),
+    true,
+  );
+
+  // Rotating token immediately invalidates both v2 and legacy sessions.
+  await reloaded.rotateToken({ revokeSessions: true });
+  assert.equal(
+    reloaded.isAuthenticatedRequest({ headers: { cookie: `${cookieName}=${legacyToken}` } }),
+    false,
+  );
+  assert.equal(
+    reloaded.isAuthenticatedRequest({ headers: { cookie: `${cookieName}=${encodeURIComponent(issuedTokens[0])}` } }),
+    false,
+  );
+});
+
+test("createAgentControlServer with wildcard host=0.0.0.0 normalizes internal localOrigin to 127.0.0.1", async (t) => {
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-wildcard-origin-"));
+  const dataDir = resolve(root, "data");
+  await mkdir(dataDir, { recursive: true });
+  const argsFile = resolve(root, "cloudflared-args.json");
+  const spyCloudflared = resolve(root, "spy-cloudflared.mjs");
+  await writeFile(
+    spyCloudflared,
+    `#!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));
+const timer = setInterval(() => {}, 1000);
+process.stderr.write("INF AGENT_CONTROL_TUNNEL_URL=http://127.0.0.1:59999\\n");
+process.on("SIGTERM", () => { clearInterval(timer); process.exit(0); });
+`,
+    "utf8",
+  );
+  await chmod(spyCloudflared, 0o755);
+
+  const srv = await createAgentControlServer({
+    host: "0.0.0.0",
+    port: 0,
+    disableRelay: true,
+    disableUpdateCheck: true,
+    providers: [],
+    dataDir,
+    env: {
+      ...process.env,
+      CLOUDFLARED_BIN: spyCloudflared,
+    },
+  });
+  await srv.start();
+  t.after(async () => {
+    await srv.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const started = await srv.quickTunnel.start({ waitReadyMs: 5_000 });
+  assert.equal(started.state, "running");
+  const passedArgs = JSON.parse(await readFile(argsFile, "utf8"));
+  const urlIdx = passedArgs.indexOf("--url");
+  assert.ok(urlIdx >= 0 && passedArgs[urlIdx + 1]);
+  assert.equal(passedArgs[urlIdx + 1], `http://127.0.0.1:${srv.port}`);
+  await srv.quickTunnel.stop({ revokeSessions: false });
 });

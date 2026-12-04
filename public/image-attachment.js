@@ -8,6 +8,7 @@ export const MAX_SOURCE_FILE_BYTES = 25 * 1024 * 1024;
 
 const STANDARD_RASTER_MIME_RE = /^image\/(?:png|jpe?g|webp|gif)$/i;
 const FALLBACK_PASSTHROUGH_MIME_RE = /^image\/(?:png|jpe?g|gif|webp|svg\+xml)$/i;
+const COMPOSER_IMAGE_MIME_RE = /^image\/(?:png|jpe?g|webp|gif|bmp|svg\+xml|avif|heic|heif)$/i;
 
 const COMPRESSION_STEPS = [
   { scale: 1, quality: 0.84 },
@@ -109,7 +110,45 @@ function cleanLinesWithPathPass(lines, cleanLine) {
 
 export function isComposerImageFile(file) {
   if (!file) return false;
-  return String(file?.type || "").startsWith("image/") || COMPOSER_IMAGE_EXT_RE.test(String(file?.name || ""));
+  const mime = String(file?.type || "").trim().toLowerCase();
+  if (mime.startsWith("image/")) {
+    return COMPOSER_IMAGE_MIME_RE.test(mime);
+  }
+  return COMPOSER_IMAGE_EXT_RE.test(String(file?.name || ""));
+}
+
+/**
+ * Partition selected files from an `<input type="file">` into inline images vs uploaded files.
+ */
+export function partitionSelectedFiles(files = []) {
+  const imageFiles = [];
+  const nonImageFiles = [];
+  for (const file of [...(files || [])]) {
+    if (!file) continue;
+    if (isComposerImageFile(file)) imageFiles.push(file);
+    else nonImageFiles.push(file);
+  }
+  return { imageFiles, nonImageFiles };
+}
+
+/**
+ * Append uploaded local file links to prompt text while keeping leading directives (e.g. /goal) intact.
+ */
+export function composePromptWithAttachedFiles(text = "", attachedFiles = [], formatLink = null) {
+  const rawText = String(text || "");
+  const links = (Array.isArray(attachedFiles) ? attachedFiles : [])
+    .map((item) => {
+      const filePath = String(item?.path || "").trim();
+      if (!filePath) return "";
+      return typeof formatLink === "function"
+        ? formatLink(filePath, { trustedLocalPath: true })
+        : filePath;
+    })
+    .filter(Boolean);
+  if (!links.length) return rawText;
+  const linksBlock = links.join(" ");
+  if (!rawText.trim()) return linksBlock;
+  return `${rawText.replace(/\s+$/, "")}\n\n${linksBlock}`;
 }
 
 /**
@@ -529,7 +568,10 @@ export async function compressImageFileForUpload(file, options = {}) {
         compressed: false,
       };
     }
-    throw new Error("当前浏览器无法解析该图片格式（如 HEIC），请截图或转为 JPG/PNG 后发送");
+    throw Object.assign(
+      new Error("当前浏览器无法解析该图片格式（如 HEIC），请截图或转为 JPG/PNG 后发送"),
+      { code: "UNSUPPORTED_IMAGE_FORMAT" },
+    );
   }
 
   try {

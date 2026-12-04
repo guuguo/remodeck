@@ -2,7 +2,7 @@
 
 # RemoDeck
 
-> *(구 Agent Control)* **Codex**, **Claude Code**, **Antigravity**, **Grok**을 PC와 스마트폰에서 하나로 제어하는 셀프 호스팅 원격 콘솔입니다. 한 줄 명령어로 설치되며 기존 도구의 설정이나 DB를 절대 수정하지 않습니다.
+> *(구 Agent Control)* **Codex**, **Claude Code**, **Antigravity**, **Grok**, **Qoder**, **ZCode**를 PC와 스마트폰에서 하나로 제어하는 셀프 호스팅 원격 콘솔입니다. 한 줄 명령어로 설치되며 기존 도구의 설정이나 DB를 절대 수정하지 않습니다.
 
 <p align="center">
   <img src="docs/tutorial/01-desktop-console-ko.png" alt="Agent Control 데스크톱 콘솔" width="760" />
@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/guuguo/remodeck/main/install.sh | b
 
 ## ✨ 주요 기능
 
-- **다중 계정 및 다중 에이전트 통합**: 여러 Codex 계정의 할당량 자동 구분 및 Claude Code / Antigravity / Grok 세션을 프로젝트별로 통합 관리.
+- **다중 계정 및 다중 에이전트 통합**: 여러 Codex 계정의 할당량 자동 구분 및 Claude Code / Antigravity / Grok / Qoder / ZCode 세션을 프로젝트별로 통합 관리.
 - **모바일 QR 원격 승인**: 외출 중에도 진행 상황 확인, 권한 승인/거부, 실행 중단, 대기열 지시 전송 가능.
 - **5가지 원격 연결 옵션**: Cloudflare 무료 임시 터널(기본), Tailscale Funnel(무료 고정 `*.ts.net`), Cloudflare Named Tunnel, Docker/Sealos 셀프 호스팅 릴레이, 로컬 전용.
 - **핸즈프리 음성 제어**: 운전 중이나 이동 중에도 VAD 음성으로 상태 확인 및 승인 처리 지원.

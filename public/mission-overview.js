@@ -88,7 +88,7 @@ function renderStudioFloorplanHtml(domains = [], incubator = {}, { domainFilter 
     },
     {
       id: domains[1]?.id || "drama-studio",
-      title: byId["drama-studio"]?.shortName || domains[1]?.name?.slice(0, 6) || "漫剧制片厂",
+      title: byId["drama-studio"]?.shortName || domains[1]?.name?.slice(0, 6) || "内容工坊",
       code: "STUDIO 02",
       x: 196, y: 10, w: 174, h: 112,
       stroke: "#a855f7",
@@ -97,7 +97,7 @@ function renderStudioFloorplanHtml(domains = [], incubator = {}, { domainFilter 
     },
     {
       id: domains[2]?.id || "global-pub",
-      title: byId["global-pub"]?.shortName || domains[2]?.name?.slice(0, 6) || "海外发行部",
+      title: byId["global-pub"]?.shortName || domains[2]?.name?.slice(0, 6) || "发布增长部",
       code: "GLOBAL 03",
       x: 10, y: 130, w: 120, h: 108,
       stroke: "#f59e0b",
@@ -106,7 +106,7 @@ function renderStudioFloorplanHtml(domains = [], incubator = {}, { domainFilter 
     },
     {
       id: domains[3]?.id || "bounty-guild",
-      title: byId["bounty-guild"]?.shortName || domains[3]?.name?.slice(0, 6) || "赏金委托所",
+      title: byId["bounty-guild"]?.shortName || domains[3]?.name?.slice(0, 6) || "专项运维所",
       code: "GUILD 04",
       x: 138, y: 130, w: 122, h: 108,
       stroke: "#10b981",
@@ -665,38 +665,58 @@ function collectRecentCompletedThreads(overview, recentCompletedByThread = null)
   return list;
 }
 
+function isThreadFailedStatus(thread, recentCompletedByThread = null) {
+  if (!thread || thread.live || (thread.pendingCount || 0) > 0) return false;
+  if (thread.lastTurnStatus === "failed" || Boolean(String(thread.lastError || "").trim())) return true;
+  return recentCompletedByThread?.get?.(thread.id)?.status === "failed";
+}
+
 function renderOverviewThreadRowHtml(thread, {
   activeThreadId = "",
   allTopics = [],
   assignOpenThreadId = "",
   recentCompletedByThread = null,
   allowInduct = false,
+  compact = false,
+  showOwnerTopic = false,
 } = {}) {
   const isSelected = thread.id === activeThreadId;
   const stage = thread.stage || "研发";
   const stageCls = stageClassSuffix(stage);
   const timeText = formatCompactRelativeTime(thread.updatedAt);
+  const isFailed = isThreadFailedStatus(thread, recentCompletedByThread);
   const isRecentDone = isThreadRecentUnreadDone(thread, recentCompletedByThread);
-  const sourceLabel = !thread.isSlice && thread.isCrossWorkspace && thread.cwd ? projectBaseName(thread.cwd) : "";
+  const sourceLabel = showOwnerTopic && thread.ownerTopicName
+    ? thread.ownerTopicName
+    : (!thread.isSlice && thread.isCrossWorkspace && thread.cwd ? projectBaseName(thread.cwd) : "");
   const footprints = Array.isArray(thread.footprints) ? thread.footprints.slice(0, 2) : [];
 
   const statusChips = [];
-  if (thread.isSlice && thread.sliceFromTopicName) {
-    statusChips.push(`<span class="mo-slice-pill" title="该会话最新标题已漂移至「${escapeHtml(thread.sliceFromTopicName)}」，但历史改动包含本项目内容">${iconSvg("split", { size: 10 })} 切片自 ${escapeHtml(thread.sliceFromTopicName)}</span>`);
-  }
-  for (const fp of footprints) {
-    statusChips.push(`<span class="mo-footprint-pill" title="${escapeHtml(thread.driftedFrom ? `早期曾聊：${thread.driftedFrom}` : `会话内包含「${fp}」改动`)}">曾改:${escapeHtml(fp)}</span>`);
-  }
-  if (!footprints.length && thread.driftedFrom) {
-    statusChips.push(`<span class="mo-footprint-pill" title="会话早期内容：${escapeHtml(thread.driftedFrom)}">早期:${escapeHtml(thread.driftedFrom.slice(0, 10))}</span>`);
+  if (!compact) {
+    if (thread.isSlice && thread.sliceFromTopicName) {
+      statusChips.push(`<span class="mo-slice-pill" title="该会话最新标题已漂移至「${escapeHtml(thread.sliceFromTopicName)}」，但历史改动包含本项目内容">${iconSvg("split", { size: 10 })} 切片自 ${escapeHtml(thread.sliceFromTopicName)}</span>`);
+    }
+    for (const fp of footprints) {
+      statusChips.push(`<span class="mo-footprint-pill" title="${escapeHtml(thread.driftedFrom ? `早期曾聊：${thread.driftedFrom}` : `会话内包含「${fp}」改动`)}">曾改:${escapeHtml(fp)}</span>`);
+    }
+    if (!footprints.length && thread.driftedFrom) {
+      statusChips.push(`<span class="mo-footprint-pill" title="会话早期内容：${escapeHtml(thread.driftedFrom)}">早期:${escapeHtml(thread.driftedFrom.slice(0, 10))}</span>`);
+    }
   }
   if (thread.pendingCount > 0) {
     statusChips.push(`<span class="mo-status-pill is-pending">待确认 ${thread.pendingCount}</span>`);
   }
+  if (thread.followUp) {
+    const note = String(thread.followUpNote || "").trim();
+    statusChips.push(`<span class="mo-status-pill is-followup" title="${escapeHtml(note ? `待跟进：${note}` : "已标记待后续跟进")}">${iconSvg("flag", { size: 10 })}待跟进</span>`);
+  }
   if (thread.live) {
     statusChips.push(`<span class="mo-status-pill is-live"><i class="mo-live-pulse"></i>运行中</span>`);
   }
-  if (isRecentDone) {
+  if (compact && isFailed) {
+    const errTip = String(thread.lastError || recentCompletedByThread?.get?.(thread.id)?.summary || "执行报错中断").trim();
+    statusChips.push(`<span class="mo-status-pill is-error" title="${escapeHtml(errTip)}">报错</span>`);
+  } else if (isRecentDone) {
     statusChips.push(`<span class="mo-status-pill is-recent-done" title="刚刚完成，尚未查看"><i class="mo-recent-dot"></i>新完成</span>`);
   }
   if (thread.queuedCount > 0) {
@@ -717,14 +737,29 @@ function renderOverviewThreadRowHtml(thread, {
 
   const tooltipLines = [
     thread.title || "新会话",
+    thread.followUp ? (thread.followUpNote ? `待跟进：${thread.followUpNote}` : "状态：待后续跟进") : "",
+    stage ? `阶段：${stage}` : "",
     thread.driftedFrom ? `早期主题：${thread.driftedFrom}` : "",
     (thread.allFootprints || []).length ? `涉及模块：${thread.allFootprints.join(" / ")}` : "",
     thread.cwd ? `目录：${thread.cwd}` : "",
   ].filter(Boolean).join("\n");
 
+  const rowClasses = [
+    "mo-thread-row",
+    compact ? "is-compact" : "",
+    isSelected ? "is-selected" : "",
+    thread.live ? "is-live" : "",
+    thread.pendingCount > 0 ? "is-pending" : "",
+    thread.followUp ? "is-followup" : "",
+    isFailed ? "is-error" : "",
+    isRecentDone ? "is-recent-done" : "",
+    thread.isSlice ? "is-slice" : "",
+    assignOpenThreadId === thread.id ? "is-assign-open" : "",
+  ].filter(Boolean).join(" ");
+
   return `
     <div class="mo-thread-wrap">
-      <div class="mo-thread-row ${isSelected ? "is-selected" : ""}${thread.live ? " is-live" : ""}${thread.pendingCount > 0 ? " is-pending" : ""}${isRecentDone ? " is-recent-done" : ""}${thread.isSlice ? " is-slice" : ""}">
+      <div class="${rowClasses}">
         <button
           type="button"
           class="mo-thread-open-btn"
@@ -732,9 +767,9 @@ function renderOverviewThreadRowHtml(thread, {
           title="${escapeHtml(tooltipLines)}"
         >
           <span class="mo-thread-icon is-${escapeHtml(thread.provider || "default")}">${providerIconSvg(thread.provider, { size: 13 })}</span>
-          <span class="mo-stage-pill ${stageCls}">${escapeHtml(stage)}</span>
+          ${compact ? "" : `<span class="mo-stage-pill ${stageCls}">${escapeHtml(stage)}</span>`}
           <span class="mo-thread-title">${escapeHtml(thread.title || "新会话")}</span>
-          ${sourceLabel ? `<span class="mo-origin-tag" title="跨目录反射自：${escapeHtml(thread.cwd)}">${iconSvg("external-link", { size: 10 })} ${escapeHtml(sourceLabel)}</span>` : ""}
+          ${sourceLabel ? `<span class="mo-origin-tag" title="${escapeHtml(showOwnerTopic && thread.ownerTopicName ? `所属产线：${thread.ownerTopicName}` : `跨目录反射自：${thread.cwd}`)}">${showOwnerTopic && thread.ownerTopicName ? "" : `${iconSvg("external-link", { size: 10 })} `}${escapeHtml(sourceLabel)}</span>` : ""}
           ${statusChips.join("")}
           <span class="mo-thread-time">${escapeHtml(timeText)}</span>
         </button>
@@ -856,6 +891,16 @@ function renderTopicMetricsPanelHtml(topic, {
   `;
 }
 
+function countIdleStaleThreads(topic) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return [...(topic.activeThreads || []).filter((t) => !t.isSlice), ...(topic.archivedThreads || [])]
+    .filter((t) => {
+      if (t.live || (t.pendingCount || 0) > 0 || t.pinned || t.followUp || t.goalState?.active) return false;
+      const u = Number(t.updatedAt) > 1e11 ? Math.floor(Number(t.updatedAt) / 1000) : Number(t.updatedAt || 0);
+      return !u || (nowSec - u) >= 3 * 86400;
+    }).length;
+}
+
 function renderTopicArchiveDigestHtml(topic, {
   expandedContexts = new Set(),
   editingContextTopicId = "",
@@ -863,13 +908,7 @@ function renderTopicArchiveDigestHtml(topic, {
   const digest = topic.archiveDigest || null;
   const isEditing = editingContextTopicId === topic.id;
   const isExpanded = Boolean(expandedContexts?.has?.(topic.id));
-  const nowSec = Math.floor(Date.now() / 1000);
-  const idleStaleCount = [...(topic.activeThreads || []).filter((t) => !t.isSlice), ...(topic.archivedThreads || [])]
-    .filter((t) => {
-      if (t.live || (t.pendingCount || 0) > 0 || t.pinned || t.goalState?.active) return false;
-      const u = Number(t.updatedAt) > 1e11 ? Math.floor(Number(t.updatedAt) / 1000) : Number(t.updatedAt || 0);
-      return !u || (nowSec - u) >= 3 * 86400;
-    }).length;
+  const idleStaleCount = countIdleStaleThreads(topic);
 
   if (!digest?.summary && !isEditing) {
     if (!idleStaleCount) return "";
@@ -943,6 +982,8 @@ function renderTopicCardHtml(topic, {
   selectedSubProjectByTopic = {},
   searchText = "",
   inInspector = false,
+  inspectorFilter = "focus",
+  expandedInspectorDetails = new Set(),
   recentCompletedByThread = null,
 } = {}) {
   const subProjects = Array.isArray(topic.subProjects) ? topic.subProjects : [];
@@ -966,6 +1007,7 @@ function renderTopicCardHtml(topic, {
     const hay = [
       t.title || "",
       t.preview || "",
+      t.followUpNote || "",
       t.cwd || "",
       t.stage || "",
       t.driftedFrom || "",
@@ -985,7 +1027,10 @@ function renderTopicCardHtml(topic, {
     return "";
   }
 
-  const subProjectsHtml = subProjects.length >= 2 ? `
+  const shownSubProjects = inInspector
+    ? subProjects.filter((sp) => (sp.activeCount || 0) > 0 || (sp.liveCount || 0) > 0 || (sp.pendingCount || 0) > 0 || sp.cwd === selectedSubCwd)
+    : subProjects;
+  const subProjectsHtml = shownSubProjects.length >= 2 ? `
     <div class="mo-subprojects-bar" role="tablist" aria-label="同厂子项目工位">
       <button
         type="button"
@@ -996,7 +1041,7 @@ function renderTopicCardHtml(topic, {
         <span>全部</span>
         <span class="mo-subproject-count">${topic.primaryActiveCount ?? (topic.activeThreads || []).filter((t) => !t.isSlice).length}</span>
       </button>
-      ${subProjects.map((sp) => `
+      ${shownSubProjects.map((sp) => `
         <div class="mo-subproject-group ${activeSubProject?.cwd === sp.cwd ? "is-active" : ""}">
           <button
             type="button"
@@ -1024,8 +1069,6 @@ function renderTopicCardHtml(topic, {
   const isExpanded = Boolean(q) || expandedTopics?.has?.(topic.id);
   const isArchiveOpen = Boolean(q && visibleArchived.length) || expandedArchives?.has?.(topic.id);
   const defaultLimit = 5;
-  const shownActive = isExpanded ? visibleActive : visibleActive.slice(0, defaultLimit);
-  const hiddenActiveCount = Math.max(0, visibleActive.length - shownActive.length);
 
   const ym = yieldBadgeMeta(topic.yieldType, topic.yieldLabel);
   const pipeline = topic.pipeline || { stageIndex: 2, stageLabel: "研发", readyToHarvest: false };
@@ -1068,6 +1111,186 @@ function renderTopicCardHtml(topic, {
     recentDoneCount > 0 ? "has-recent-done" : "",
     pipeline.readyToHarvest ? "is-harvest-ready" : "",
   ].filter(Boolean).join(" ");
+
+  if (inInspector) {
+    const sortByRecent = (a, b) => (Number(b?.updatedAt) || 0) - (Number(a?.updatedAt) || 0);
+    const pendingList = [];
+    const liveOnlyList = [];
+    const recentDoneList = [];
+    const otherList = [];
+    for (const t of visibleActive) {
+      if ((t.pendingCount || 0) > 0) pendingList.push(t);
+      else if (t.live) liveOnlyList.push(t);
+      else if (isThreadRecentUnreadDone(t, recentCompletedByThread)) recentDoneList.push(t);
+      else otherList.push(t);
+    }
+    pendingList.sort(sortByRecent);
+    liveOnlyList.sort(sortByRecent);
+    recentDoneList.sort(sortByRecent);
+    otherList.sort(sortByRecent);
+
+    const attentionList = [...pendingList, ...liveOnlyList, ...recentDoneList];
+    const liveFilterList = [...pendingList, ...liveOnlyList];
+    const activeFilter = ["focus", "live", "recent", "all"].includes(inspectorFilter) ? inspectorFilter : "focus";
+
+    let listBodyHtml = "";
+    let hiddenCount = 0;
+    let canCollapse = false;
+
+    if (activeFilter === "live") {
+      listBodyHtml = liveFilterList.length
+        ? `<div class="mo-thread-list">${liveFilterList.map((t) => renderOverviewThreadRowHtml(t, { activeThreadId, allTopics, assignOpenThreadId, recentCompletedByThread, compact: true })).join("")}</div>`
+        : `<div class="mo-topic-empty">当前没有运行中或待确认的会话</div>`;
+    } else if (activeFilter === "recent") {
+      listBodyHtml = recentDoneList.length
+        ? `<div class="mo-thread-list">${recentDoneList.map((t) => renderOverviewThreadRowHtml(t, { activeThreadId, allTopics, assignOpenThreadId, recentCompletedByThread, compact: true })).join("")}</div>`
+        : `<div class="mo-topic-empty">暂无新完成未读会话</div>`;
+    } else if (activeFilter === "all") {
+      const allSorted = [...visibleActive].sort(sortByRecent);
+      const allLimit = 12;
+      const shownAll = isExpanded ? allSorted : allSorted.slice(0, allLimit);
+      hiddenCount = Math.max(0, allSorted.length - shownAll.length);
+      canCollapse = isExpanded && allSorted.length > allLimit;
+      listBodyHtml = shownAll.length
+        ? `<div class="mo-thread-list">${shownAll.map((t) => renderOverviewThreadRowHtml(t, { activeThreadId, allTopics, assignOpenThreadId, recentCompletedByThread, compact: true })).join("")}</div>`
+        : `<div class="mo-topic-empty">近 7 天暂无活跃工位${visibleArchived.length ? `（另有 ${visibleArchived.length} 条历史归档）` : ""}</div>`;
+    } else {
+      const otherLimit = 8;
+      const shownOthers = isExpanded ? otherList : otherList.slice(0, otherLimit);
+      hiddenCount = Math.max(0, otherList.length - shownOthers.length);
+      canCollapse = isExpanded && otherList.length > otherLimit;
+      if (!attentionList.length && !shownOthers.length) {
+        listBodyHtml = `<div class="mo-topic-empty">近 7 天暂无活跃工位${visibleArchived.length ? `（另有 ${visibleArchived.length} 条历史归档）` : ""}</div>`;
+      } else {
+        const attnHtml = attentionList.map((t) => renderOverviewThreadRowHtml(t, { activeThreadId, allTopics, assignOpenThreadId, recentCompletedByThread, compact: true })).join("");
+        const dividerHtml = attentionList.length > 0 && shownOthers.length > 0
+          ? `<div class="mo-inspector-divider"><span>最近其他会话</span></div>`
+          : "";
+        const othersHtml = shownOthers.map((t) => renderOverviewThreadRowHtml(t, { activeThreadId, allTopics, assignOpenThreadId, recentCompletedByThread, compact: true })).join("");
+        listBodyHtml = `<div class="mo-thread-list">${attnHtml}${dividerHtml}${othersHtml}</div>`;
+      }
+    }
+
+    const kpiCount = Array.isArray(topic.metrics?.kpis) ? topic.metrics.kpis.length : 0;
+    const idleStaleCount = countIdleStaleThreads(topic);
+    const isDetailsOpen = Boolean(expandedInspectorDetails?.has?.(topic.id) || editingMetricsTopicId === topic.id || editingContextTopicId === topic.id);
+
+    const filterTabs = [
+      { key: "focus", label: "待跟进", count: attentionList.length, alert: pendingList.length > 0 || liveOnlyList.length > 0 || recentDoneList.length > 0 },
+      { key: "live", label: "运行中", count: liveFilterList.length, alert: liveFilterList.length > 0 },
+      { key: "recent", label: "新完成", count: recentDoneList.length, alert: recentDoneList.length > 0 },
+      { key: "all", label: "全部", count: visibleActive.length, alert: false },
+    ];
+
+    return `
+      <article class="${cardClasses}" id="mo-topic-${escapeHtml(topic.id)}" data-mo-topic-id="${escapeHtml(topic.id)}">
+        <div class="mo-inspector-filter-bar" role="tablist" aria-label="会话状态筛选">
+          ${filterTabs.map((tab) => `
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${activeFilter === tab.key ? "true" : "false"}"
+              class="mo-inspector-filter-btn ${activeFilter === tab.key ? "is-active" : ""} ${tab.alert ? "has-alert" : ""}"
+              data-tycoon-inspector-filter="${tab.key}"
+            >
+              <span>${tab.label}</span>
+              ${(tab.count > 0 || tab.key === "all") ? `<span class="mo-inspector-filter-count">${tab.count}</span>` : ""}
+            </button>
+          `).join("")}
+        </div>
+
+        ${subProjectsHtml}
+        ${listBodyHtml}
+
+        ${(hiddenCount > 0 || visibleArchived.length > 0 || canCollapse) ? `
+          <footer class="mo-topic-foot">
+            ${hiddenCount > 0 ? `
+              <button type="button" class="mo-foot-btn" data-mo-expand-topic="${escapeHtml(topic.id)}">
+                展开其余 ${hiddenCount} 个会话
+              </button>
+            ` : (canCollapse ? `
+              <button type="button" class="mo-foot-btn" data-mo-collapse-topic="${escapeHtml(topic.id)}">收起列表</button>
+            ` : "<span></span>")}
+            ${visibleArchived.length > 0 ? `
+              <button type="button" class="mo-foot-btn is-archive" data-mo-toggle-archive="${escapeHtml(topic.id)}">
+                ${iconSvg("archive", { size: 11 })} ${isArchiveOpen ? `收起归档 (${visibleArchived.length})` : `历史归档 (${visibleArchived.length})`}
+              </button>
+            ` : ""}
+          </footer>
+        ` : ""}
+
+        ${isArchiveOpen && visibleArchived.length ? `
+          <div class="mo-archive-list">
+            ${visibleArchived.slice(0, 12).map((t) => renderOverviewThreadRowHtml(t, { activeThreadId, allTopics, assignOpenThreadId, recentCompletedByThread, compact: true })).join("")}
+          </div>
+        ` : ""}
+
+        <details class="mo-inspector-details" data-mo-inspector-details="${escapeHtml(topic.id)}"${isDetailsOpen ? " open" : ""}>
+          <summary class="mo-inspector-details-summary">
+            <span class="mo-details-title">${iconSvg("info", { size: 12 })}<span>产线详情</span></span>
+            <span class="mo-details-chips">
+              <span class="mo-details-chip">Lv.${pipeline.stageIndex} ${escapeHtml(pipeline.stageLabel)}</span>
+              ${kpiCount > 0 ? `<span class="mo-details-chip">${kpiCount} 指标</span>` : ""}
+              ${git?.dirtyCount > 0 ? `<span class="mo-details-chip is-warn">${git.dirtyCount} 未提交</span>` : ""}
+              ${!topic.archiveDigest?.summary && idleStaleCount > 0 ? `<span class="mo-details-chip">${idleStaleCount} 可归档</span>` : ""}
+            </span>
+            <span class="mo-details-chevron">${iconSvg("chevron-down", { size: 12 })}</span>
+          </summary>
+          <div class="mo-inspector-details-body">
+            <div class="mo-topic-title-row mo-details-meta-row">
+              ${topic.landmark && LANDMARK_BADGE_LABELS[topic.landmark] ? `<span class="mo-landmark-chip">${escapeHtml(LANDMARK_BADGE_LABELS[topic.landmark])}</span>` : ""}
+              <span class="mo-yield-chip ${ym.cls}">${iconSvg(ym.icon, { size: 11 })} ${escapeHtml(ym.text)}</span>
+              ${pipeline.readyToHarvest ? `<span class="mo-harvest-pill">准收菜</span>` : ""}
+              ${gitBadgeHtml}
+              ${ledgerBadgeHtml}
+              <button
+                type="button"
+                class="mo-pin-focus-btn ${topic.isBossPinned ? "is-pinned" : ""}"
+                data-mo-toggle-focus="${escapeHtml(topic.id)}"
+                title="${topic.isBossPinned ? "取消今日主攻置顶" : "置顶到主线 Top 3"}"
+              >${iconSvg(topic.isBossPinned ? "star-filled" : "star", { size: 12 })}</button>
+            </div>
+            ${topic.description ? `<div class="mo-topic-desc" title="${escapeHtml(topic.description)}">${escapeHtml(topic.description)}</div>` : ""}
+            ${renderPipelineMeterHtml(pipeline, stages, { compact: true })}
+            ${renderTopicMetricsPanelHtml(topic, { editingMetricsTopicId, expandedMetricsTopics })}
+            ${renderTopicArchiveDigestHtml(topic, { expandedContexts, editingContextTopicId })}
+            ${podsHtml}
+            <div class="mo-summary-box ${topic.summary?.source === "ai" ? "is-ai-verified" : ""}">
+              <div class="mo-summary-line">
+                <span class="mo-summary-key">产线</span>
+                <span class="mo-summary-val">${escapeHtml(topic.summary?.progress || "近 7 天暂无新对话")}</span>
+              </div>
+              ${latestCommit ? `
+                <div class="mo-summary-line is-git-line">
+                  <span class="mo-summary-key">提交</span>
+                  <code class="mo-git-commit-line">${escapeHtml(latestCommit)}</code>
+                </div>
+              ` : ""}
+              ${topic.summary?.nextStep ? `
+                <div class="mo-summary-line is-next">
+                  <span class="mo-summary-key">推进</span>
+                  <button
+                    type="button"
+                    class="mo-next-prefill-btn"
+                    data-mo-quick-dispatch-topic="${escapeHtml(topic.id)}"
+                    data-mo-subproject-cwd="${escapeHtml(activeSubProject?.cwd || "")}"
+                    data-mo-quick-dispatch-text="${escapeHtml(topic.summary.nextStep)}"
+                    title="填入智能派单台，自动挑选干净工位或开并发分身执行"
+                  >
+                    <span class="mo-next-text">${escapeHtml(topic.summary.nextStep)}</span>
+                    <span class="mo-prefill-hint">${iconSvg("rocket", { size: 11 })} 智能派单</span>
+                  </button>
+                </div>
+              ` : ""}
+            </div>
+          </div>
+        </details>
+      </article>
+    `;
+  }
+
+  const shownActive = isExpanded ? visibleActive : visibleActive.slice(0, defaultLimit);
+  const hiddenActiveCount = Math.max(0, visibleActive.length - shownActive.length);
 
   return `
     <article class="${cardClasses}" id="mo-topic-${escapeHtml(topic.id)}" data-mo-topic-id="${escapeHtml(topic.id)}">
@@ -1527,6 +1750,7 @@ export function renderTycoonHudHtml(overview, {
   expandedTopics = new Set(),
   expandedArchives = new Set(),
   expandedContexts = new Set(),
+  expandedInspectorDetails = new Set(),
   assignOpenThreadId = "",
   editingMetricsTopicId = "",
   editingContextTopicId = "",
@@ -1538,6 +1762,7 @@ export function renderTycoonHudHtml(overview, {
   inspectorMode = "",
   inspectorRoomId = "",
   inspectorClusterOnly = false,
+  inspectorFilter = "focus",
   inspectorBack = null,
   selectedSubProjectByTopic = {},
   syncingProjects = false,
@@ -1596,12 +1821,14 @@ export function renderTycoonHudHtml(overview, {
       }).map((t) => ({ ...t, ownerTopicName: tp.name, ownerTopicId: tp.id }))).slice(0, 6)
     : [];
 
+  const domainById = Object.fromEntries(domains.map((d) => [d.id, d]));
+  const roomCamLabel = (id) => domainById[id]?.shortName || domainById[id]?.name?.slice(0, 6) || ROOM_BLUEPRINTS[id].shortTitle;
   const cameraButtons = [
     { id: "all", key: "1", label: "全厂俯瞰" },
-    { id: "indie-lab", key: "2", label: ROOM_BLUEPRINTS["indie-lab"].shortTitle },
-    { id: "drama-studio", key: "3", label: ROOM_BLUEPRINTS["drama-studio"].shortTitle },
-    { id: "global-pub", key: "4", label: ROOM_BLUEPRINTS["global-pub"].shortTitle },
-    { id: "bounty-guild", key: "5", label: ROOM_BLUEPRINTS["bounty-guild"].shortTitle },
+    { id: "indie-lab", key: "2", label: roomCamLabel("indie-lab") },
+    { id: "drama-studio", key: "3", label: roomCamLabel("drama-studio") },
+    { id: "global-pub", key: "4", label: roomCamLabel("global-pub") },
+    { id: "bounty-guild", key: "5", label: roomCamLabel("bounty-guild") },
     { id: "incubator", key: "6", label: ROOM_BLUEPRINTS.incubator.shortTitle },
   ];
 
@@ -1635,7 +1862,7 @@ export function renderTycoonHudHtml(overview, {
           <p class="tycoon-drawer-hint">这些会话刚完成一轮执行且尚未查看，点击标题直接打开并标记已读。</p>
           ${recentDoneThreads.length ? `
             <div class="mo-thread-list">
-              ${recentDoneThreads.slice(0, 40).map((t) => renderOverviewThreadRowHtml(t, { activeThreadId, allTopics, assignOpenThreadId, recentCompletedByThread })).join("")}
+              ${recentDoneThreads.slice(0, 40).map((t) => renderOverviewThreadRowHtml(t, { activeThreadId, allTopics, assignOpenThreadId, recentCompletedByThread, compact: true, showOwnerTopic: true })).join("")}
             </div>
           ` : `<div class="mo-panel-empty">暂无最近完成未读会话</div>`}
         </div>
@@ -1754,12 +1981,6 @@ export function renderTycoonHudHtml(overview, {
           <div class="tycoon-drawer-actions">
             <button
               type="button"
-              class="mo-pin-focus-btn ${selectedTopic.isBossPinned ? "is-pinned" : ""}"
-              data-mo-toggle-focus="${escapeHtml(selectedTopic.id)}"
-              title="${selectedTopic.isBossPinned ? "取消今日主攻置顶" : "置顶到主线 Top 3"}"
-            >${iconSvg(selectedTopic.isBossPinned ? "star-filled" : "star", { size: 12 })}</button>
-            <button
-              type="button"
               class="mo-launch-new-btn is-sprite"
               data-sprite-summon-topic="${escapeHtml(selectedTopic.id)}"
               data-sprite-summon-name="${escapeHtml(selectedTopic.name)}"
@@ -1786,9 +2007,10 @@ export function renderTycoonHudHtml(overview, {
             activeThreadId,
             allTopics,
             stages,
-            expandedTopics: new Set([selectedTopic.id, ...expandedTopics]),
+            expandedTopics,
             expandedArchives,
             expandedContexts,
+            expandedInspectorDetails,
             assignOpenThreadId,
             editingMetricsTopicId,
             editingContextTopicId,
@@ -1796,6 +2018,7 @@ export function renderTycoonHudHtml(overview, {
             selectedSubProjectByTopic,
             searchText: "",
             inInspector: true,
+            inspectorFilter,
             recentCompletedByThread,
           })}
         </div>

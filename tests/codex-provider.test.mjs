@@ -5,14 +5,14 @@ import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { crc32, deflateSync } from "node:zlib";
-import { readLargeThreadPreview } from "../src/providers/codex-large-preview.mjs";
+import zlib, { crc32, deflateSync } from "node:zlib";
+import { decodeZstTurnCursor, readCompressedThreadPreview, readLargeThreadPreview } from "../src/providers/codex-large-preview.mjs";
 import { buildCodexExecArgs } from "../src/providers/codex-exec-runner.mjs";
 import { CodexProvider } from "../src/providers/codex-provider.mjs";
 import { CodexThreadWriterRegistry } from "../src/providers/codex-thread-writer.mjs";
 import { readRolloutActivitySnapshot } from "../src/providers/codex-thread-activity.mjs";
 import { loadCodexThreadHistory } from "../src/providers/codex-thread-history.mjs";
-import { parseCodexQueuedPayload, readIndexedThreadById, readIndexedThreads } from "../src/providers/codex-thread-index.mjs";
+import { parseCodexQueuedPayload, readIndexedThreadById, readIndexedThreads, readIndexedThreadsAsync } from "../src/providers/codex-thread-index.mjs";
 import { ProviderHub } from "../src/provider-hub.mjs";
 import { createAgentControlServer } from "../src/server.mjs";
 import { renderMarkdown, renderTurnHtml } from "../public/markdown.js";
@@ -81,6 +81,8 @@ test("codex-thread-index, large-preview, and activity read SQLite/rollout fixtur
   assert.equal(rows.length, 2);
   assert.equal(rows[1].id, "thr-main");
   assert.equal(rows[0].threadSource, "subagent");
+  const asyncRows = await readIndexedThreadsAsync(dir);
+  assert.deepEqual(asyncRows, rows);
   const singleRow = readIndexedThreadById(dir, "thr-main");
   assert.equal(singleRow?.id, "thr-main");
   assert.equal(singleRow?.rolloutPath, rolloutFile);
@@ -1854,4 +1856,235 @@ test("codex-large-preview, rollout activity, and renderTurnHtml show live, compl
   assert.ok(abortHtml.includes("已中断"), "missing interrupted pill");
   assert.ok(abortHtml.includes("aborted by user after 29.9s"), "missing abort detail output");
   assert.ok(!abortHtml.includes("进行中"), "aborted sleep should not render 进行中");
+});
+
+test("readCompressedThreadPreview and loadCodexThreadHistory recover turns from .jsonl.zst when thread/read is empty or fails", async (t) => {
+  if (typeof zlib.zstdCompressSync !== "function" || typeof zlib.createZstdDecompress !== "function") {
+    t.skip("Node runtime lacks built-in zstd support");
+    return;
+  }
+  const dir = await mkdtemp(resolve(os.tmpdir(), "ac-codex-zst-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const rolloutJsonlPath = resolve(dir, "rollout-2026-11-10T10-00-00-t-zst-1.jsonl");
+  const rolloutZstPath = `${rolloutJsonlPath}.zst`;
+  const lines = [];
+  for (let i = 1; i <= 5; i += 1) {
+    const turnId = `turn-zst-${i}`;
+    lines.push(
+      JSON.stringify({
+        timestamp: `2026-11-10T10:0${i}:00Z`,
+        type: "event_msg",
+        payload: { type: "task_started", turn_id: turnId, started_at: 1794304800 + i * 60 },
+      }),
+      JSON.stringify({
+        timestamp: `2026-11-10T10:0${i}:01Z`,
+        type: "turn_context",
+        payload: { turn_id: turnId, model: "gpt-6.1-sol", effort: "high" },
+      }),
+      JSON.stringify({
+        timestamp: `2026-11-10T10:0${i}:02Z`,
+        type: "event_msg",
+        payload: { type: "user_message", message: `压缩归档第 ${i} 轮问题` },
+      }),
+      // Oversized custom_tool_call_output (> 1 KB) should be early-dropped while streaming without breaking subsequent lines.
+      JSON.stringify({
+        timestamp: `2026-11-10T10:0${i}:03Z`,
+        type: "response_item",
+        payload: {
+          type: "custom_tool_call_output",
+          id: `ctco-${i}`,
+          call_id: `call-${i}`,
+          output: "X".repeat(20_000),
+        },
+      }),
+      JSON.stringify({
+        timestamp: `2026-11-10T10:0${i}:04Z`,
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          turn_id: turnId,
+          item: {
+            type: "CommandExecution",
+            id: `cmd-${i}`,
+            command: ["echo", `step-${i}`],
+            status: "completed",
+            aggregated_output: `{"type":"response_item","payload":{"type":"function_call_output"}}\nstep-${i} ok ${"Z".repeat(5000)}`,
+          },
+        },
+      }),
+      JSON.stringify({
+        timestamp: `2026-11-10T10:0${i}:04Z`,
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          turn_id: turnId,
+          item: {
+            type: "FileChange",
+            id: `fc-${i}`,
+            status: "completed",
+            changes: { [`src/file-${i}.js`]: { kind: "update" } },
+          },
+        },
+      }),
+      JSON.stringify({
+        timestamp: `2026-11-10T10:0${i}:04Z`,
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          turn_id: turnId,
+          item: {
+            type: "McpToolCall",
+            id: `mcp-${i}`,
+            tool: "search.docs",
+            status: "completed",
+            arguments: { q: `step-${i}` },
+          },
+        },
+      }),
+      JSON.stringify({
+        timestamp: `2026-11-10T10:0${i}:04Z`,
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          turn_id: turnId,
+          item: {
+            type: "Reasoning",
+            id: `rs-${i}`,
+            status: "completed",
+            summary_text: [`reasoning step ${i}`],
+          },
+        },
+      }),
+      JSON.stringify({
+        timestamp: `2026-11-10T10:0${i}:05Z`,
+        type: "event_msg",
+        payload: { type: "agent_message", message: `压缩归档第 ${i} 轮回答`, phase: "final_answer" },
+      }),
+      JSON.stringify({
+        timestamp: `2026-11-10T10:0${i}:06Z`,
+        type: "event_msg",
+        payload: { type: "task_complete", turn_id: turnId },
+      }),
+    );
+  }
+  await writeFile(rolloutZstPath, zlib.zstdCompressSync(Buffer.from(`${lines.join("\n")}\n`, "utf8")));
+
+  // 1. Direct readCompressedThreadPreview pagination & full read.
+  const page1 = await readCompressedThreadPreview(rolloutZstPath, { limit: 2 });
+  assert.equal(page1.totalTurns, 5);
+  assert.deepEqual(page1.turns.map((turn) => turn.id), ["turn-zst-4", "turn-zst-5"]);
+  assert.equal(page1.turns[1].model, "gpt-6.1-sol");
+  assert.equal(page1.turns[1].effort, "high");
+  assert.equal(decodeZstTurnCursor(page1.nextCursor), 3);
+  const lastTurnTypes = page1.turns[1].items.map((it) => it.type);
+  assert.ok(lastTurnTypes.includes("commandExecution"), "CommandExecution with >4KB payload must survive .zst decompression");
+  assert.ok(lastTurnTypes.includes("fileChange"), "FileChange must survive .zst decompression");
+  assert.ok(lastTurnTypes.includes("mcpToolCall"), "McpToolCall must survive .zst decompression");
+  assert.ok(lastTurnTypes.includes("reasoning"), "Reasoning must survive .zst decompression");
+
+  const page2 = await readCompressedThreadPreview(rolloutZstPath, {
+    endIndex: decodeZstTurnCursor(page1.nextCursor),
+    limit: 2,
+  });
+  assert.deepEqual(page2.turns.map((turn) => turn.id), ["turn-zst-2", "turn-zst-3"]);
+  assert.equal(decodeZstTurnCursor(page2.nextCursor), 1);
+
+  const page3 = await readCompressedThreadPreview(rolloutZstPath, {
+    endIndex: decodeZstTurnCursor(page2.nextCursor),
+    limit: 2,
+  });
+  assert.deepEqual(page3.turns.map((turn) => turn.id), ["turn-zst-1"]);
+  assert.equal(page3.nextCursor, null);
+
+  // 2. When thread/read returns empty turns (missing projection in thread_history_1.sqlite), recover from .jsonl.zst.
+  let rpcCalls = 0;
+  const emptyRpcClient = {
+    async request(method) {
+      assert.equal(method, "thread/read");
+      rpcCalls += 1;
+      return {
+        thread: {
+          id: "t-zst-1",
+          path: rolloutJsonlPath,
+          turns: [],
+        },
+      };
+    },
+  };
+  const recovered = await loadCodexThreadHistory({
+    client: emptyRpcClient,
+    rawId: "t-zst-1",
+    indexedThread: { id: "t-zst-1", rolloutPath: rolloutJsonlPath },
+    limit: 2,
+  });
+  assert.equal(rpcCalls, 1);
+  assert.equal(recovered.thread.largeHistory, true);
+  assert.deepEqual(recovered.thread.turns.map((turn) => turn.id), ["turn-zst-4", "turn-zst-5"]);
+  assert.equal(recovered.nextCursor, "zst-turn:3");
+
+  // 3. Cursor pagination hits .zst directly without issuing another thread/read RPC.
+  const older = await loadCodexThreadHistory({
+    client: emptyRpcClient,
+    rawId: "t-zst-1",
+    indexedThread: { id: "t-zst-1", rolloutPath: rolloutJsonlPath },
+    cursor: recovered.nextCursor,
+    limit: 2,
+  });
+  assert.equal(rpcCalls, 1);
+  assert.deepEqual(older.thread.turns.map((turn) => turn.id), ["turn-zst-2", "turn-zst-3"]);
+
+  // 4. detail="full" loads all turns with nextCursor=null.
+  const full = await loadCodexThreadHistory({
+    client: emptyRpcClient,
+    rawId: "t-zst-1",
+    indexedThread: { id: "t-zst-1", rolloutPath: rolloutJsonlPath },
+    detail: "full",
+  });
+  assert.equal(full.thread.turns.length, 5);
+  assert.equal(full.nextCursor, null);
+
+  // 5. When thread/read DOES return turns (thread_history_1.sqlite hit), keep using RPC directly.
+  const populatedRpcClient = {
+    async request(method) {
+      assert.equal(method, "thread/read");
+      return {
+        thread: {
+          id: "t-zst-1",
+          path: rolloutJsonlPath,
+          turns: [
+            {
+              id: "rpc-turn-1",
+              status: "completed",
+              items: [
+                { type: "userMessage", id: "u-rpc", content: [{ type: "text", text: "来自 SQLite 投影" }] },
+                { type: "agentMessage", id: "a-rpc", text: "正常返回" },
+              ],
+            },
+          ],
+        },
+      };
+    },
+  };
+  const fromRpc = await loadCodexThreadHistory({
+    client: populatedRpcClient,
+    rawId: "t-zst-1",
+    indexedThread: { id: "t-zst-1", rolloutPath: rolloutJsonlPath },
+    limit: 2,
+  });
+  assert.deepEqual(fromRpc.thread.turns.map((turn) => turn.id), ["rpc-turn-1"]);
+
+  // 6. If thread/read fails while .jsonl.zst exists on disk, still recover cleanly.
+  const failingRpcClient = {
+    async request() {
+      throw new Error("RPC unavailable");
+    },
+  };
+  const recoveredOnError = await loadCodexThreadHistory({
+    client: failingRpcClient,
+    rawId: "t-zst-1",
+    indexedThread: { id: "t-zst-1", rolloutPath: rolloutJsonlPath },
+    limit: 2,
+  });
+  assert.deepEqual(recoveredOnError.thread.turns.map((turn) => turn.id), ["turn-zst-4", "turn-zst-5"]);
 });

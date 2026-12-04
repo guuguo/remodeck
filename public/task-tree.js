@@ -111,6 +111,81 @@ export function findTaskForThread(tasks = [], threadId = "", { includeClosed = f
   return matches[0];
 }
 
+// Placement fallback for tasks the server has not annotated yet.
+const MISC_PLACEMENT = Object.freeze({
+  factoryId: "__misc",
+  factoryName: "零散事务",
+  factoryOrder: 9999,
+  projectId: "",
+  projectKey: "misc:__misc",
+  projectName: "未指定项目",
+  projectOrder: 0,
+  source: "fallback",
+});
+
+export function taskPlacementOf(task) {
+  return task?.placement?.projectKey ? task.placement : MISC_PLACEMENT;
+}
+
+const PLACEMENT_SOURCE_LABELS = {
+  manual: "手动指定",
+  cwd: "按工作目录匹配",
+  recorded: "按创建时判定",
+  alias: "按别名匹配",
+  thread: "按关联会话匹配",
+  subtask: "按子任务归属反推",
+  keyword: "按关键词匹配",
+  fallback: "未匹配到项目",
+};
+
+/**
+ * Group task roots into factory → project buckets. Factories follow their
+ * configured order (fallback groups last), projects follow topic order then
+ * name, so the layout is identical on every render.
+ */
+export function groupTaskRootsByPlacement(roots = []) {
+  const factories = new Map();
+  for (const root of roots || []) {
+    const p = taskPlacementOf(root);
+    if (!factories.has(p.factoryId)) {
+      factories.set(p.factoryId, { id: p.factoryId, name: p.factoryName, order: Number(p.factoryOrder) || 0, projects: new Map() });
+    }
+    const factory = factories.get(p.factoryId);
+    if (!factory.projects.has(p.projectKey)) {
+      factory.projects.set(p.projectKey, { key: p.projectKey, id: p.projectId || "", name: p.projectName, order: Number(p.projectOrder) || 0, cwd: p.projectCwd || "", roots: [] });
+    }
+    factory.projects.get(p.projectKey).roots.push(root);
+  }
+  const countOf = (nodes) => nodes.reduce((acc, n) => ({
+    total: acc.total + 1 + (n.childCount || 0),
+    open: acc.open + (n.status === "open" ? 1 : 0) + (n.childOpenCount || 0),
+  }), { total: 0, open: 0 });
+  return [...factories.values()]
+    .sort((a, b) => (a.order - b.order) || String(a.name).localeCompare(String(b.name)))
+    .map((factory) => {
+      const projects = [...factory.projects.values()]
+        .sort((a, b) => (a.order - b.order) || String(a.name).localeCompare(String(b.name)) || String(a.key).localeCompare(String(b.key)))
+        .map((project) => ({ ...project, ...countOf(project.roots) }));
+      return {
+        ...factory,
+        projects,
+        total: projects.reduce((n, p) => n + p.total, 0),
+        open: projects.reduce((n, p) => n + p.open, 0),
+      };
+    });
+}
+
+/** Manual project choices from the overview domains, in factory order. */
+export function projectOptionsFromDomains(domains = []) {
+  const out = [];
+  for (const domain of domains || []) {
+    for (const topic of domain?.topics || []) {
+      if (topic?.id) out.push({ id: topic.id, name: topic.name || topic.id, factoryId: domain.id, factoryName: domain.shortName || domain.name || domain.id });
+    }
+  }
+  return out;
+}
+
 export function shouldShowTaskStrip({ task = null, draftContext = null } = {}) {
   return Boolean(draftContext || task);
 }
@@ -124,7 +199,7 @@ function sessionDotClass(th) {
 }
 
 function compactSessionLabel(th, fallbackId) {
-  const provMap = { codex: "Codex", claude: "Claude", antigravity: "Agy", grok: "Grok", qoder: "Qoder" };
+  const provMap = { codex: "Codex", claude: "Claude", antigravity: "Agy", grok: "Grok", qoder: "Qoder", zcode: "ZCode" };
   const raw = String(th?.title || th?.name || fallbackId || "会话").replace(/\s+/g, " ").trim();
   const short = raw.length > 14 ? `${raw.slice(0, 13)}…` : raw;
   const p = provMap[th?.provider] || "";
@@ -164,7 +239,8 @@ export function renderTaskStripHtml({
 
   if (!task) return "";
 
-  const crumbs = [...ancestors.map((a) => a.title), task.title].filter(Boolean);
+  const projectName = task.placement?.projectName || "";
+  const crumbs = [projectName, ...ancestors.map((a) => a.title), task.title].filter(Boolean);
   const crumbText = crumbs.length > 2 ? `${crumbs[0]} › … › ${crumbs.at(-1)}` : crumbs.join(" › ");
   const childTotal = Number(task.childCount || children.length || 0);
   const childDone = Number(task.childDoneCount || 0);
@@ -211,7 +287,8 @@ function filterTreeByQueryAndStatus(tasks, statusFilter, query) {
   const keepIds = new Set();
   for (const t of tasks || []) {
     const statusOk = statusFilter === "all" || t.status === statusFilter;
-    const textMatch = !q || `${t.title} ${t.goal || ""} ${t.id}`.toLowerCase().includes(q);
+    const placement = taskPlacementOf(t);
+    const textMatch = !q || `${t.title} ${t.goal || ""} ${t.id} ${placement.projectName} ${placement.factoryName}`.toLowerCase().includes(q);
     if (statusOk && textMatch) {
       let cur = t.id;
       const seen = new Set();
@@ -242,17 +319,103 @@ export function renderTaskTreeModalHtml({
   query = "",
   collapsedIds = new Set(),
   bindPickerTaskId = "",
+  projects = [],
+  suggestions = [],
+  domains = [],
+  activeSuggestionKey = "",
+  activeSuggestionMode = "",
 } = {}) {
   const roots = filterTreeByQueryAndStatus(tasks, statusFilter, query);
   const flatVisible = flattenClientTaskTree(roots);
   const byId = new Map((tasks || []).map((t) => [t.id, t]));
   const selected = (selectedTaskId && byId.get(selectedTaskId)) || flatVisible[0] || null;
+  const isCollapsedKey = (key) => collapsedIds instanceof Set && collapsedIds.has(key);
+  // Factory and project rows take the first two indent levels.
+  const GROUP_LEVELS = 2;
+
+  const projectList = Array.isArray(projects) ? projects.filter((p) => p?.id) : [];
+  const optionGroups = new Map();
+  for (const p of projectList) {
+    if (!optionGroups.has(p.factoryName)) optionGroups.set(p.factoryName, []);
+    optionGroups.get(p.factoryName).push(p);
+  }
+  const renderProjectOptionGroupsHtml = (selectedId = "") => [...optionGroups.entries()].map(([factoryName, list]) => `
+    <optgroup label="${escapeHtml(factoryName)}">
+      ${list.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === selectedId ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
+    </optgroup>`).join("");
+
+  const cleanSuggestions = Array.isArray(suggestions) ? suggestions.filter((s) => s?.key && s?.name) : [];
+  const domainOptions = (Array.isArray(domains) && domains.length ? domains : [{ id: "indie-lab", name: "软件研发室" }]).filter((d) => d?.id);
+  const renderSuggestionCardsHtml = (items) => items.map((s) => {
+    const countLabel = s.openCount > 0 ? `${s.openCount}/${s.totalCount}` : `${s.totalCount} 条`;
+    const kindLabel = s.kind === "cwd" ? "独立目录" : (s.kind === "tag" ? "同类标签" : "高频方向");
+    const samplesText = (s.sampleTitles || []).slice(0, 2).join(" · ");
+    const isPromote = activeSuggestionKey === s.key && activeSuggestionMode === "promote";
+    const isMerge = activeSuggestionKey === s.key && activeSuggestionMode === "merge";
+    const formHtml = isPromote
+      ? `
+        <form id="taskSuggestPromoteForm" class="task-suggest-form" data-suggest-key="${escapeHtml(s.key)}">
+          <input type="hidden" name="primaryCwd" value="${escapeHtml(s.primaryCwd || "")}" />
+          <input type="hidden" name="taskIds" value="${escapeHtml((s.taskIds || []).join(","))}" />
+          <label class="task-suggest-field">
+            <span>项目名</span>
+            <input type="text" name="name" maxlength="40" value="${escapeHtml(s.name)}" required />
+          </label>
+          <label class="task-suggest-field">
+            <span>所属厂区</span>
+            <select name="domainId">
+              ${domainOptions.map((d) => `<option value="${escapeHtml(d.id)}" ${d.id === s.suggestedDomainId ? "selected" : ""}>${escapeHtml(d.name || d.id)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="task-suggest-field">
+            <span>匹配词</span>
+            <input type="text" name="keywords" maxlength="120" value="${escapeHtml((s.keywords || []).join(", "))}" placeholder="逗号分隔关键词" />
+          </label>
+          <div class="task-suggest-form-actions">
+            <button type="submit" class="btn-primary btn-xs">确认建项目</button>
+            <button type="button" class="btn-secondary btn-xs" data-task-suggest-cancel="1">取消</button>
+          </div>
+        </form>`
+      : (isMerge
+          ? `
+            <form id="taskSuggestMergeForm" class="task-suggest-form" data-suggest-key="${escapeHtml(s.key)}">
+              <input type="hidden" name="primaryCwd" value="${escapeHtml(s.primaryCwd || "")}" />
+              <input type="hidden" name="keywords" value="${escapeHtml((s.keywords || []).join(", "))}" />
+              <input type="hidden" name="taskIds" value="${escapeHtml((s.taskIds || []).join(","))}" />
+              <label class="task-suggest-field">
+                <span>并入项目</span>
+                <select name="targetTopicId" ${projectList.length ? "" : "disabled"}>
+                  ${renderProjectOptionGroupsHtml("")}
+                </select>
+              </label>
+              <div class="task-suggest-form-actions">
+                <button type="submit" class="btn-primary btn-xs" ${projectList.length ? "" : "disabled"}>确认并入</button>
+                <button type="button" class="btn-secondary btn-xs" data-task-suggest-cancel="1">取消</button>
+              </div>
+            </form>`
+          : "");
+    return `
+      <div class="task-suggest-card">
+        <div class="task-suggest-head">
+          <span class="task-suggest-badge">${escapeHtml(kindLabel)}</span>
+          <strong class="task-suggest-name">${escapeHtml(s.name)}</strong>
+          <span class="task-tree-chip">${escapeHtml(countLabel)}</span>
+        </div>
+        ${samplesText ? `<div class="task-suggest-samples">${escapeHtml(samplesText)}</div>` : ""}
+        <div class="task-suggest-actions">
+          <button type="button" class="btn-secondary btn-xs ${isPromote ? "is-active" : ""}" data-task-suggest-open="promote" data-task-suggest-key="${escapeHtml(s.key)}">建为项目</button>
+          <button type="button" class="btn-secondary btn-xs ${isMerge ? "is-active" : ""}" data-task-suggest-open="merge" data-task-suggest-key="${escapeHtml(s.key)}" ${projectList.length ? "" : "disabled"}>并入已有</button>
+          <button type="button" class="btn-secondary btn-xs" data-task-suggest-dismiss="${escapeHtml(s.key)}">忽略</button>
+        </div>
+        ${formHtml}
+      </div>`;
+  }).join("");
 
   const renderNodes = (nodes) => nodes.map((node) => {
     const hasChildren = Boolean(node.children?.length);
     const isCollapsed = collapsedIds instanceof Set && collapsedIds.has(node.id);
     const isSelected = selected?.id === node.id;
-    const indentPx = Math.min(5, node.depth || 0) * 16;
+    const indentPx = (GROUP_LEVELS + Math.min(5, node.depth || 0)) * 16;
     const sessionCount = (node.threadIds || []).length;
     const subCount = node.childCount ? `${node.childDoneCount || 0}/${node.childCount}` : "";
     const stateCls = node.status === "done" ? "is-done" : (node.status === "dropped" ? "is-dropped" : (node.state === "running" ? "is-running" : (node.state === "waiting" ? "is-waiting" : "is-open")));
@@ -274,15 +437,83 @@ export function renderTaskTreeModalHtml({
     `;
   }).join("");
 
-  const treeHtml = roots.length
-    ? renderNodes(roots)
+  const renderedSuggestionKeys = new Set();
+  const groupCaret = (collapsed) => `<span class="task-tree-caret" aria-hidden="true">${collapsed ? "▸" : "▾"}</span>`;
+  const factories = roots.length ? groupTaskRootsByPlacement(roots) : [];
+  const renderGroups = (list) => list.map((factory) => {
+    const fKey = `f:${factory.id}`;
+    const fCollapsed = isCollapsedKey(fKey);
+    const factorySuggestions = !fCollapsed
+      ? (factory.id === "__workspace"
+          ? cleanSuggestions.filter((s) => s.kind === "cwd")
+          : (factory.id === "__misc" ? cleanSuggestions.filter((s) => s.kind !== "cwd") : []))
+      : [];
+    for (const s of factorySuggestions) renderedSuggestionKeys.add(s.key);
+    const suggestHtml = factorySuggestions.length
+      ? `<div class="task-suggest-box"><div class="task-suggest-box-head">高频方向建议（${factorySuggestions.length}）</div>${renderSuggestionCardsHtml(factorySuggestions)}</div>`
+      : "";
+    const projectsHtml = fCollapsed ? "" : factory.projects.map((project) => {
+      const pKey = `p:${project.key}`;
+      const pCollapsed = isCollapsedKey(pKey);
+      return `
+        <div class="task-tree-group is-project">
+          <button type="button" class="task-group-row is-project" style="padding-left:${8 + 16}px" data-task-toggle-collapse="${escapeHtml(pKey)}" aria-expanded="${pCollapsed ? "false" : "true"}" title="${escapeHtml(project.cwd || project.name)}">
+            ${groupCaret(pCollapsed)}
+            <span class="task-group-icon" aria-hidden="true">${iconSvg("folder", { size: 12 })}</span>
+            <span class="task-group-title">${escapeHtml(project.name)}</span>
+            <span class="task-tree-chip" title="进行中/全部任务">${project.open}/${project.total}</span>
+          </button>
+          ${pCollapsed ? "" : `<div class="task-tree-children">${renderNodes(project.roots)}</div>`}
+        </div>
+      `;
+    }).join("");
+    return `
+      <div class="task-tree-group is-factory">
+        <button type="button" class="task-group-row is-factory" style="padding-left:8px" data-task-toggle-collapse="${escapeHtml(fKey)}" aria-expanded="${fCollapsed ? "false" : "true"}">
+          ${groupCaret(fCollapsed)}
+          <span class="task-group-icon" aria-hidden="true">${iconSvg("layers", { size: 12 })}</span>
+          <span class="task-group-title">${escapeHtml(factory.name)}</span>
+          <span class="task-tree-chip" title="进行中/全部任务">${factory.open}/${factory.total}</span>
+        </button>
+        ${suggestHtml}
+        ${projectsHtml}
+      </div>
+    `;
+  }).join("");
+
+  const renderedFactoryIds = new Set(factories.map((f) => f.id));
+  const groupsHtml = roots.length
+    ? renderGroups(factories)
     : `<div class="empty-state">暂无匹配任务。点击右上角「+ 新建根任务」，或在任意会话中点「设为规划」/「关联会话」自动成树。</div>`;
+  const trailingSuggestions = cleanSuggestions.filter((s) => (
+    !renderedSuggestionKeys.has(s.key)
+    && (s.kind === "cwd" ? !renderedFactoryIds.has("__workspace") : !renderedFactoryIds.has("__misc"))
+  ));
+  const trailingSuggestHtml = trailingSuggestions.length
+    ? `<div class="task-suggest-box is-trailing"><div class="task-suggest-box-head">发现高频零散方向（${trailingSuggestions.length}）</div>${renderSuggestionCardsHtml(trailingSuggestions)}</div>`
+    : "";
+  const treeHtml = `${groupsHtml}${trailingSuggestHtml}`;
 
   let detailHtml = `<div class="empty-state">选择左侧任务查看规划、子任务、关联会话与过程时间线</div>`;
   if (selected) {
     const ancestors = getTaskAncestors(tasks, selected.id);
     const children = (tasks || []).filter((t) => t.parentId === selected.id);
-    const pathText = [...ancestors.map((a) => a.title), selected.title].join(" › ");
+    const placement = taskPlacementOf(selected);
+    const pathText = [placement.factoryName, placement.projectName, ...ancestors.map((a) => a.title), selected.title].filter(Boolean).join(" › ");
+    const isMainTask = !selected.parentId || !byId.has(selected.parentId);
+    const sourceLabel = PLACEMENT_SOURCE_LABELS[placement.source] || "";
+    const lockedTopicId = selected.topicLocked ? String(selected.topicId || "") : "";
+    const placementHtml = isMainTask
+      ? `
+        <label class="task-placement-row">
+          <span>归属项目</span>
+          <select data-task-set-topic="${escapeHtml(selected.id)}" ${projectList.length ? "" : "disabled"}>
+            <option value="" ${lockedTopicId ? "" : "selected"}>自动（按规则）${lockedTopicId ? "" : ` · ${escapeHtml(placement.projectName)}`}</option>
+            ${renderProjectOptionGroupsHtml(lockedTopicId)}
+          </select>
+          ${sourceLabel ? `<span class="task-muted">${escapeHtml(sourceLabel)}</span>` : ""}
+        </label>`
+      : `<div class="task-placement-row"><span>归属项目</span><span class="task-muted">${escapeHtml(placement.projectName)} · 跟随主任务</span></div>`;
     const sessions = (selected.threadIds || []).map((tid) => threadsById.get(tid) || { id: tid, title: tid, missing: true });
     const planTarget = selected.planRef?.threadId || selected.threadIds?.[0] || "";
     const availableToBind = bindPickerTaskId === selected.id
@@ -299,6 +530,7 @@ export function renderTaskTreeModalHtml({
           <span class="task-status-pill is-${escapeHtml(selected.status)}">${escapeHtml(taskStatusLabel(selected))}</span>
         </div>
         ${selected.goal ? `<p class="task-detail-goal">${escapeHtml(selected.goal)}</p>` : ""}
+        ${placementHtml}
         <div class="task-detail-actions">
           ${planTarget ? `<button type="button" class="btn-secondary btn-xs" data-task-jump-plan="${escapeHtml(selected.id)}">${iconSvg("pin", { size: 12 })}<span>${selected.planRef?.threadId ? "跳回原规划" : "打开源会话"}</span></button>` : ""}
           <button type="button" class="btn-secondary btn-xs" data-task-new-sibling="${escapeHtml(selected.id)}">+ 关联新会话</button>

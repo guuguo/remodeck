@@ -164,10 +164,25 @@ export function captureSpriteOverviewSnapshot(overview, threads = []) {
 export function buildSpriteOpeningBriefing(overview, threads = []) {
   const topics = overview?.domains?.flatMap((d) => d.topics || []) || [];
   const snap = captureSpriteOverviewSnapshot(overview, threads);
-  // Same order as the park tour: oldest open work order of the type first.
+  const cardsOf = (tp, type) => (tp?.assistantSignals?.cards || []).filter((c) => c.type === type);
+  // Alerts and ruins stay oldest-first; harvest highlights the newest completion first.
   const firstWith = (type) => {
-    const since = (tp) => Math.min(...(tp.assistantSignals?.cards || []).filter((c) => c.type === type).map((c) => Date.parse(c.since) || Infinity), Infinity);
-    return topics.filter((tp) => tp.assistantSignals?.counts?.[type] > 0).sort((a, b) => since(a) - since(b))[0];
+    const matched = topics.filter((tp) => tp.assistantSignals?.counts?.[type] > 0);
+    if (type === "harvest") {
+      const latest = (tp) => Math.max(0, ...cardsOf(tp, "harvest").map((c) => Date.parse(c.since) || 0));
+      return matched.sort((a, b) => latest(b) - latest(a))[0];
+    }
+    const earliest = (tp) => Math.min(...cardsOf(tp, type).map((c) => Date.parse(c.since) || Infinity), Infinity);
+    return matched.sort((a, b) => earliest(a) - earliest(b))[0];
+  };
+  const pickCard = (tp, type) => {
+    const cards = cardsOf(tp, type);
+    if (!cards.length) return null;
+    return [...cards].sort((a, b) => (
+      type === "harvest"
+        ? (Date.parse(b.since) || 0) - (Date.parse(a.since) || 0)
+        : (Date.parse(a.since) || Infinity) - (Date.parse(b.since) || Infinity)
+    ))[0];
   };
   const alert = firstWith("alert");
   const harvest = firstWith("harvest") || topics.find((tp) => tp.pipeline?.readyToHarvest);
@@ -176,13 +191,26 @@ export function buildSpriteOpeningBriefing(overview, threads = []) {
   const pending = snap && [...snap.pendingByThread.values()][0];
   const topic = alert || (pending && topics.find((tp) => tp.activeThreads?.some((th) => th.id === pending.id))) || harvest || ruin || oldest;
   const tone = alert || pending ? "urgent" : harvest ? "coin" : ruin ? "worry" : "idle";
+  let briefKey = "";
+  if (alert) {
+    const card = pickCard(alert, "alert");
+    briefKey = card ? `alert:${card.id}:${card.since || ""}` : `alert:${alert.id}`;
+  } else if (pending) {
+    briefKey = `pending:${pending.id}`;
+  } else if (harvest) {
+    const card = pickCard(harvest, "harvest");
+    briefKey = card ? `harvest:${card.id}:${card.since || ""}` : `harvest:${harvest.id}`;
+  } else if (ruin) {
+    const card = pickCard(ruin, "ruin");
+    briefKey = card ? `ruin:${card.id}:${card.since || ""}` : `ruin:${ruin.id}`;
+  }
   const text = alert || pending
     ? t("{name}还在等你拍板，先给它一句话？", { name: topic?.name || pending.topicName })
     : harvest ? t("{name}有菜可收，先验一下这轮产出？", { name: harvest.name })
       : ruin ? t("{name}上次停下还没收尾，接着做还是先搁着？", { name: ruin.name })
       : oldest ? t("园子很太平，最久没动的是{name}，去看看？", { name: oldest.name })
         : t("园区暂时没有工单，等产线有动静我再报。");
-  return { tone, text, spokenText: text, chips: topic ? [{ kind: "topic", id: topic.id, label: t("去看看") }] : [],
+  return { tone, text, spokenText: text, briefKey, chips: topic ? [{ kind: "topic", id: topic.id, label: t("去看看") }] : [],
     stats: snap ? t("{count} 名 AI 员工正在运转", { count: snap.liveThreadIds.size }) : "" };
 }
 
@@ -315,27 +343,57 @@ export function buildSpriteContext(topic, overview) {
   };
 }
 
+export function resolveTopicSignalNavigation(topic, { type = "", recentCompletedByThread = null } = {}) {
+  if (!topic?.id) return null;
+  const normalizedType = String(type || "").trim();
+  const seen = new Set();
+  const candidateThreadIds = [];
+  const pushThreadId = (id) => {
+    const clean = String(id || "").trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    candidateThreadIds.push(clean);
+  };
+
+  const cards = Array.isArray(topic.assistantSignals?.cards) ? topic.assistantSignals.cards : [];
+  for (const card of cards) {
+    if (normalizedType && card?.type !== normalizedType) continue;
+    if (card?.threadId) pushThreadId(card.threadId);
+  }
+
+  if (!candidateThreadIds.length) {
+    const activeThreads = Array.isArray(topic.activeThreads) ? topic.activeThreads : [];
+    if (normalizedType === "alert") {
+      for (const th of activeThreads) {
+        if (!th?.isSlice && (th?.pendingCount || 0) > 0) pushThreadId(th.id);
+      }
+    } else if (normalizedType === "harvest") {
+      const hasCompleted = (id) => {
+        if (!id || !recentCompletedByThread) return false;
+        if (typeof recentCompletedByThread.has === "function") return recentCompletedByThread.has(id);
+        return Boolean(recentCompletedByThread[id]);
+      };
+      for (const th of activeThreads) {
+        if (!th?.isSlice && hasCompleted(th?.id)) pushThreadId(th.id);
+      }
+    } else if (!normalizedType) {
+      for (const th of activeThreads) {
+        if (!th?.isSlice && !th?.archived) pushThreadId(th.id);
+      }
+    }
+  }
+
+  if (candidateThreadIds.length === 1) {
+    return { kind: "thread", threadId: candidateThreadIds[0], topicId: topic.id };
+  }
+  return { kind: "topic", topicId: topic.id };
+}
+
 function renderSources(sources = []) {
   return sources.map((source) => source.threadId
     ? renderSpriteChipHtml({ kind: "thread", id: source.threadId, label: source.label })
     : source.topicId ? renderSpriteChipHtml({ kind: "topic", id: source.topicId, label: source.label })
       : `<span class="sprite-source-label">${escapeHtml(source.label)}</span>`).join("");
-}
-
-export function renderSpriteWorkCard(card, { busy = false, continueMessage } = {}) {
-  const retry = (card.actions || []).includes("retry");
-  const action = retry ? "retry" : card.type === "harvest" ? "harvest" : card.threadId ? "continue" : "";
-  const message = continueMessage ?? t("接着上次停下的地方继续：{line}", { line: card.line });
-  const button = (type, label) => `<button type="button" data-sprite-card-id="${escapeHtml(card.id)}" data-sprite-card-action="${type}" ${busy ? "disabled" : ""}>${t(label)}</button>`;
-  const tags = [card.ticketId ? `<span class="sprite-card-tag is-ticket">${t("任务")}</span>` : "", card.originLabel ? `<span class="sprite-card-tag">${escapeHtml(card.originLabel)}</span>` : ""].join("");
-  const ticket = card.ticketId ? `${card.goal ? `<p class="sprite-card-goal">${t("目标")}：${escapeHtml(card.goal)}</p>` : ""}${card.criteria?.length
-    ? `<ol class="sprite-card-criteria">${card.criteria.map((c) => `<li>${escapeHtml(c)}</li>`).join("")}</ol>` : `<p class="sprite-card-goal is-muted">${t("还没定验收标准")}</p>`}` : "";
-  const primary = action === "retry" ? button("retry", "重试") : action === "harvest" ? button("harvest", "收菜") : action === "continue" ? button("send_continue", "续做") : "";
-  return `<article class="sprite-work-card"><div class="sprite-card-head"><strong>${escapeHtml(card.title)}</strong>${tags}</div><p>${escapeHtml(card.line)}</p>${ticket}
-    <div class="sprite-msg-chips">${renderSources(card.sources)}</div>
-    ${action === "continue" ? `<textarea data-sprite-continue-message="${escapeHtml(card.id)}" aria-label="${t("续做语")}">${escapeHtml(message)}</textarea>` : ""}
-    <div class="sprite-card-actions">${primary}${button("snooze", "稍后")}${retry ? "" : button("park", "搁置")}
-${retry ? "" : button("done", "完成")}${!retry && !card.ticketId && card.threadId ? button("pin", "钉成任务") : ""}<button type="button" class="sprite-card-quiet" data-sprite-card-id="${escapeHtml(card.id)}" data-sprite-card-action="dismiss" ${busy ? "disabled" : ""}>${t(card.ticketId ? "放弃任务" : "不用提醒")}</button></div></article>`;
 }
 
 function buildSpriteTaskTreeFallback(tickets = []) {
@@ -363,7 +421,7 @@ function buildSpriteTaskTreeFallback(tickets = []) {
 export function buildSpriteTicketReply(overview) {
   const tickets = Array.isArray(overview?.assistantTickets) ? overview.assistantTickets : [];
   if (!tickets.length) {
-    return { tone: "idle", text: t("还没有任务。在会话顶栏「更多」里点「钉成任务」，或在提醒卡上点「钉成任务」。"), spokenText: t("还没有任务。"), actions: [] };
+    return { tone: "idle", text: t("还没有任务。在会话顶栏「更多」里点「钉成任务」。"), spokenText: t("还没有任务。"), actions: [] };
   }
   const treeFlat = buildSpriteTaskTreeFallback(tickets);
   const lines = treeFlat.slice(0, 8).map((tk, i) => {
@@ -389,7 +447,7 @@ export function buildSpriteTopicBriefing(topic, nowSec = Math.floor(Date.now() /
   const older = topic.archivedThreads || [];
   const liveCount = active.filter((t) => t.live).length;
   const staleCount = [...active, ...older].filter((t) => {
-    if (t.live || (t.pendingCount || 0) > 0 || t.pinned || t.goalState?.active) return false;
+    if (t.live || (t.pendingCount || 0) > 0 || t.pinned || t.followUp || t.goalState?.active) return false;
     const u = Number(t.updatedAt) > 1e11 ? Math.floor(Number(t.updatedAt) / 1000) : Number(t.updatedAt || 0);
     return !u || (nowSec - u) >= 3 * 86400;
   }).length;
@@ -1192,8 +1250,6 @@ export function renderSpriteAssistantHtml(spriteState = {}, {
             ${busy ? `<div class="sprite-fs-thinking is-popover" role="status"><span class="sprite-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="sprite-thinking-text">${escapeHtml(thinkingLabel || "小精灵正在思考…")}</span><button type="button" class="sprite-thinking-stop" data-sprite-action="abort-ask">${t("停止")}</button></div>` : ""}
           </div>
 
-          ${spriteState.tour ? `<nav class="sprite-tour-controls"><strong>${escapeHtml(spriteState.tour.stops[spriteState.tour.index]?.topicTitle || "")}</strong><button data-sprite-action="tour-next">${t("下一站")}</button><button data-sprite-action="tour-skip">${t("跳过")}</button><button data-sprite-action="tour-end">${t("结束")}</button></nav>` : ""}
-          <div class="sprite-work-cards">${(spriteState.cards || []).map((card) => renderSpriteWorkCard(card, { ...spriteState, continueMessage: spriteState.continueDrafts?.[card.id] })).join("")}</div>
           ${renderPendingProposalCardHtml(pendingProposal, busy)}
           ${renderPendingReorgCardHtml(pendingReorg, busy)}
           ${renderPendingArchiveCardHtml(pendingArchive, busy)}
@@ -1320,10 +1376,8 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
         </div>
       </div>
 
-      ${(spriteState.tour || spriteState.cards?.length || hasPendingCard) ? `
+      ${hasPendingCard ? `
         <div class="sprite-fs-cards">
-          ${spriteState.tour ? `<nav class="sprite-tour-controls"><strong>${escapeHtml(spriteState.tour.stops[spriteState.tour.index]?.topicTitle || "")}</strong><button data-sprite-action="tour-next">${t("下一站")}</button><button data-sprite-action="tour-skip">${t("跳过")}</button><button data-sprite-action="tour-end">${t("结束")}</button></nav>` : ""}
-          <div class="sprite-work-cards">${(spriteState.cards || []).map((card) => renderSpriteWorkCard(card, { ...spriteState, continueMessage: spriteState.continueDrafts?.[card.id] })).join("")}</div>
           ${renderPendingProposalCardHtml(pendingProposal, busy)}
           ${renderPendingReorgCardHtml(pendingReorg, busy)}
           ${renderPendingArchiveCardHtml(pendingArchive, busy)}

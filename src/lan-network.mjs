@@ -24,6 +24,7 @@ function classifyIpv4Rank(ip) {
   if (a === 0 || a === 127) return -1;
   if (a === 169 && b === 254) return -1; // Link-local IPv4
   if (a === 100 && b >= 64 && b <= 127) return -1; // CGNAT / Tailscale
+  if (a === 198 && (b === 18 || b === 19)) return -1; // RFC 2544 / Clash Fake-IP TUN
   if (a === 192 && b === 168) return 0;
   if (a === 10) return 1;
   if (a === 172 && b >= 16 && b <= 31) return 2;

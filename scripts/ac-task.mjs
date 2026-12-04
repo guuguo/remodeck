@@ -4,13 +4,15 @@
  *
  *   remodeck task list [--status open|done|dropped|all] [--topic <id>] [--flat] [--json]
  *   remodeck task show <id> [--limit 20] [--json]
- *   remodeck task new "<标题>" [--parent <id>] [--goal "..."] [--criteria "c1;c2"] [--topic <id>] [--cwd <path>]
+ *   remodeck task new "<标题>" [--parent <id>] [--goal "..."] [--criteria "c1;c2"] [--topic <id>] [--cwd <path>] [--thread <id>]
+ *                     (新建根任务默认自动采集当前非散落工作目录与 AGENT_CONTROL_THREAD_ID)
  *   remodeck task log <id> "<进展内容>" [--thread <id>]
  *   remodeck task done <id> | drop <id> | reopen <id>
  *   remodeck task bind <id> <threadId> | unbind <id> <threadId>
  */
 import { readFile } from "node:fs/promises";
 import { defaultDataDir } from "../src/instance-identity.mjs";
+import { isLooseTaskCwd } from "../src/task-placement.mjs";
 import { buildTaskTree, flattenTaskTree, TaskStore } from "../src/task-store.mjs";
 
 const VALUE_FLAGS = new Set(["status", "topic", "cwd", "parent", "goal", "criteria", "thread", "limit", "url", "data-dir"]);
@@ -159,13 +161,21 @@ async function main() {
     case "new": {
       const title = pos.join(" ").trim();
       if (!title) throw new Error("用法：remodeck task new <标题> [--parent <id>] [--goal ...] [--criteria ...]");
+      const parentId = flags.parent || "";
+      let cwd = flags.cwd || "";
+      if (!cwd && !parentId && !flags["no-cwd"]) {
+        const autoCwd = process.cwd();
+        if (!isLooseTaskCwd(autoCwd)) cwd = autoCwd;
+      }
+      const threadId = flags.thread || process.env.AGENT_CONTROL_THREAD_ID || "";
       const payload = {
         title,
-        parentId: flags.parent || "",
+        parentId,
         goal: flags.goal || "",
         ...(flags.criteria ? { criteria: flags.criteria } : {}),
         topicId: flags.topic || "",
-        cwd: flags.cwd || "",
+        cwd,
+        ...(threadId ? { threadIds: [threadId] } : {}),
       };
       const viaApi = await tryApi(apiUrl, "/api/tasks", { method: "POST", body: payload });
       if (viaApi?.task) {

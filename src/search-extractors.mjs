@@ -19,10 +19,11 @@ import {
 import { decodeWorkspaceUri } from "./providers/antigravity-history.mjs";
 import { decodeSlugFallback } from "./providers/claude-history.mjs";
 import { decodeGrokCwdSlug, parseGrokTimestampSeconds, stripGrokInjectedUserInfo } from "./providers/grok-history.mjs";
+import { listZCodeSqliteSessions, readZCodeSqliteThread, resolveZCodeDbPath, resolveZCodeHome } from "./providers/zcode-history.mjs";
 
 export const MAX_MESSAGE_CHARS = 4000;
 export const MAX_MESSAGES_PER_THREAD = 200;
-export const SEARCH_INDEX_SCHEMA_VERSION = 1;
+export const SEARCH_INDEX_SCHEMA_VERSION = 2;
 
 const MAX_RAW_JSONL_LINE_CHARS = 4 * 1024 * 1024;
 const HEAD_MESSAGE_KEEP = 20;
@@ -922,7 +923,7 @@ export async function scanGrokProfileFiles(profile) {
   return descriptors;
 }
 
-function extractQoderTurnMessages(thread) {
+function extractTurnsMessages(thread) {
   const messages = [];
   for (const turn of Array.isArray(thread?.turns) ? thread.turns : []) {
     const turnTs = Number(turn?.completedAt || turn?.startedAt || thread?.updatedAt) || 0;
@@ -943,15 +944,49 @@ function extractQoderTurnMessages(thread) {
   return capThreadMessages(messages);
 }
 
-export async function scanQoderThreads(dataDir, profile = { profileId: "default", profileLabel: "Qoder CLI" }) {
-  const cleanDir = String(dataDir || "").trim();
-  if (!cleanDir) return [];
-  const qoderPath = resolve(cleanDir, "qoder-threads.json");
-  const info = await statFileSafe(qoderPath);
+export async function scanZCodeProfileSessions(profile = { profileId: "default", profileLabel: "ZCode CLI" }) {
+  const zcodeHome = String(profile?.home || "").trim() || resolveZCodeHome();
+  const dbPath = resolveZCodeDbPath(zcodeHome);
+  const info = await statFileSafe(dbPath);
+  if (!info) return [];
+  const sessions = listZCodeSqliteSessions(zcodeHome, { limit: 500 });
+  const descriptors = [];
+  for (const session of sessions) {
+    const rawId = String(session?.rawId || session?.id || "").trim();
+    if (!rawId) continue;
+    const cwd = String(session?.cwd || "").trim() || os.homedir();
+    const preview = cleanPreviewText(session?.preview || "", 120);
+    const title = displayThreadTitle({ ...session, preview });
+    if (isInternalVoiceCallThread({ cwd, title, preview })) continue;
+    descriptors.push({
+      threadId: formatCompositeThreadId("zcode", profile.profileId || "default", rawId),
+      provider: "zcode",
+      profileId: profile.profileId || "default",
+      profileLabel: profile.profileLabel || "ZCode CLI",
+      rawId,
+      zcodeHome,
+      title,
+      preview,
+      cwd,
+      createdAt: Number(session?.createdAt) || 0,
+      updatedAt: Number(session?.updatedAt) || 0,
+      archived: Boolean(session?.archived),
+      sourcePath: `${dbPath}#${rawId}`,
+      mtimeMs: Number(info.mtimeMs) || 0,
+      fileSize: Number(info.size) || 0,
+    });
+  }
+  return descriptors;
+}
+
+export async function scanMirroredJsonThreads(filePath, provider, profile = {}) {
+  const cleanPath = String(filePath || "").trim();
+  if (!cleanPath) return [];
+  const info = await statFileSafe(cleanPath);
   if (!info) return [];
   let parsed;
   try {
-    parsed = JSON.parse(await readFile(qoderPath, "utf8"));
+    parsed = JSON.parse(await readFile(cleanPath, "utf8"));
   } catch {
     return [];
   }
@@ -965,10 +1000,10 @@ export async function scanQoderThreads(dataDir, profile = { profileId: "default"
     const title = displayThreadTitle({ ...thread, preview });
     if (isInternalVoiceCallThread({ cwd, title, preview })) continue;
     descriptors.push({
-      threadId: formatCompositeThreadId("qoder", profile.profileId || "default", rawId),
-      provider: "qoder",
+      threadId: formatCompositeThreadId(provider, profile.profileId || "default", rawId),
+      provider,
       profileId: profile.profileId || "default",
-      profileLabel: profile.profileLabel || "Qoder CLI",
+      profileLabel: profile.profileLabel || provider,
       rawId,
       title,
       preview,
@@ -976,18 +1011,27 @@ export async function scanQoderThreads(dataDir, profile = { profileId: "default"
       createdAt: Number(thread?.createdAt) || 0,
       updatedAt: Number(thread?.updatedAt) || 0,
       archived: Boolean(thread?.archived),
-      sourcePath: `${qoderPath}#${rawId}`,
+      sourcePath: `${cleanPath}#${rawId}`,
       mtimeMs: Number(info.mtimeMs) || 0,
       fileSize: Number(info.size) || 0,
-      inlineMessages: extractQoderTurnMessages(thread),
+      inlineMessages: extractTurnsMessages(thread),
     });
   }
   return descriptors;
 }
 
+export async function scanQoderThreads(dataDir, profile = { profileId: "default", profileLabel: "Qoder CLI" }) {
+  const cleanDir = String(dataDir || "").trim();
+  if (!cleanDir) return [];
+  return scanMirroredJsonThreads(resolve(cleanDir, "qoder-threads.json"), "qoder", {
+    profileLabel: "Qoder CLI",
+    ...profile,
+  });
+}
+
 export async function extractMessagesForDescriptor(desc) {
   if (!desc) return { skip: true, messages: [] };
-  if (desc.provider === "qoder") {
+  if (desc.provider === "qoder" || Array.isArray(desc.inlineMessages)) {
     return {
       skip: false,
       title: desc.title,
@@ -996,6 +1040,30 @@ export async function extractMessagesForDescriptor(desc) {
       createdAt: desc.createdAt,
       updatedAt: desc.updatedAt,
       messages: Array.isArray(desc.inlineMessages) ? desc.inlineMessages : [],
+    };
+  }
+  if (desc.provider === "zcode") {
+    const zcodeHome = desc.zcodeHome || (desc.sourcePath ? resolve(dirname(desc.sourcePath.split("#")[0]), "..", "..") : "");
+    const thread = readZCodeSqliteThread(zcodeHome, desc.rawId);
+    if (!thread) {
+      return {
+        skip: false,
+        title: desc.title,
+        preview: desc.preview,
+        cwd: desc.cwd,
+        createdAt: desc.createdAt,
+        updatedAt: desc.updatedAt,
+        messages: [],
+      };
+    }
+    return {
+      skip: false,
+      title: desc.title || displayThreadTitle(thread),
+      preview: thread.preview || desc.preview,
+      cwd: thread.cwd || desc.cwd,
+      createdAt: thread.createdAt || desc.createdAt,
+      updatedAt: Math.max(desc.updatedAt || 0, thread.updatedAt || 0),
+      messages: extractTurnsMessages(thread),
     };
   }
   if (desc.provider === "codex") {
@@ -1193,6 +1261,16 @@ export async function findSingleThreadDescriptor(profile, rawId, dataDir = "") {
     const all = await scanQoderThreads(dataDir || profile.dataDir, profile);
     return all.find((item) => item.rawId === cleanId) || null;
   }
+  if (profile.provider === "zcode") {
+    const all = await scanZCodeProfileSessions(profile);
+    return all.find((item) => item.rawId === cleanId) || null;
+  }
+  const acpThreadsFile = profile.threadsFile
+    || ((dataDir || profile.dataDir) ? resolve(dataDir || profile.dataDir, `acp-threads-${profile.provider}.json`) : "");
+  if (acpThreadsFile) {
+    const all = await scanMirroredJsonThreads(acpThreadsFile, profile.provider, profile);
+    return all.find((item) => item.rawId === cleanId) || null;
+  }
   return null;
 }
 
@@ -1212,6 +1290,14 @@ export async function scanAllProfileDescriptors(profiles = [], dataDir = "") {
       list = await scanGrokProfileFiles(profile);
     } else if (profile.provider === "qoder") {
       list = await scanQoderThreads(dataDir || profile.dataDir, profile);
+    } else if (profile.provider === "zcode") {
+      list = await scanZCodeProfileSessions(profile);
+    } else {
+      const acpThreadsFile = profile.threadsFile
+        || ((dataDir || profile.dataDir) ? resolve(dataDir || profile.dataDir, `acp-threads-${profile.provider}.json`) : "");
+      if (acpThreadsFile) {
+        list = await scanMirroredJsonThreads(acpThreadsFile, profile.provider, profile);
+      }
     }
     for (const item of list) {
       if (!item?.threadId || seenThreadIds.has(item.threadId)) continue;

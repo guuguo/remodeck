@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, open, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { MemoryVault, defaultVaultPath, formatMemoryBriefForPrompt, resolveVaultPath } from "./memory-vault.mjs";
@@ -8,9 +8,11 @@ import { basename, extname, isAbsolute, relative, resolve } from "node:path";
 import {
   formatCompositeThreadId,
   formatProfileKey,
+  getProviderLabel,
   parseCompositeThreadId,
   PROVIDER_LABELS,
   PROVIDERS,
+  registerDynamicProvider,
 } from "./composite-id.mjs";
 import {
   ALLOWED_PREVIEW_IMAGE_MIMES,
@@ -26,8 +28,11 @@ import { ForkStore, buildForkContextPrompt, stripForkContextPrefix } from "./for
 import { createManagedProfile, deleteManagedProfile } from "./managed-profiles.mjs";
 import { isInternalSubagentThread, isInternalVoiceCallThread } from "./thread-access.mjs";
 import { defaultDataDir } from "./instance-identity.mjs";
+import { discoverAutoAcpSpecs } from "./providers/generic-acp-catalog.mjs";
+import { GenericAcpProvider } from "./providers/generic-acp-provider.mjs";
 import { CliMaintenanceManager } from "./providers/cli-maintenance.mjs";
 import { QoderProvider } from "./providers/qoder-provider.mjs";
+import { ZCodeProvider } from "./providers/zcode-provider.mjs";
 import { isTurboPermissionMode, normalizePermissionMode } from "./permissions.mjs";
 import { isSubpathOrEqual, isUserHomePath, resolveUserHome } from "./platform.mjs";
 import { readClaudeDesktopSessionsMeta } from "./providers/profile-discovery.mjs";
@@ -47,6 +52,7 @@ import {
 import { createQueuedTurnQueue, queuedTurnsPath } from "./queued-turns.mjs";
 import { SearchIndexService, splitSearchTerms } from "./search-index.mjs";
 import { createThreadMetaStore, normalizeProjectCwd, threadMetaPath } from "./thread-meta-store.mjs";
+import { cleanFollowUpNote } from "./thread-followup.mjs";
 import { DEFAULT_THREAD_TOOL_TEXT_CHARS, stripPromptNoise, truncateToolTextForRead } from "./thread-display.mjs";
 import {
   isCanonicalDomainTitle,
@@ -473,6 +479,126 @@ function inlinePartPayloadLength(part) {
   return 0;
 }
 
+const DEFAULT_INLINE_IMAGE_OFFLOAD_MIN_CHARS = 16 * 1024;
+const INLINE_IMAGE_EXT_BY_SUBTYPE = {
+  png: ".png",
+  jpg: ".jpg",
+  jpeg: ".jpg",
+  webp: ".webp",
+  gif: ".gif",
+};
+
+function extractInlineImageForOffload(part) {
+  if (!part || typeof part !== "object") return null;
+  const rawUrl = (typeof part.url === "string" && part.url)
+    || (typeof part.image_url === "string" && part.image_url)
+    || (typeof part.image_url?.url === "string" && part.image_url.url)
+    || (typeof part.data === "string" && /^data:image\//i.test(part.data) ? part.data : "");
+  if (rawUrl) {
+    const match = rawUrl.match(/^data:image\/(png|jpe?g|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (!match) return null;
+    const ext = INLINE_IMAGE_EXT_BY_SUBTYPE[match[1].toLowerCase()];
+    if (!ext) return null;
+    return { ext, base64: match[2], payloadLen: rawUrl.length };
+  }
+  if (part.source?.type === "base64" && typeof part.source.data === "string") {
+    const media = String(part.source.media_type || "").match(/^image\/(png|jpe?g|webp|gif)$/i);
+    const ext = media ? INLINE_IMAGE_EXT_BY_SUBTYPE[media[1].toLowerCase()] : "";
+    if (!ext) return null;
+    return { ext, base64: part.source.data, payloadLen: part.source.data.length };
+  }
+  return null;
+}
+
+/**
+ * Persist large inline data:image/* attachments under a per-thread preview cache
+ * and replace them with localImage refs so initial /api/thread reads stay tiny and lazy-load thumbnails.
+ */
+export async function offloadOversizedThreadInlineImages(thread, {
+  cacheDir = "",
+  threadKey = "",
+  minDataUrlChars = DEFAULT_INLINE_IMAGE_OFFLOAD_MIN_CHARS,
+  maxSingleDataUrlChars = DEFAULT_THREAD_SINGLE_IMAGE_CHARS,
+} = {}) {
+  if (!thread || typeof thread !== "object" || !cacheDir || !Array.isArray(thread.turns) || !thread.turns.length) {
+    return thread;
+  }
+  const scopeHash = createHash("sha256")
+    .update(String(threadKey || thread.id || "thread"))
+    .digest("hex")
+    .slice(0, 16);
+  const threadDir = resolve(cacheDir, "inline", scopeHash);
+  let dirReady = false;
+
+  const offloadPartArray = async (parts) => {
+    if (!Array.isArray(parts) || !parts.length) return { changed: false, parts };
+    let changed = false;
+    const nextParts = [...parts];
+    for (let idx = 0; idx < nextParts.length; idx += 1) {
+      const part = nextParts[idx];
+      const candidate = extractInlineImageForOffload(part);
+      if (!candidate) continue;
+      if (candidate.payloadLen < minDataUrlChars || candidate.payloadLen > maxSingleDataUrlChars) continue;
+      const bytes = Buffer.from(candidate.base64, "base64");
+      if (!bytes.length || bytes.length > MAX_PREVIEW_IMAGE_BYTES) continue;
+      if (!hasValidImageMagic(bytes.subarray(0, 12), candidate.ext)) continue;
+
+      const digest = createHash("sha256").update(bytes).digest("hex").slice(0, 24);
+      const filePath = resolve(threadDir, `inline-${digest}${candidate.ext}`);
+      const exists = await stat(filePath).then((st) => st.isFile()).catch(() => false);
+      if (!exists) {
+        if (!dirReady) {
+          await mkdir(threadDir, { recursive: true, mode: 0o700 });
+          dirReady = true;
+        }
+        await writeFile(filePath, bytes, { mode: 0o600 });
+      }
+      nextParts[idx] = {
+        type: "localImage",
+        path: filePath,
+        name: String(part?.name || "").trim() || "图片",
+      };
+      changed = true;
+    }
+    return { changed, parts: changed ? nextParts : parts };
+  };
+
+  let turnsChanged = false;
+  const nextTurns = [...thread.turns];
+  for (let tIdx = 0; tIdx < nextTurns.length; tIdx += 1) {
+    const turn = nextTurns[tIdx];
+    if (!turn || !Array.isArray(turn.items) || !turn.items.length) continue;
+    let itemsChanged = false;
+    const nextItems = [...turn.items];
+    for (let iIdx = 0; iIdx < nextItems.length; iIdx += 1) {
+      const item = nextItems[iIdx];
+      if (!item || typeof item !== "object") continue;
+      let nextItem = null;
+      if (Array.isArray(item.content)) {
+        const res = await offloadPartArray(item.content);
+        if (res.changed) {
+          nextItem = { ...item, content: res.parts };
+        }
+      }
+      if (item.result && typeof item.result === "object" && Array.isArray(item.result.content)) {
+        const res = await offloadPartArray(item.result.content);
+        if (res.changed) {
+          nextItem = { ...(nextItem || item), result: { ...item.result, content: res.parts } };
+        }
+      }
+      if (nextItem) {
+        nextItems[iIdx] = nextItem;
+        itemsChanged = true;
+      }
+    }
+    if (itemsChanged) {
+      nextTurns[tIdx] = { ...turn, items: nextItems };
+      turnsChanged = true;
+    }
+  }
+  return turnsChanged ? { ...thread, turns: nextTurns } : thread;
+}
+
 export function capOversizedThreadInlineImages(thread, {
   maxSingleDataUrlChars = DEFAULT_THREAD_SINGLE_IMAGE_CHARS,
   maxTotalDataUrlChars = DEFAULT_THREAD_TOTAL_IMAGE_CHARS,
@@ -540,35 +666,72 @@ export function capOversizedThreadInlineImages(thread, {
   return turnsChanged ? { ...thread, turns: nextTurns } : thread;
 }
 
+const DEFAULT_THREAD_TOTAL_TOOL_TEXT_CHARS = 384 * 1024;
+const DEFAULT_THREAD_OVERFLOW_TOOL_TEXT_CHARS = 240;
+
 /**
  * Cap oversized tool-call payloads on initial/summary thread reads (detail !== "full")
  * so megabyte-scale MCP/command outputs or JSON-wrapped base64 images don't bloat /api/thread.
  */
 export function capOversizedThreadToolOutputs(thread, {
   maxToolTextChars = DEFAULT_THREAD_TOOL_TEXT_CHARS,
+  maxTotalToolTextChars = DEFAULT_THREAD_TOTAL_TOOL_TEXT_CHARS,
+  overflowToolTextChars = DEFAULT_THREAD_OVERFLOW_TOOL_TEXT_CHARS,
 } = {}) {
   if (!thread || typeof thread !== "object" || !Array.isArray(thread.turns) || !thread.turns.length) {
     return thread;
   }
+  const perItemLimit = Math.max(1, Number(maxToolTextChars) || DEFAULT_THREAD_TOOL_TEXT_CHARS);
+  let remainingTotal = Number.isFinite(maxTotalToolTextChars) && maxTotalToolTextChars > 0
+    ? Number(maxTotalToolTextChars)
+    : Infinity;
+  const overflowLimit = Math.min(
+    perItemLimit,
+    Math.max(1, Number(overflowToolTextChars) || DEFAULT_THREAD_OVERFLOW_TOOL_TEXT_CHARS),
+  );
+
+  const capText = (str) => {
+    let next = str.length > perItemLimit ? truncateToolTextForRead(str, perItemLimit) : str;
+    if (remainingTotal < Infinity) {
+      if (next.length <= remainingTotal) {
+        remainingTotal -= next.length;
+      } else {
+        const allow = Math.max(overflowLimit, remainingTotal);
+        remainingTotal = 0;
+        if (next.length > allow) {
+          next = truncateToolTextForRead(next, allow);
+        }
+      }
+    }
+    return next;
+  };
+
   let turnsChanged = false;
-  const nextTurns = thread.turns.map((turn) => {
-    if (!turn || !Array.isArray(turn.items) || !turn.items.length) return turn;
+  const nextTurns = [...thread.turns];
+  // Walk newest-to-oldest so recent tool calls keep full previews when total budget runs out.
+  for (let tIdx = nextTurns.length - 1; tIdx >= 0; tIdx -= 1) {
+    const turn = nextTurns[tIdx];
+    if (!turn || !Array.isArray(turn.items) || !turn.items.length) continue;
     let itemsChanged = false;
-    const nextItems = turn.items.map((item) => {
-      if (!item || typeof item !== "object") return item;
+    const nextItems = [...turn.items];
+    for (let iIdx = nextItems.length - 1; iIdx >= 0; iIdx -= 1) {
+      const item = nextItems[iIdx];
+      if (!item || typeof item !== "object") continue;
       if (item.type !== "mcpToolCall" && item.type !== "commandExecution" && item.type !== "fileChange") {
-        return item;
+        continue;
       }
       let nextItem = null;
       const ensureItem = () => {
         if (!nextItem) nextItem = { ...item };
         return nextItem;
       };
-      if (typeof item.aggregatedOutput === "string" && item.aggregatedOutput.length > maxToolTextChars) {
-        ensureItem().aggregatedOutput = truncateToolTextForRead(item.aggregatedOutput, maxToolTextChars);
+      if (typeof item.aggregatedOutput === "string") {
+        const capped = capText(item.aggregatedOutput);
+        if (capped !== item.aggregatedOutput) ensureItem().aggregatedOutput = capped;
       }
-      if (typeof item.output === "string" && item.output.length > maxToolTextChars) {
-        ensureItem().output = truncateToolTextForRead(item.output, maxToolTextChars);
+      if (typeof item.output === "string") {
+        const capped = capText(item.output);
+        if (capped !== item.output) ensureItem().output = capped;
       }
       if (item.result && typeof item.result === "object") {
         let nextResult = null;
@@ -576,23 +739,30 @@ export function capOversizedThreadToolOutputs(thread, {
           if (!nextResult) nextResult = { ...item.result };
           return nextResult;
         };
-        if (typeof item.result.output === "string" && item.result.output.length > maxToolTextChars) {
-          ensureResult().output = truncateToolTextForRead(item.result.output, maxToolTextChars);
+        if (typeof item.result.output === "string") {
+          const capped = capText(item.result.output);
+          if (capped !== item.result.output) ensureResult().output = capped;
         }
         if (Array.isArray(item.result.content)) {
           let contentChanged = false;
-          const nextContent = item.result.content.map((part) => {
-            if (!part || typeof part !== "object") return part;
-            if (typeof part.text === "string" && part.text.length > maxToolTextChars) {
-              contentChanged = true;
-              return { ...part, text: truncateToolTextForRead(part.text, maxToolTextChars) };
+          const nextContent = [...item.result.content];
+          for (let cIdx = nextContent.length - 1; cIdx >= 0; cIdx -= 1) {
+            const part = nextContent[cIdx];
+            if (!part || typeof part !== "object") continue;
+            let nextPart = null;
+            if (typeof part.text === "string") {
+              const capped = capText(part.text);
+              if (capped !== part.text) nextPart = { ...part, text: capped };
             }
-            if (typeof part.content === "string" && part.content.length > maxToolTextChars) {
-              contentChanged = true;
-              return { ...part, content: truncateToolTextForRead(part.content, maxToolTextChars) };
+            if (typeof part.content === "string") {
+              const capped = capText(part.content);
+              if (capped !== part.content) nextPart = { ...(nextPart || part), content: capped };
             }
-            return part;
-          });
+            if (nextPart) {
+              nextContent[cIdx] = nextPart;
+              contentChanged = true;
+            }
+          }
           if (contentChanged) {
             ensureResult().content = nextContent;
           }
@@ -602,15 +772,324 @@ export function capOversizedThreadToolOutputs(thread, {
         }
       }
       if (nextItem) {
+        nextItems[iIdx] = nextItem;
         itemsChanged = true;
-        return nextItem;
       }
-      return item;
-    });
+    }
+    if (itemsChanged) {
+      nextTurns[tIdx] = { ...turn, items: nextItems };
+      turnsChanged = true;
+    }
+  }
+  return turnsChanged ? { ...thread, turns: nextTurns } : thread;
+}
+
+const PROCESS_READ_TOOL_RE = /^(read_file|view_file|read|list_dir|ls)$/i;
+const PROCESS_SEARCH_TOOL_RE = /^(grep(?:_search)?|glob|search(?:_web)?|find.*|semble.*)$/i;
+const PROCESS_EDIT_TOOL_RE = /^(edit_file|write_file|write_to_file|replace.*|multi_edit|multi_replace.*|patch)$/i;
+const PROCESS_CMD_TOOL_RE = /^(run_command|exec_command|bash|manage_task)$/i;
+
+function unwrapCompactToolText(value) {
+  let text = String(value ?? "").trim();
+  if (!text) return "";
+  for (let i = 0; i < 2; i += 1) {
+    if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+      try {
+        const parsed = JSON.parse(text);
+        if (typeof parsed === "string") {
+          text = parsed.trim();
+          continue;
+        }
+      } catch {
+        text = text.slice(1, -1).trim();
+        continue;
+      }
+    }
+    break;
+  }
+  return text.replace(/^File\s+/, "").replace(/^(?:\.\.?[/\\])+/, "").trim();
+}
+
+function formatCompactProcessPath(rawPath) {
+  const cleaned = unwrapCompactToolText(rawPath).replace(/^file:\/\//i, "").trim();
+  if (!cleaned) return "";
+  const parts = cleaned.split(/[/\\]+/).filter((seg) => seg && seg !== "." && seg !== "..");
+  if (!parts.length) return cleaned;
+  return parts.length >= 2 ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}` : parts[0];
+}
+
+function shortProcessPathLabel(rawPath) {
+  const cleaned = unwrapCompactToolText(rawPath).replace(/^file:\/\//i, "").trim();
+  if (!cleaned) return "";
+  const parts = cleaned.split(/[/\\]+/).filter((seg) => seg && seg !== "." && seg !== "..");
+  return parts.length ? parts[parts.length - 1] : cleaned;
+}
+
+function mergeCompactProcessStatus(prevStatus, nextStatus) {
+  if (nextStatus === "failed" || nextStatus === "declined" || prevStatus === "failed" || prevStatus === "declined") {
+    return "failed";
+  }
+  if (nextStatus === "inProgress" || nextStatus === "running" || prevStatus === "inProgress" || prevStatus === "running") {
+    return "inProgress";
+  }
+  return nextStatus || prevStatus || "completed";
+}
+
+function isRawEchoProcessAgent(item) {
+  if (!item || item.type !== "agentMessage") return false;
+  if (String(item.id || "").startsWith("agy-gen-")) return true;
+  const rawText = String(item.text || "").trim();
+  if (item.phase === "commentary" && /^(?:Created At:\s*\d{4}-\d{2}-\d{2}|Completed At:\s*\d{4}-\d{2}-\d{2}|Showing lines \d+-\d+ of \d+|Partial read \(lines|Command exited with code \d+|Made \d+ replacements? in |Wrote \d+ bytes to |Encountered error in (?:tool|step) execution:)/m.test(rawText)) {
+    return true;
+  }
+  if (/^Created At:/i.test(rawText)) {
+    const body = rawText.replace(/^(?:(?:Created At|Completed At):[^\n]*(?:\n|$))+/i, "").trim();
+    if (/^(?:Encountered error in (?:tool|step) execution:|Showing lines \d+-\d+ of \d+)/i.test(body)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findPrimaryAgentIndexes(items = []) {
+  const primary = new Set();
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    const hasQuestions = Array.isArray(item?.questions) && item.questions.length > 0;
+    const hasAgentContent = Boolean(String(item?.text || "").trim() || hasQuestions);
+    if (
+      item?.type === "agentMessage"
+      && !isRawEchoProcessAgent(item)
+      && (item.phase !== "commentary" || hasQuestions)
+      && hasAgentContent
+    ) {
+      primary.add(i);
+    }
+  }
+  if (primary.size === 0) {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const item = items[i];
+      const hasAgentContent = Boolean(
+        String(item?.text || "").trim()
+        || (Array.isArray(item?.questions) && item.questions.length > 0),
+      );
+      if (item?.type === "agentMessage" && !isRawEchoProcessAgent(item) && hasAgentContent) {
+        primary.add(i);
+        break;
+      }
+    }
+  }
+  return primary;
+}
+
+function isCompactableProcessItem(item, index, primaryAgentIndexes) {
+  if (!item || typeof item !== "object") return false;
+  if (item.type === "userMessage" || item.type === "processSummary") return false;
+  if (item.type === "agentMessage" && primaryAgentIndexes.has(index)) return false;
+  if (item.type === "mcpToolCall" && item.tool === "ask_question") return false;
+  return (
+    item.type === "reasoning"
+    || item.type === "commandExecution"
+    || item.type === "fileChange"
+    || item.type === "mcpToolCall"
+    || (item.type === "agentMessage" && String(item.text || "").trim())
+  );
+}
+
+function buildProcessSummaryItem(items = [], { turnId = "", groupIndex = 0, partialHead = false } = {}) {
+  const editMap = new Map();
+  const readNames = [];
+  const readNameSet = new Set();
+  let readCount = 0;
+  let searchCount = 0;
+  let commandCount = 0;
+  let firstCommand = "";
+  let failedCommandCount = 0;
+  let otherToolCount = 0;
+  let reasoningCount = 0;
+  let noteCount = 0;
+
+  const pushEdited = (rawPath, status) => {
+    const compactPath = formatCompactProcessPath(rawPath) || "文件改动";
+    const shortName = shortProcessPathLabel(rawPath) || "文件改动";
+    const existing = editMap.get(compactPath);
+    if (existing) {
+      existing.count += 1;
+      existing.status = mergeCompactProcessStatus(existing.status, status);
+      if (rawPath && !existing.path) existing.path = rawPath;
+    } else if (editMap.size < 30) {
+      editMap.set(compactPath, {
+        path: rawPath && rawPath !== "文件改动" ? rawPath : "",
+        compactPath,
+        shortName,
+        count: 1,
+        status: status || "completed",
+      });
+    }
+  };
+
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    if (item.type === "reasoning") {
+      reasoningCount += 1;
+    } else if (item.type === "agentMessage") {
+      if (!isRawEchoProcessAgent(item) && String(item.text || "").trim()) {
+        noteCount += 1;
+      }
+    } else if (item.type === "fileChange") {
+      const changes = Array.isArray(item.changes) && item.changes.length ? item.changes : [{ path: "文件改动" }];
+      for (const c of changes) {
+        pushEdited(c?.path || "", item.status || "completed");
+      }
+    } else if (item.type === "commandExecution") {
+      commandCount += 1;
+      if (commandCount === 1) {
+        firstCommand = unwrapCompactToolText(item.command || "").slice(0, 40);
+      }
+      if (item.status === "failed" || item.status === "declined" || item.error?.message) {
+        failedCommandCount += 1;
+      }
+    } else if (item.type === "mcpToolCall") {
+      const tool = String(item.tool || "");
+      const args = item.arguments && typeof item.arguments === "object" ? item.arguments : {};
+      const rawPath = args.Path || args.path || args.TargetFile || args.AbsolutePath || args.DirectoryPath || args.File || args.file_path || "";
+      if (PROCESS_READ_TOOL_RE.test(tool)) {
+        readCount += 1;
+        const shortName = shortProcessPathLabel(rawPath);
+        if (shortName && !readNameSet.has(shortName) && readNames.length < 4) {
+          readNameSet.add(shortName);
+          readNames.push(shortName);
+        }
+      } else if (PROCESS_SEARCH_TOOL_RE.test(tool)) {
+        searchCount += 1;
+      } else if (PROCESS_EDIT_TOOL_RE.test(tool)) {
+        pushEdited(rawPath, item.status || "completed");
+      } else if (PROCESS_CMD_TOOL_RE.test(tool)) {
+        commandCount += 1;
+        if (commandCount === 1) {
+          firstCommand = unwrapCompactToolText(args.toolSummary || args.CommandLine || args.command || tool).slice(0, 40);
+        }
+        if (item.status === "failed" || item.status === "declined" || item.error?.message) {
+          failedCommandCount += 1;
+        }
+      } else {
+        otherToolCount += 1;
+      }
+    }
+  }
+
+  return {
+    type: "processSummary",
+    id: `proc-summary:${turnId || "turn"}:${groupIndex}`,
+    turnId: String(turnId || ""),
+    groupIndex,
+    editedFiles: Array.from(editMap.values()),
+    readNames,
+    readCount,
+    searchCount,
+    commandCount,
+    ...(commandCount === 1 && firstCommand ? { firstCommand } : {}),
+    failedCommandCount,
+    otherToolCount,
+    reasoningCount,
+    noteCount,
+    totalItems: items.length,
+    detailAvailable: true,
+    ...(partialHead ? { partialHead: true } : {}),
+  };
+}
+
+/**
+ * Collapse bulky tool-execution runs into compact processSummary placeholders for detail="compact"
+ * initial/remote reads while preserving user messages, primary replies, and live tail activity.
+ */
+export function compactThreadProcessItems(thread, {
+  minItemsToCompact = 6,
+  minBytesToCompact = 4 * 1024,
+  keepLiveTailItems = 8,
+} = {}) {
+  if (!thread || typeof thread !== "object" || !Array.isArray(thread.turns) || !thread.turns.length) {
+    return thread;
+  }
+  let turnsChanged = false;
+  const nextTurns = thread.turns.map((turn, tIdx) => {
+    if (!turn || turn.quietHeartbeatGroup || !Array.isArray(turn.items) || !turn.items.length) {
+      return turn;
+    }
+    const isRunningTurn = Boolean(
+      turn.status === "inProgress"
+      || turn.status === "running"
+      || (tIdx === thread.turns.length - 1 && thread.live),
+    );
+    const primaryAgentIndexes = findPrimaryAgentIndexes(turn.items);
+    const segments = [];
+    let currentProcessRun = null;
+    let lastProcessSegIdx = -1;
+
+    for (let i = 0; i < turn.items.length; i += 1) {
+      const item = turn.items[i];
+      if (isCompactableProcessItem(item, i, primaryAgentIndexes)) {
+        if (!currentProcessRun) {
+          currentProcessRun = { isProcess: true, items: [] };
+          lastProcessSegIdx = segments.length;
+          segments.push(currentProcessRun);
+        }
+        currentProcessRun.items.push(item);
+      } else {
+        currentProcessRun = null;
+        segments.push({ isProcess: false, item });
+      }
+    }
+
+    if (lastProcessSegIdx < 0) return turn;
+
+    let itemsChanged = false;
+    const nextItems = [];
+    let groupIndex = 0;
+
+    for (let sIdx = 0; sIdx < segments.length; sIdx += 1) {
+      const seg = segments[sIdx];
+      if (!seg.isProcess) {
+        nextItems.push(seg.item);
+        continue;
+      }
+      const runItems = seg.items;
+      const runBytes = JSON.stringify(runItems).length;
+      if (!isRunningTurn || sIdx !== lastProcessSegIdx) {
+        if (runItems.length <= minItemsToCompact && runBytes <= minBytesToCompact) {
+          nextItems.push(...runItems);
+        } else {
+          nextItems.push(buildProcessSummaryItem(runItems, {
+            turnId: turn.id,
+            groupIndex,
+            partialHead: false,
+          }));
+          itemsChanged = true;
+        }
+      } else if (runItems.length <= keepLiveTailItems + 2 && runBytes <= 24 * 1024) {
+        nextItems.push(...runItems);
+      } else {
+        const splitAt = Math.max(1, runItems.length - keepLiveTailItems);
+        const headItems = runItems.slice(0, splitAt);
+        const tailItems = runItems.slice(splitAt);
+        nextItems.push(
+          buildProcessSummaryItem(headItems, {
+            turnId: turn.id,
+            groupIndex,
+            partialHead: true,
+          }),
+          ...tailItems,
+        );
+        itemsChanged = true;
+      }
+      groupIndex += 1;
+    }
+
     if (!itemsChanged) return turn;
     turnsChanged = true;
     return { ...turn, items: nextItems };
   });
+
   return turnsChanged ? { ...thread, turns: nextTurns } : thread;
 }
 
@@ -625,7 +1104,8 @@ function turnHasFinalPrimaryReply(turn) {
   const items = Array.isArray(turn?.items) ? turn.items : [];
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const it = items[i];
-    if (it?.type === "agentMessage" && it.phase !== "commentary" && String(it.text || "").trim()) {
+    const isAsyncAsk = it?.delivery === "async" || (Array.isArray(it?.questions) && it.questions.length > 0);
+    if (it?.type === "agentMessage" && !isAsyncAsk && it.phase !== "commentary" && String(it.text || "").trim()) {
       return true;
     }
   }
@@ -647,6 +1127,7 @@ export class ProviderHub {
   #lastAssistantText = new Map();
   #goalContinuationTimers = new Set();
   #sseListeners = new Set();
+  #rawEventListeners = new Set();
   #quotaService;
   #telemetry;
   #executionStats;
@@ -675,6 +1156,12 @@ export class ProviderHub {
   #taskStore;
   #pendingThreadTaskBindings = new Map();
   #earlyCompletedTurns = new Map();
+  #listThreadsInFlight = new Map();
+  #followUpSummarizing = new Set();
+  #followUpSeq = new Map();
+  #followUpAbortControllers = new Map();
+  #followUpSummaryPromises = new Map();
+  #terminalService = null;
   #closed = false;
 
   constructor({
@@ -692,9 +1179,11 @@ export class ProviderHub {
     enableSearchIndex = null,
     callLightweightProfileAi = null,
     taskStore = null,
+    terminalService = null,
   } = {}) {
     this.#env = env;
     this.#dataDir = dataDir;
+    this.#terminalService = terminalService || null;
     this.#callLightweightProfileAi = typeof callLightweightProfileAi === "function" ? callLightweightProfileAi : null;
     this.#enableQueueDrain = Boolean(enableQueueDrain);
     this.#startupRecoveryReady = !this.#enableQueueDrain;
@@ -717,6 +1206,7 @@ export class ProviderHub {
       new AntigravityProvider({ env, onEvent: emitEvent, onServerRequest: emitServerRequest }),
       new GrokProvider({ env, dataDir, onEvent: emitEvent }),
       new QoderProvider({ env, dataDir, onEvent: emitEvent, onServerRequest: emitServerRequest }),
+      new ZCodeProvider({ env, onEvent: emitEvent, onServerRequest: emitServerRequest }),
     ];
     this.#quotaService = quotaService || new QuotaService({
       env,
@@ -740,13 +1230,18 @@ export class ProviderHub {
     this.#cliMaintenance = cliMaintenance || new CliMaintenanceManager({
       env,
       onUpdated: async (provider, _executable, meta) => {
-        if (meta?.upgraded && provider === "codex") {
-          const hasCodexBusy = [...this.#activeTurns.keys()].some((tid) => tid.startsWith("codex:"));
-          if (!hasCodexBusy) {
-            await this.getProvider("codex")?.close?.().catch(() => {});
+        if (meta?.upgraded) {
+          const hasBusy = [...this.#activeTurns.keys()].some((tid) => tid.startsWith(`${provider}:`));
+          if (!hasBusy) {
+            const impl = this.#providers.get(provider);
+            if (typeof impl?.recycleIdleClients === "function") {
+              await impl.recycleIdleClients().catch(() => {});
+            } else if (provider === "codex" || provider === "zcode" || provider === "qoder") {
+              await impl?.close?.().catch(() => {});
+            }
           }
         }
-        await this.refreshProfiles().catch(() => {});
+        await this.#broadcastProfilesUpdated().catch(() => {});
         const cliStatus = await this.getCliStatus().catch(() => null);
         if (cliStatus) {
           this.#broadcast("cli_status_updated", { cliStatus });
@@ -758,6 +1253,9 @@ export class ProviderHub {
         provider.setCallbacks?.({ onEvent: emitEvent, onServerRequest: emitServerRequest });
       }
       this.#providers.set(provider.id, provider);
+    }
+    if (!Array.isArray(providers)) {
+      this.#attachAutoAcpProviders();
     }
 
     this.#queue = createQueuedTurnQueue({
@@ -961,6 +1459,53 @@ export class ProviderHub {
     })();
   }
 
+  #attachAutoAcpProviders() {
+    const emitEvent = (evt) => this.#handleProviderEvent(evt);
+    const emitServerRequest = (req) => this.#handleProviderServerRequest(req);
+    const nonGenericIds = new Set(
+      [...this.#providers.entries()]
+        .filter(([, impl]) => !impl?.isGenericAcp)
+        .map(([id]) => id),
+    );
+    const specs = discoverAutoAcpSpecs({
+      env: this.#env,
+      dataDir: this.#dataDir,
+      existingProviderIds: nonGenericIds,
+    });
+    const added = [];
+    for (const spec of specs) {
+      registerDynamicProvider(spec.id, { label: spec.label, short: spec.short });
+      const existing = this.#providers.get(spec.id);
+      if (existing) {
+        if (existing.isGenericAcp) {
+          existing.updateSpec?.(spec);
+          this.#cliMaintenance?.registerSpec?.(spec);
+        }
+        continue;
+      }
+      const impl = new GenericAcpProvider({
+        spec,
+        env: this.#env,
+        dataDir: this.#dataDir,
+        onEvent: emitEvent,
+        onServerRequest: emitServerRequest,
+      });
+      this.#providers.set(spec.id, impl);
+      this.#cliMaintenance?.registerSpec?.(spec);
+      added.push(spec.id);
+    }
+    return added;
+  }
+
+  async rescanAutoProviders() {
+    const added = this.#attachAutoAcpProviders();
+    await Promise.all(this.providerList().map((p) => p.refreshProfiles?.().catch(() => {})));
+    const summary = await this.#broadcastProfilesUpdated();
+    const cliStatus = await this.getCliStatus().catch(() => summary.cliStatus || {});
+    this.#broadcast("cli_status_updated", { cliStatus });
+    return { added, ...summary, cliStatus };
+  }
+
   providerList() {
     return [...this.#providers.values()];
   }
@@ -981,6 +1526,14 @@ export class ProviderHub {
       if (this.#sseListeners.size === 0) {
         this.#stopTelemetryTimer();
       }
+    };
+  }
+
+  subscribeRawEvents(listener) {
+    if (typeof listener !== "function") return () => {};
+    this.#rawEventListeners.add(listener);
+    return () => {
+      this.#rawEventListeners.delete(listener);
     };
   }
 
@@ -1009,8 +1562,9 @@ export class ProviderHub {
       const activeSig = Array.isArray(snapshot?.activeThreads)
         ? snapshot.activeThreads.map((t) => `${t?.id || ""}:${t?.title || ""}:${t?.status || ""}`).join(",")
         : "";
+      const providerIds = [...this.#providers.keys()];
       const sig = [
-        ...PROVIDERS.map((id) => {
+        ...providerIds.map((id) => {
           const item = byP[id] || {};
           return `${id}:${item.runningCount || 0}:${item.queuedCount || 0}:${item.tokensPerSec || 0}`;
         }),
@@ -1047,7 +1601,17 @@ export class ProviderHub {
   #handleProviderServerRequest(req) {
     const publicId = `${req.provider}:${req.profileId}:${req.id}`;
     const threadId = req.threadId || (req.rawThreadId ? formatCompositeThreadId(req.provider, req.profileId, req.rawThreadId) : "");
-    const savedPerm = threadId ? (this.#metaStore.get(threadId)?.permissionMode || "") : "";
+    const threadMeta = threadId ? (this.#metaStore.get(threadId) || null) : null;
+    const savedPerm = threadMeta?.permissionMode || "";
+    if (req.kind !== "userInput" && threadMeta?.internal && /[\\/]iq-bench-worker(?:[\\/]|$)/.test(String(threadMeta?.cwd || ""))) {
+      try {
+        const provider = this.getProvider(req.provider);
+        Promise.resolve(provider.respondServerRequest(req.profileId, req, { decision: "decline" })).catch(() => {});
+        return;
+      } catch {
+        // Provider unavailable; fall through to queuing pending request.
+      }
+    }
     if (req.kind !== "userInput" && isTurboPermissionMode(savedPerm)) {
       try {
         const provider = this.getProvider(req.provider);
@@ -1058,6 +1622,9 @@ export class ProviderHub {
       }
     }
     if (req.kind === "userInput" && req.isPromptFollowUp) {
+      if (threadId && this.#metaStore?.isAskDismissed?.(threadId, [req.askKey, req.askSignature])) {
+        return;
+      }
       for (const [existingId, entry] of [...this.#pendingRequests.entries()]) {
         if (entry.threadId !== threadId) continue;
         if (entry.publicRequest?.kind !== "userInput" || !entry.publicRequest?.isPromptFollowUp) continue;
@@ -1097,19 +1664,28 @@ export class ProviderHub {
     this.#drainTimers.add(timer);
   }
 
-  #clearPendingRequestsForThread(threadId) {
+  #clearPendingRequestsForThread(threadId, { keepFollowUp = false } = {}) {
     for (const [reqId, entry] of [...this.#pendingRequests.entries()]) {
       if (entry.threadId !== threadId) continue;
+      if (keepFollowUp && entry.publicRequest?.isPromptFollowUp) continue;
       this.#pendingRequests.delete(reqId);
       this.#broadcast("server_request_resolved", { requestId: reqId, threadId });
     }
   }
 
-  #clearFollowUpUserInputRequestsForThread(threadId) {
+  #clearFollowUpUserInputRequestsForThread(threadId, { markResolved = false } = {}) {
     if (!threadId) return;
     for (const [reqId, entry] of [...this.#pendingRequests.entries()]) {
       if (entry.threadId !== threadId) continue;
       if (entry.publicRequest?.kind !== "userInput" || !entry.publicRequest?.isPromptFollowUp) continue;
+      if (markResolved) {
+        try {
+          const provider = this.getProvider(entry.providerId);
+          provider?.markFollowUpRequestResolved?.(entry.profileId, entry.rawRequest, { skipped: false });
+        } catch {
+          // Ignore provider lookup errors.
+        }
+      }
       this.#pendingRequests.delete(reqId);
       this.#broadcast("server_request_resolved", { requestId: reqId, threadId });
     }
@@ -1165,6 +1741,11 @@ export class ProviderHub {
 
     const threadId = evt.threadId || "";
     this.#executionStats.handle(evt, threadId ? (this.#metaStore.get(threadId) || {}) : {});
+    for (const listener of this.#rawEventListeners) {
+      try {
+        listener(evt);
+      } catch {}
+    }
 
     if (evt.type === "codex_notification") {
       const { method, params } = evt;
@@ -1202,12 +1783,12 @@ export class ProviderHub {
         this.#recordCompletedTurnId(params?.turn?.id || "");
         this.#activeTurns.delete(threadId);
         this.#inflightStore.clear(threadId);
-        this.#clearPendingRequestsForThread(threadId);
         const rawError = params?.turn?.error || null;
         const recoverableErr = isRecoverableToolExecutionError(rawError);
         const turnStatus = recoverableErr && (params?.turn?.status === "failed")
           ? "completed"
           : (params?.turn?.status || "completed");
+        this.#clearPendingRequestsForThread(threadId);
         const fatalError = recoverableErr ? null : rawError;
         const lastMsg = extractLastAgentMessageFromCodexParams(params) || this.#lastAssistantText.get(threadId) || "";
         if (evt.provider && evt.profileId) {
@@ -1430,6 +2011,76 @@ export class ProviderHub {
     }
     const provider = this.getProvider(entry.providerId);
     const result = await provider.respondServerRequest(entry.profileId, entry.rawRequest, input);
+    const decision = String(input?.decision || "");
+    if (
+      entry.threadId
+      && entry.publicRequest?.kind === "userInput"
+      && entry.publicRequest?.isPromptFollowUp
+      && (decision === "decline" || decision === "cancel" || result?.skipped)
+    ) {
+      await this.#metaStore?.recordDismissedAsk?.(entry.threadId, [
+        entry.rawRequest?.askKey,
+        entry.rawRequest?.askSignature,
+      ]).catch(() => {});
+    }
+    if (result?.followUpText && entry.threadId && result?.preferSteer) {
+      let delivery = {};
+      try {
+        const parsed = parseCompositeThreadId(entry.threadId);
+        const isExecRunning = parsed.provider === "codex"
+          && this.#codexExecutionMode(parsed.profileId) === "exec"
+          && this.#activeTurns.has(entry.threadId);
+        if (isExecRunning) {
+          await this.queueTurn({
+            threadId: entry.threadId,
+            text: result.followUpText,
+            preferNative: true,
+          });
+          delivery = { queued: true };
+        } else {
+          try {
+            const sent = await this.sendTurn({
+              threadId: entry.threadId,
+              text: result.followUpText,
+              steer: true,
+              allowInterruptOnSteerFallback: false,
+            });
+            delivery = {
+              steered: Boolean(sent?.steered),
+              turn: sent?.turn || null,
+            };
+          } catch (sendErr) {
+            if (
+              Number(sendErr?.status) === 409
+              && (sendErr?.code === "thread_busy" || sendErr?.code === "writer_conflict")
+            ) {
+              await this.queueTurn({
+                threadId: entry.threadId,
+                text: result.followUpText,
+                preferNative: true,
+              });
+              delivery = { queued: true };
+            } else {
+              throw sendErr;
+            }
+          }
+        }
+      } catch (err) {
+        try {
+          provider?.unmarkFollowUpRequestResolved?.(entry.profileId, entry.rawRequest);
+        } catch {
+          // Ignore unmark errors.
+        }
+        throw err;
+      }
+      if (this.#pendingRequests.delete(entry.publicRequest.id)) {
+        this.#broadcast("server_request_resolved", {
+          requestId: entry.publicRequest.id,
+          threadId: entry.threadId,
+        });
+      }
+      return { ...result, ...delivery };
+    }
     this.#pendingRequests.delete(entry.publicRequest.id);
     this.#broadcast("server_request_resolved", {
       requestId: entry.publicRequest.id,
@@ -1530,7 +2181,7 @@ export class ProviderHub {
           return {
             ...p,
             key,
-            providerLabel: PROVIDER_LABELS[provider.id] || provider.label,
+            providerLabel: getProviderLabel(provider.id) || provider.label,
             health,
             identityLabel,
           };
@@ -1561,10 +2212,15 @@ export class ProviderHub {
         return {
           provider: {
             id: provider.id,
-            label: PROVIDER_LABELS[provider.id] || provider.label,
+            label: getProviderLabel(provider.id) || provider.label,
+            short: provider.short || getProviderLabel(provider.id) || provider.label,
             installed: sortedProfiles.some((p) => p.installed),
             profileCount: sortedProfiles.length,
             availableCount,
+            protocol: provider.isGenericAcp ? "acp" : "native",
+            autoDiscovered: Boolean(provider.spec?.autoDiscovered),
+            customConfigured: Boolean(provider.spec?.customConfigured),
+            manualHint: provider.spec?.manualHint || "",
           },
           profiles: sortedProfiles,
           _rawEnriched: enriched,
@@ -1926,7 +2582,31 @@ export class ProviderHub {
     return { ok: true, deletedId: cleanProfileId, deleted, ...payload };
   }
 
-  async startProfileLogin({ provider = "", profileId = "", mode = "", openOnHost = true } = {}) {
+  setTerminalService(terminalService) {
+    this.#terminalService = terminalService || null;
+  }
+
+  async listProfileAuthInbox({ provider = "", profileId = "" } = {}) {
+    const impl = this.getProvider(provider);
+    if (typeof impl.listProfileAuthInbox !== "function") {
+      throw Object.assign(new Error("当前智能体不支持凭证收集箱"), { status: 400 });
+    }
+    await impl.refreshProfiles?.();
+    return impl.listProfileAuthInbox(profileId || "default");
+  }
+
+  async startProfileLogin({
+    provider = "",
+    profileId = "",
+    mode = "",
+    subMode = "",
+    apiKey = "",
+    baseUrl = "",
+    model = "",
+    authJson = "",
+    archiveId = "",
+    openOnHost = true,
+  } = {}) {
     const cleanProvider = String(provider || "").trim().toLowerCase();
     const cleanProfileId = String(profileId || "").trim() || "default";
     const impl = this.getProvider(cleanProvider);
@@ -1934,10 +2614,36 @@ export class ProviderHub {
     if (typeof impl.startProfileLogin !== "function") {
       throw Object.assign(new Error("当前智能体不支持托管登录引导"), { status: 400 });
     }
-    return impl.startProfileLogin(cleanProfileId, {
+    const createLoginTerminal = this.#terminalService
+      ? (opts = {}) => this.#terminalService.createSession({ ...opts, kind: "login" })
+      : null;
+    if (
+      (cleanProvider === "codex" && (mode === "token" || mode === "restore-token" || mode === "apikey"))
+      || (cleanProvider === "claude" && (mode === "apikey" || mode === "clear-apikey"))
+    ) {
+      const prefix = `${cleanProvider}:${cleanProfileId}:`;
+      if ([...this.#activeTurns.keys()].some((id) => String(id).startsWith(prefix))) {
+        throw Object.assign(new Error("该实例仍有任务运行，请等待完成或停止后再修改登录配置"), { status: 409, code: "profile_busy" });
+      }
+    }
+    const result = await impl.startProfileLogin(cleanProfileId, {
       ...(mode ? { mode: String(mode).trim() } : {}),
+      ...(subMode ? { subMode: String(subMode).trim() } : {}),
+      ...(apiKey ? { apiKey: String(apiKey) } : {}),
+      ...(baseUrl ? { baseUrl: String(baseUrl) } : {}),
+      ...(model ? { model: String(model) } : {}),
+      ...(authJson ? { authJson: String(authJson) } : {}),
+      ...(archiveId ? { archiveId: String(archiveId) } : {}),
       openOnHost: openOnHost !== false,
+      createLoginTerminal,
     });
+    if (
+      (cleanProvider === "codex" && (mode === "token" || mode === "restore-token" || mode === "refresh" || mode === "apikey"))
+      || (cleanProvider === "claude" && (mode === "apikey" || mode === "clear-apikey"))
+    ) {
+      return { ...result, ...await this.#broadcastProfilesUpdated() };
+    }
+    return result;
   }
 
   async listModels({ provider = "", profileId = "" } = {}) {
@@ -2052,7 +2758,9 @@ export class ProviderHub {
     }
     const controlQueuedCount = this.#queue.list(titleResolved.id).length;
     const queuedCount = nativeQueuedCount + controlQueuedCount;
-    const pendingCount = this.pendingRequestsForThread(titleResolved.id).length;
+    const pendingReqs = this.pendingRequestsForThread(titleResolved.id);
+    const pendingCount = pendingReqs.length;
+    const blockingPendingCount = pendingReqs.filter((r) => r?.isBlocking !== false).length;
     const isLive = Boolean(titleResolved.live || this.#activeTurns.has(titleResolved.id));
     let lastTurnStatus = "";
     let lastError = "";
@@ -2093,6 +2801,8 @@ export class ProviderHub {
       goalState,
       queuedCount,
       pendingCount,
+      blockingPendingCount,
+      ...(this.#followUpSummarizing.has(titleResolved.id) ? { followUpSummarizing: true } : {}),
     };
   }
 
@@ -2102,58 +2812,87 @@ export class ProviderHub {
     archived = "0",
     limit = 300,
   } = {}) {
-    const { profiles } = await this.listProvidersAndProfiles();
-    const targetProfiles = profiles.filter((p) => {
-      if (provider && p.provider !== provider) return false;
-      if (profileId && p.id !== profileId) return false;
-      return Boolean(p.installed || provider);
-    });
-
-    const warnings = [];
-    const settled = await Promise.allSettled(
-      targetProfiles.map(async (profile) => {
-        const impl = this.getProvider(profile.provider);
-        return impl.listThreads(profile.id, {
-          limit,
-          includeArchived: archived === "1" || archived === "all" || this.#metaStore.hasUnarchivedOverrides(),
-        });
-      }),
-    );
-
-    const allThreads = [];
-    for (const forkEntry of this.#forkStore.listPending()) {
-      if (provider && forkEntry.provider !== provider) continue;
-      if (profileId && forkEntry.profileId !== profileId) continue;
-      allThreads.push(this.#enrichThread(forkEntry));
+    const effectiveLimit = Math.max(1, Number(limit) || 300);
+    const scopeKey = `${provider}|${profileId}|${archived}`;
+    const existing = this.#listThreadsInFlight.get(scopeKey);
+    if (existing && existing.limit >= effectiveLimit) {
+      const res = await existing.promise;
+      return {
+        ...res,
+        threads: res.threads.slice(0, effectiveLimit),
+      };
     }
-    settled.forEach((result, idx) => {
-      const prof = targetProfiles[idx];
-      if (result.status === "fulfilled") {
-        for (const t of result.value || []) {
-          allThreads.push(this.#enrichThread(t));
-        }
-      } else {
-        warnings.push({
-          provider: prof.provider,
-          profileId: prof.id,
-          message: result.reason?.message || "读取会话列表失败",
-        });
+
+    const runPromise = (async () => {
+      const { profiles } = await this.listProvidersAndProfiles();
+      const targetProfiles = profiles.filter((p) => {
+        if (provider && p.provider !== provider) return false;
+        if (profileId && p.id !== profileId) return false;
+        return Boolean(p.installed || provider);
+      });
+
+      const warnings = [];
+      const settled = await Promise.allSettled(
+        targetProfiles.map(async (profile) => {
+          const impl = this.getProvider(profile.provider);
+          return impl.listThreads(profile.id, {
+            limit: effectiveLimit,
+            includeArchived: archived === "1" || archived === "all" || this.#metaStore.hasUnarchivedOverrides(),
+          });
+        }),
+      );
+
+      const allThreads = [];
+      for (const forkEntry of this.#forkStore.listPending()) {
+        if (provider && forkEntry.provider !== provider) continue;
+        if (profileId && forkEntry.profileId !== profileId) continue;
+        allThreads.push(this.#enrichThread(forkEntry));
       }
-    });
+      settled.forEach((result, idx) => {
+        const prof = targetProfiles[idx];
+        if (result.status === "fulfilled") {
+          for (const t of result.value || []) {
+            allThreads.push(this.#enrichThread(t));
+          }
+        } else {
+          warnings.push({
+            provider: prof.provider,
+            profileId: prof.id,
+            message: result.reason?.message || "读取会话列表失败",
+          });
+        }
+      });
 
-    const filtered = allThreads.filter((t) => {
-      if (isInternalAssistantThread(t)) return false;
-      if (archived === "all") return true;
-      if (archived === "1") return Boolean(t.archived);
-      return !t.archived;
-    });
+      const filtered = allThreads.filter((t) => {
+        if (isInternalAssistantThread(t)) return false;
+        if (archived === "all") return true;
+        if (archived === "1") return Boolean(t.archived);
+        return !t.archived;
+      });
 
-    filtered.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    return {
-      threads: filtered.slice(0, Math.max(1, Number(limit) || 300)),
-      projectsMeta: this.#metaStore.listProjects(),
-      warnings,
-    };
+      filtered.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      return {
+        threads: filtered.slice(0, effectiveLimit),
+        projectsMeta: this.#metaStore.listProjects(),
+        warnings,
+      };
+    })();
+
+    const entry = { limit: effectiveLimit, promise: runPromise };
+    if (!existing || effectiveLimit > existing.limit) {
+      this.#listThreadsInFlight.set(scopeKey, entry);
+    }
+    try {
+      const res = await runPromise;
+      return {
+        ...res,
+        threads: res.threads.slice(0, effectiveLimit),
+      };
+    } finally {
+      if (this.#listThreadsInFlight.get(scopeKey) === entry) {
+        this.#listThreadsInFlight.delete(scopeKey);
+      }
+    }
   }
 
   async #collectSearchProfileDescriptors() {
@@ -2204,10 +2943,11 @@ export class ProviderHub {
         descriptors.push({
           provider: provider.id,
           profileId: p.id,
-          profileLabel: p.label || PROVIDER_LABELS[provider.id] || provider.label,
+          profileLabel: p.label || getProviderLabel(provider.id) || provider.label,
           home: p.home || p.grokHome || "",
           profileType: p.profileType || p.id,
           ...(provider.id === "qoder" ? { dataDir: this.#dataDir } : {}),
+          ...(provider.isGenericAcp ? { dataDir: this.#dataDir, threadsFile: provider.threadsFile } : {}),
         });
       }
     }
@@ -2237,7 +2977,7 @@ export class ProviderHub {
     await this.#metaStore.load().catch(() => {});
     const projectsMeta = this.#metaStore.listProjects();
     const res = this.#searchIndex
-      ? this.#searchIndex.search({ query, provider, profileId, archived, cwd, limit, projectsMeta })
+      ? await this.#searchIndex.searchAsync({ query, provider, profileId, archived, cwd, limit, projectsMeta })
       : { query: String(query || ""), terms: splitSearchTerms(query), hits: [], indexStatus: { ready: false, indexing: false } };
 
     const seenIds = new Set();
@@ -2363,6 +3103,7 @@ export class ProviderHub {
     imagesOnly = false,
     maxBytes = MAX_PREVIEW_OUTPUT_FILE_BYTES,
     allowEmpty = true,
+    allowDirectory = false,
   } = {}) {
     const cleanId = String(compositeId || "").trim();
     const rawStr = String(rawPath || "").trim();
@@ -2428,7 +3169,7 @@ export class ProviderHub {
       && decodedInput !== ".."
     ) {
       const directStat = await stat(targetPath).catch(() => null);
-      if (!directStat?.isFile()) {
+      if (!directStat?.isFile() && !(allowDirectory && directStat?.isDirectory())) {
         const matched = await findWorkspaceFileByBasename(threadCwd, decodedInput);
         if (matched) targetPath = matched;
       }
@@ -2444,6 +3185,9 @@ export class ProviderHub {
     const realAgyBrainDir = agyBrainDir ? await realpath(agyBrainDir).catch(() => agyBrainDir) : "";
     const uploadsDir = resolve(this.#dataDir, "uploads");
     const realUploadsDir = await realpath(uploadsDir).catch(() => uploadsDir);
+    const inlineScopeHash = createHash("sha256").update(cleanId).digest("hex").slice(0, 16);
+    const inlinePreviewDir = resolve(this.#dataDir, "image-previews", "inline", inlineScopeHash);
+    const realInlinePreviewDir = await realpath(inlinePreviewDir).catch(() => inlinePreviewDir);
 
     const inWorkspaceLogical = cwdAllowedBase && isSubpathOrEqual(threadCwd, targetPath);
     const isCodexTempClip = imagesOnly && /^codex-clipboard-/i.test(basename(targetPath));
@@ -2456,21 +3200,40 @@ export class ProviderHub {
     const inUploadsLogical = Boolean(isAbsInput && (
       isSubpathOrEqual(uploadsDir, targetPath) || isSubpathOrEqual(realUploadsDir, targetPath)
     ));
+    const inInlinePreviewLogical = Boolean(
+      imagesOnly
+      && isAbsInput
+      && (isSubpathOrEqual(inlinePreviewDir, targetPath) || isSubpathOrEqual(realInlinePreviewDir, targetPath)),
+    );
 
     let explicitlyAttached = false;
+    let explicitBaseDir = "";
     if (!isAbsInput && !inWorkspaceLogical) {
       throw Object.assign(new Error(imagesOnly ? "禁止通过相对路径越界访问工作区外图片" : "禁止通过相对路径越界访问工作区外文件"), { status: 403 });
     }
-    if (!inWorkspaceLogical && !inTempLogical && !inAgyBrainLogical && !inUploadsLogical) {
+    if (!inWorkspaceLogical && !inTempLogical && !inAgyBrainLogical && !inUploadsLogical && !inInlinePreviewLogical) {
       const explicitSet = await this.#listExplicitThreadFilePaths(cleanId, threadCwd, readResult);
       explicitlyAttached = explicitSet.has(targetPath);
+      if (!explicitlyAttached) {
+        for (const cand of explicitSet) {
+          if (!cand || cand === "/" || isUserHomePath(cand, homeDir) || isBlockedPreviewFile(cand)) continue;
+          if (!isSubpathOrEqual(cand, targetPath)) continue;
+          const candStat = await stat(cand).catch(() => null);
+          if (candStat?.isDirectory()) {
+            explicitlyAttached = true;
+            explicitBaseDir = cand;
+            break;
+          }
+        }
+      }
       if (!explicitlyAttached) {
         throw Object.assign(new Error(imagesOnly ? "仅允许预览当前工作区或会话附件中的图片" : "仅允许预览当前工作区或本会话产出的文件"), { status: 403 });
       }
     }
 
     const info = await stat(targetPath).catch(() => null);
-    if (!info?.isFile()) {
+    const isDirectory = Boolean(info?.isDirectory());
+    if (!info || (!info.isFile() && !(allowDirectory && !imagesOnly && isDirectory))) {
       if (imagesOnly && parsed.provider === "codex") {
         const recovered = await recoverCodexImagePreview({
           rolloutPath: cachedCtx?.rolloutPath,
@@ -2481,9 +3244,15 @@ export class ProviderHub {
         }).catch(() => null);
         if (recovered) return recovered;
       }
+      if (!imagesOnly && isDirectory && !allowDirectory) {
+        throw Object.assign(new Error("目标是文件夹，不支持直接下载"), { status: 400 });
+      }
       throw Object.assign(new Error(imagesOnly ? "图片文件不存在" : "文件不存在"), { status: 404 });
     }
-    if ((!allowEmpty && info.size <= 0) || info.size > maxBytes) {
+    if (isDirectory && (targetPath === "/" || isUserHomePath(targetPath, homeDir))) {
+      throw Object.assign(new Error("禁止访问该目录路径"), { status: 403 });
+    }
+    if (!isDirectory && ((!allowEmpty && info.size <= 0) || info.size > maxBytes)) {
       throw Object.assign(new Error("文件大小超出预览限制"), { status: 403 });
     }
 
@@ -2491,8 +3260,16 @@ export class ProviderHub {
     if (isBlockedPreviewFile(realTarget, { allowCodexGenerated: imagesOnly })) {
       throw Object.assign(new Error("禁止访问受保护或敏感文件"), { status: 403 });
     }
+    if (isDirectory && (realTarget === "/" || isUserHomePath(realTarget, homeDir))) {
+      throw Object.assign(new Error("禁止访问该目录路径"), { status: 403 });
+    }
 
-    if (inWorkspaceLogical && !inTempLogical && !inAgyBrainLogical && !explicitlyAttached) {
+    if (explicitBaseDir) {
+      const realExplicitBase = await realpath(explicitBaseDir).catch(() => explicitBaseDir);
+      if (!isSubpathOrEqual(realExplicitBase, realTarget)) {
+        throw Object.assign(new Error("禁止访问目录外符号链接文件"), { status: 403 });
+      }
+    } else if (inWorkspaceLogical && !inTempLogical && !inAgyBrainLogical && !explicitlyAttached) {
       const realCwd = await realpath(threadCwd).catch(() => threadCwd);
       if (!isSubpathOrEqual(realCwd, realTarget)) {
         const explicitSet = await this.#listExplicitThreadFilePaths(cleanId, threadCwd, readResult);
@@ -2500,11 +3277,12 @@ export class ProviderHub {
           throw Object.assign(new Error("禁止通过越界符号链接访问工作区外文件"), { status: 403 });
         }
       }
-    } else if ((inTempLogical || inAgyBrainLogical || inUploadsLogical) && !inWorkspaceLogical && !explicitlyAttached) {
+    } else if ((inTempLogical || inAgyBrainLogical || inUploadsLogical || inInlinePreviewLogical) && !inWorkspaceLogical && !explicitlyAttached) {
       const inRealTemp = isSubpathOrEqual(realTmpDir, realTarget);
       const inRealAgy = Boolean(realAgyBrainDir && isSubpathOrEqual(realAgyBrainDir, realTarget));
       const inRealUploads = isSubpathOrEqual(realUploadsDir, realTarget);
-      if (!inRealTemp && !inRealAgy && !inRealUploads) {
+      const inRealInlinePreview = isSubpathOrEqual(realInlinePreviewDir, realTarget);
+      if (!inRealTemp && !inRealAgy && !inRealUploads && !inRealInlinePreview) {
         throw Object.assign(new Error("禁止访问目录外符号链接文件"), { status: 403 });
       }
     }
@@ -2531,10 +3309,11 @@ export class ProviderHub {
       name: basename(realTarget),
       displayPath,
       mimeType,
-      size: info.size,
+      size: isDirectory ? 0 : info.size,
       mtimeMs: info.mtimeMs,
       startLine,
       endLine,
+      isDirectory,
     };
   }
 
@@ -2546,7 +3325,7 @@ export class ProviderHub {
     });
   }
 
-  async resolveThreadOutputFile(compositeId, rawPath) {
+  async resolveThreadOutputFile(compositeId, rawPath, { allowDirectory = false } = {}) {
     const cleanRef = String(rawPath || "").trim();
     const { cleanPath } = splitFilePathAndAnchor(cleanRef);
     const ext = extname(cleanPath).toLowerCase();
@@ -2555,6 +3334,16 @@ export class ProviderHub {
       imagesOnly: isRaster,
       maxBytes: isRaster ? MAX_PREVIEW_IMAGE_BYTES : MAX_PREVIEW_OUTPUT_FILE_BYTES,
       allowEmpty: !isRaster,
+      allowDirectory: Boolean(allowDirectory) && !isRaster,
+    });
+  }
+
+  async resolveThreadRevealTarget(compositeId, rawPath) {
+    return this.#resolveScopedThreadFile(compositeId, rawPath, {
+      imagesOnly: false,
+      maxBytes: Number.MAX_SAFE_INTEGER,
+      allowEmpty: true,
+      allowDirectory: true,
     });
   }
 
@@ -2639,19 +3428,33 @@ export class ProviderHub {
     };
   }
 
-  async readThread(compositeId, { cursor = null, detail = "auto", limit = 20 } = {}) {
+  async #prepareThreadForRead(compositeId, enriched, { detail = "auto" } = {}) {
+    if (detail === "full") return enriched;
+    let thread = this.#dataDir
+      ? await offloadOversizedThreadInlineImages(enriched, {
+        cacheDir: resolve(this.#dataDir, "image-previews"),
+        threadKey: compositeId,
+      })
+      : enriched;
+    thread = capOversizedThreadToolOutputs(capOversizedThreadInlineImages(thread));
+    if (detail === "compact") {
+      thread = compactThreadProcessItems(thread);
+    }
+    return thread;
+  }
+
+  async readThread(compositeId, { cursor = null, detail = "auto", limit = 20, passive = false } = {}) {
     const forkDraft = this.#forkStore.get(compositeId);
     if (forkDraft?.materializedThreadId) {
-      return this.readThread(forkDraft.materializedThreadId, { cursor, detail, limit });
+      return this.readThread(forkDraft.materializedThreadId, { cursor, detail, limit, passive });
     }
     if (forkDraft && !forkDraft.materializedThreadId) {
+      const prefixTurns = await this.#forkStore.getPrefixTurns(forkDraft.id);
       const enriched = this.#enrichThread({
         ...forkDraft,
-        turns: forkDraft.prefixTurns || [],
+        turns: prefixTurns,
       }, { fromReadThread: true });
-      const thread = detail !== "full"
-        ? capOversizedThreadToolOutputs(capOversizedThreadInlineImages(enriched))
-        : enriched;
+      const thread = await this.#prepareThreadForRead(compositeId, enriched, { detail });
       return {
         thread,
         hasMoreTurns: false,
@@ -2664,7 +3467,7 @@ export class ProviderHub {
     }
     const parsed = parseCompositeThreadId(compositeId);
     const provider = this.getProvider(parsed.provider);
-    const result = await provider.readThread(parsed.profileId, parsed.rawId, { cursor, detail, limit });
+    const result = await provider.readThread(parsed.profileId, parsed.rawId, { cursor, detail, limit, passive });
     const forkParent = this.#forkStore.getByMaterialized(compositeId);
     let rawTurns = Array.isArray(result.thread?.turns) ? result.thread.turns : [];
     if (forkParent) {
@@ -2686,7 +3489,9 @@ export class ProviderHub {
         };
       });
       // 继承历史只属于最早一页，不能在尾部刷新或每次翻页时重复返回。
-      rawTurns = result.nextCursor ? cleanedRealTurns : [...(forkParent.prefixTurns || []), ...cleanedRealTurns];
+      rawTurns = result.nextCursor
+        ? cleanedRealTurns
+        : [...(await this.#forkStore.getPrefixTurns(forkParent.id)), ...cleanedRealTurns];
     }
     const nativeQueuedTurns = Array.isArray(result.nativeQueuedTurns)
       ? result.nativeQueuedTurns
@@ -2696,9 +3501,7 @@ export class ProviderHub {
       ...(forkParent ? { turns: rawTurns } : {}),
       nativeQueuedCount: nativeQueuedTurns.length,
     }, { fromReadThread: true });
-    const thread = detail !== "full"
-      ? capOversizedThreadToolOutputs(capOversizedThreadInlineImages(enriched))
-      : enriched;
+    const thread = await this.#prepareThreadForRead(compositeId, enriched, { detail });
     const controlQueued = this.#queue.list(compositeId);
     const queuedTurns = mergeQueuedTurnLists(nativeQueuedTurns, controlQueued);
     const cqSig = controlQueued.map((item) => item.id).join(",");
@@ -2711,6 +3514,97 @@ export class ProviderHub {
       pendingRequests: this.pendingRequestsForThread(compositeId),
       queuedTurns,
       goalState: thread.goalState,
+    };
+  }
+
+  async readThreadTurnDetail(compositeId, turnId) {
+    const cleanId = String(compositeId || "").trim();
+    const cleanTurnId = String(turnId || "").trim();
+    if (!cleanId || !cleanTurnId) {
+      throw Object.assign(new Error("缺少有效的会话或轮次 ID"), { status: 400 });
+    }
+    const forkDraft = this.#forkStore.get(cleanId);
+    if (forkDraft?.materializedThreadId) {
+      return this.readThreadTurnDetail(forkDraft.materializedThreadId, cleanTurnId);
+    }
+    if (forkDraft && !forkDraft.materializedThreadId) {
+      const matched = (await this.#forkStore.getPrefixTurns(forkDraft.id)).find((t) => t?.id === cleanTurnId);
+      if (!matched) {
+        throw Object.assign(new Error("未找到该轮次的执行明细"), { status: 404, code: "turn_not_found" });
+      }
+      const enriched = this.#enrichThread({ ...forkDraft, turns: [matched] }, { fromReadThread: true });
+      const prepared = await this.#prepareThreadForRead(cleanId, enriched, { detail: "auto" });
+      return {
+        ok: true,
+        threadId: cleanId,
+        turnId: cleanTurnId,
+        turn: prepared.turns[0],
+      };
+    }
+
+    const parsed = parseCompositeThreadId(cleanId);
+    const provider = this.getProvider(parsed.provider);
+    const forkParent = this.#forkStore.getByMaterialized(cleanId);
+    let cursor = null;
+    let matchedTurn = null;
+    let matchedThreadMeta = null;
+
+    for (let page = 0; page < 8; page += 1) {
+      const res = await provider.readThread(parsed.profileId, parsed.rawId, {
+        cursor,
+        detail: "auto",
+        limit: 25,
+      });
+      const turns = Array.isArray(res?.thread?.turns) ? res.thread.turns : [];
+      const foundIdx = turns.findIndex((t) => t?.id === cleanTurnId);
+      if (foundIdx >= 0) {
+        let foundTurn = turns[foundIdx];
+        if (forkParent && !res.nextCursor && foundIdx === 0 && Array.isArray(foundTurn?.items)) {
+          foundTurn = {
+            ...foundTurn,
+            items: foundTurn.items.map((item) => {
+              if (item?.type !== "userMessage" || !Array.isArray(item.content)) return item;
+              return {
+                ...item,
+                content: item.content.map((part) => (
+                  part?.type === "text" && typeof part.text === "string"
+                    ? { ...part, text: stripForkContextPrefix(part.text) }
+                    : part
+                )),
+              };
+            }),
+          };
+        }
+        matchedTurn = foundTurn;
+        matchedThreadMeta = res.thread;
+        break;
+      }
+      if (!res?.nextCursor) break;
+      cursor = res.nextCursor;
+    }
+
+    if (!matchedTurn && forkParent) {
+      const prefixMatch = (await this.#forkStore.getPrefixTurns(forkParent.id)).find((t) => t?.id === cleanTurnId);
+      if (prefixMatch) {
+        matchedTurn = prefixMatch;
+        matchedThreadMeta = forkParent;
+      }
+    }
+
+    if (!matchedTurn) {
+      throw Object.assign(new Error("未找到该轮次的执行明细"), { status: 404, code: "turn_not_found" });
+    }
+
+    const enriched = this.#enrichThread({
+      ...(matchedThreadMeta || { id: cleanId }),
+      turns: [matchedTurn],
+    }, { fromReadThread: true });
+    const prepared = await this.#prepareThreadForRead(cleanId, enriched, { detail: "auto" });
+    return {
+      ok: true,
+      threadId: cleanId,
+      turnId: cleanTurnId,
+      turn: prepared.turns[0],
     };
   }
 
@@ -2891,9 +3785,12 @@ export class ProviderHub {
           threadIds: [cleanSourceId],
           actor: "system",
         });
-        createdIds.push(existing.id);
         await this.setThreadTask(cleanSourceId, existing.id);
-        createdMetaLinks.push(cleanSourceId);
+        // A reused (deduplicated) task predates this request: never roll it back.
+        if (!existing.reused) {
+          createdIds.push(existing.id);
+          createdMetaLinks.push(cleanSourceId);
+        }
       }
       return existing;
     };
@@ -2911,7 +3808,7 @@ export class ProviderHub {
         cwd: cwd || parent.cwd || "",
         actor: "system",
       });
-      createdIds.push(child.id);
+      if (!child.reused) createdIds.push(child.id);
       return { task: child, parent, createdIds, createdMetaLinks };
     }
 
@@ -2927,7 +3824,7 @@ export class ProviderHub {
         cwd: cwd || "",
         actor: "system",
       });
-      createdIds.push(target.id);
+      if (!target.reused) createdIds.push(target.id);
     }
     if (cleanSourceId && !target.threadIds.includes(cleanSourceId)) {
       target = await this.#taskStore.bindThread(target.id, cleanSourceId, { actor: "system" });
@@ -3277,6 +4174,7 @@ export class ProviderHub {
     runMode = "normal",
     goalMode = false,
     writerConflictPolicy = "reject",
+    allowInterruptOnSteerFallback = true,
     isSystemResume = false,
     resumeAttempts = 0,
   } = {}) {
@@ -3298,6 +4196,7 @@ export class ProviderHub {
         runMode,
         goalMode,
         writerConflictPolicy,
+        allowInterruptOnSteerFallback,
         isSystemResume,
         resumeAttempts,
       });
@@ -3308,7 +4207,7 @@ export class ProviderHub {
       };
     }
     if (forkDraft && !forkDraft.materializedThreadId) {
-      const promptWithContext = buildForkContextPrompt(forkDraft.prefixTurns || [], text);
+      const promptWithContext = buildForkContextPrompt(await this.#forkStore.getPrefixTurns(forkDraft.id), text);
       const started = await this.startThread({
         provider: forkDraft.provider,
         profileId: forkDraft.profileId,
@@ -3391,6 +4290,21 @@ export class ProviderHub {
       throw Object.assign(new Error("会话中心已关闭"), { status: 409 });
     }
     this.#threadLastErrors.delete(threadId);
+    if (parsed.provider === "codex") {
+      for (const [reqId, entry] of [...this.#pendingRequests.entries()]) {
+        if (entry.threadId !== threadId) continue;
+        const pub = entry.publicRequest;
+        if (pub?.kind !== "userInput" || pub?.isPromptFollowUp) continue;
+        try {
+          await Promise.resolve(provider.respondServerRequest(entry.profileId, entry.rawRequest, { decision: "decline" })).catch(() => null);
+        } catch {
+          // Ignore stale client or already-resolved request errors.
+        }
+        if (this.#pendingRequests.delete(reqId)) {
+          this.#broadcast("server_request_resolved", { requestId: reqId, threadId });
+        }
+      }
+    }
     try {
       res = await provider.sendTurn({
         profileId: parsed.profileId,
@@ -3404,7 +4318,7 @@ export class ProviderHub {
         steer,
         expectedTurnId,
         writerConflictPolicy,
-        ...(parsed.provider === "codex" ? { executionMode: this.#codexExecutionMode(parsed.profileId) } : {}),
+        ...(parsed.provider === "codex" ? { executionMode: this.#codexExecutionMode(parsed.profileId), allowInterruptOnSteerFallback } : {}),
         ...(parsed.provider === "antigravity" ? {
           autoCompact: this.#agyAutoCompactOptions(),
           autoRetryAuth401: this.#agyAutoRetryAuth401Enabled(),
@@ -3418,7 +4332,7 @@ export class ProviderHub {
       void this.#recordProfileFailure(parsed.provider, parsed.profileId, error);
       throw error;
     }
-    this.#clearFollowUpUserInputRequestsForThread(threadId);
+    this.#clearFollowUpUserInputRequestsForThread(threadId, { markResolved: true });
     if (!res.steered) this.#executionStats.context(threadId, res.turn?.id || "", {
       model: effectiveModel || res.thread?.model || "", effort: effectiveEffort || res.thread?.reasoningEffort || "",
       internal: Boolean(savedPrefs?.internal) || isInternalVoiceCallThread({ cwd: res.thread?.cwd || effectiveCwd, preview: cleanText }),
@@ -3743,6 +4657,147 @@ export class ProviderHub {
     return { ok: true, threadId: compositeId, ...prefs };
   }
 
+  waitForFollowUpSummary(compositeId) {
+    return this.#followUpSummaryPromises.get(compositeId) || Promise.resolve();
+  }
+
+  async setFollowUp(compositeId, { followUp = true, note, autoSummarize = false, summarizeImpl = null } = {}) {
+    parseCompositeThreadId(compositeId);
+    const seq = (this.#followUpSeq.get(compositeId) || 0) + 1;
+    this.#followUpSeq.set(compositeId, seq);
+    const prevController = this.#followUpAbortControllers.get(compositeId);
+    if (prevController) {
+      prevController.abort();
+      this.#followUpAbortControllers.delete(compositeId);
+    }
+
+    const nextFollowUp = Boolean(followUp);
+    const hasExplicitNote = note !== undefined;
+    const shouldSummarize = Boolean(nextFollowUp && autoSummarize && !hasExplicitNote && typeof summarizeImpl === "function");
+    const meta = await this.#metaStore.setFollowUp(compositeId, {
+      followUp: nextFollowUp,
+      ...(hasExplicitNote ? { note } : {}),
+    });
+    if (this.#closed || this.#followUpSeq.get(compositeId) !== seq) {
+      return {
+        ok: true,
+        threadId: compositeId,
+        followUp: Boolean(meta.followUp),
+        followUpNote: meta.followUp ? (meta.followUpNote || "") : "",
+        followUpUpdatedAt: meta.followUp ? (meta.followUpUpdatedAt || 0) : 0,
+        followUpSummarizing: false,
+      };
+    }
+
+    if (shouldSummarize) {
+      const controller = new AbortController();
+      this.#followUpSummarizing.add(compositeId);
+      this.#followUpAbortControllers.set(compositeId, controller);
+      this.#broadcast("thread_prefs_updated", {
+        threadId: compositeId,
+        prefs: {
+          followUp: true,
+          followUpNote: meta.followUpNote || "",
+          followUpUpdatedAt: meta.followUpUpdatedAt || 0,
+          followUpSummarizing: true,
+        },
+      });
+
+      const job = (async () => {
+        let broadcastedFinish = false;
+        try {
+          const readRes = await this.readThread(compositeId, { limit: 4, detail: "auto", passive: true }).catch(() => null);
+          if (this.#closed || controller.signal.aborted || this.#followUpSeq.get(compositeId) !== seq) {
+            return;
+          }
+          let rawSummary = "";
+          try {
+            rawSummary = await summarizeImpl({
+              threadId: compositeId,
+              thread: readRes?.thread || null,
+              signal: controller.signal,
+            });
+          } catch {
+            rawSummary = "";
+          }
+          if (this.#closed || controller.signal.aborted || this.#followUpSeq.get(compositeId) !== seq) {
+            return;
+          }
+          const latestMeta = this.#metaStore.get(compositeId);
+          if (!latestMeta?.followUp) {
+            return;
+          }
+          const cleanNote = cleanFollowUpNote(rawSummary);
+          const finalMeta = cleanNote
+            ? await this.#metaStore.setFollowUp(compositeId, {
+                followUp: true,
+                note: cleanNote,
+                preserveUpdatedAt: true,
+              })
+            : latestMeta;
+          if (this.#closed || controller.signal.aborted || this.#followUpSeq.get(compositeId) !== seq) {
+            return;
+          }
+          this.#followUpSummarizing.delete(compositeId);
+          if (this.#followUpAbortControllers.get(compositeId) === controller) {
+            this.#followUpAbortControllers.delete(compositeId);
+          }
+          broadcastedFinish = true;
+          this.#broadcast("thread_prefs_updated", {
+            threadId: compositeId,
+            prefs: {
+              followUp: Boolean(finalMeta.followUp),
+              followUpNote: finalMeta.followUp ? (finalMeta.followUpNote || "") : "",
+              followUpUpdatedAt: finalMeta.followUp ? (finalMeta.followUpUpdatedAt || 0) : 0,
+              followUpSummarizing: false,
+            },
+          });
+        } finally {
+          if (this.#followUpSummaryPromises.get(compositeId) === job) {
+            this.#followUpSummaryPromises.delete(compositeId);
+          }
+          if (this.#followUpAbortControllers.get(compositeId) === controller) {
+            this.#followUpAbortControllers.delete(compositeId);
+          }
+          if (this.#followUpSeq.get(compositeId) === seq && this.#followUpSummarizing.delete(compositeId)) {
+            if (!broadcastedFinish && !this.#closed) {
+              const latestMeta = this.#metaStore.get(compositeId);
+              this.#broadcast("thread_prefs_updated", {
+                threadId: compositeId,
+                prefs: {
+                  followUp: Boolean(latestMeta?.followUp),
+                  followUpNote: latestMeta?.followUp ? (latestMeta.followUpNote || "") : "",
+                  followUpUpdatedAt: latestMeta?.followUp ? (latestMeta.followUpUpdatedAt || 0) : 0,
+                  followUpSummarizing: false,
+                },
+              });
+            }
+          }
+        }
+      })();
+      this.#followUpSummaryPromises.set(compositeId, job);
+
+      return {
+        ok: true,
+        threadId: compositeId,
+        followUp: true,
+        followUpNote: meta.followUpNote || "",
+        followUpUpdatedAt: meta.followUpUpdatedAt || 0,
+        followUpSummarizing: true,
+      };
+    }
+
+    this.#followUpSummarizing.delete(compositeId);
+    const prefs = {
+      followUp: Boolean(meta.followUp),
+      followUpNote: meta.followUp ? (meta.followUpNote || "") : "",
+      followUpUpdatedAt: meta.followUp ? (meta.followUpUpdatedAt || 0) : 0,
+      followUpSummarizing: false,
+    };
+    this.#broadcast("thread_prefs_updated", { threadId: compositeId, prefs });
+    return { ok: true, threadId: compositeId, ...prefs };
+  }
+
   getSettings() {
     return this.#metaStore.getSettings();
   }
@@ -3879,6 +4934,11 @@ export class ProviderHub {
 
   async close() {
     this.#closed = true;
+    for (const controller of this.#followUpAbortControllers.values()) {
+      controller.abort();
+    }
+    this.#followUpAbortControllers.clear();
+    this.#followUpSummarizing.clear();
     this.#lastTurnUserText.clear();
     this.#stopTelemetryTimer();
     if (this.#cliUpdateStartupTimer) {

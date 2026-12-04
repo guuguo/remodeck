@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { extractSelectDescriptor, renderCustomSelectMenuHtml, renderCustomSelectTriggerInnerHtml } from "../public/custom-select.js";
 import {
@@ -49,4 +50,72 @@ test("composer profile trigger uses account label while menu retains health and 
   assert.match(trigger, /guuguo自用/);
   assert.doesNotMatch(trigger, /Codex|qq.com|周95%/);
   assert.match(renderCustomSelectMenuHtml(descriptor), /Codex · guuguo自用 · alice@qq.com · 可用 · 周95%/);
+});
+
+test("continue modal selects use field variant with provider icon, full labels, and dialog top-layer wiring", async () => {
+  const agentDesc = extractSelectDescriptor({
+    id: "continueAgentSelect",
+    value: "codex:work",
+    options: [
+      { value: "codex:work", textContent: "Codex · Work", selected: true },
+      { value: "", textContent: "暂无已安装的 Agent", selected: false },
+    ],
+  });
+  assert.equal(agentDesc.variant, "field");
+  assert.match(agentDesc.leadingHtml, /ac-provider-icon is-codex/);
+  const agentTriggerHtml = renderCustomSelectTriggerInnerHtml(agentDesc);
+  assert.match(agentTriggerHtml, /ac-provider-icon is-codex/);
+  assert.match(agentTriggerHtml, /Codex · Work/);
+
+  const agentMenuHtml = renderCustomSelectMenuHtml(agentDesc);
+  assert.match(agentMenuHtml, /data-ac-option-value="codex:work"[^>]*>[\s\S]*ac-provider-icon is-codex/);
+
+  const emptyAgentDesc = extractSelectDescriptor({
+    id: "continueAgentSelect",
+    value: "",
+    options: [{ value: "", textContent: "暂无已安装的 Agent", selected: true }],
+  });
+  assert.equal(emptyAgentDesc.variant, "field");
+  assert.equal(emptyAgentDesc.leadingHtml, "");
+  assert.doesNotMatch(renderCustomSelectTriggerInnerHtml(emptyAgentDesc), /ac-provider-icon/);
+
+  const modelDesc = extractSelectDescriptor({
+    id: "continueModelSelect",
+    value: "gemini-4-carbon-high",
+    options: [{ value: "gemini-4-carbon-high", textContent: "Gemini 4 Carbon (High)", selected: true }],
+  });
+  assert.equal(modelDesc.variant, "field");
+  assert.equal(modelDesc.triggerLabel, "Gemini 4 Carbon (High)");
+  assert.ok(renderCustomSelectTriggerInnerHtml(modelDesc).includes(">Gemini 4 Carbon (High)<"));
+
+  const effortDesc = extractSelectDescriptor({
+    id: "continueEffortSelect",
+    disabled: true,
+    value: "",
+    options: [{ value: "", textContent: "默认强度", selected: true }],
+  });
+  assert.equal(effortDesc.variant, "field");
+  assert.equal(effortDesc.disabled, true);
+  assert.ok(renderCustomSelectTriggerInnerHtml(effortDesc).includes(">默认强度<"));
+
+  const [indexHtml, appJs, appCss, customSelectJs] = await Promise.all([
+    readFile(new URL("../public/index.html", import.meta.url), "utf8"),
+    readFile(new URL("../public/app.js", import.meta.url), "utf8"),
+    readFile(new URL("../public/app.css", import.meta.url), "utf8"),
+    readFile(new URL("../public/custom-select.js", import.meta.url), "utf8"),
+  ]);
+
+  assert.match(indexHtml, /<div class="field"><span>Agent · 账号实例<\/span><select id="continueAgentSelect"/);
+  assert.match(indexHtml, /<div class="field"><span>模型<\/span><select id="continueModelSelect"/);
+  assert.match(indexHtml, /<div class="field"><span>思考强度<\/span><select id="continueEffortSelect"/);
+
+  const initMatch = appJs.match(/initComposerCustomSelects\(\[([\s\S]*?)\]\)/);
+  assert.ok(initMatch?.[1], "app.js should invoke initComposerCustomSelects");
+  for (const id of ["continueAgentSelect", "continueModelSelect", "continueEffortSelect"]) {
+    assert.ok(initMatch[1].includes(`"${id}"`), `initComposerCustomSelects missing ${id}`);
+  }
+
+  assert.match(customSelectJs, /closest\?\.\("dialog\[open\]"\)/);
+  assert.match(appCss, /select\.is-custom-enhanced[\s\S]*?display:\s*none\s*!important;/);
+  assert.match(appCss, /\.ac-select-trigger\.is-variant-field\s*\{/);
 });

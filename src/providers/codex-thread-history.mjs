@@ -4,10 +4,111 @@ import {
   normalizeCodexAgentMessageItem,
   normalizeCodexUserMessageItem,
 } from "../codex-input-clean.mjs";
-import { decodeTailCursor, readLargeThreadPreview } from "./codex-large-preview.mjs";
+import {
+  decodeTailCursor,
+  decodeZstTurnCursor,
+  readCompressedThreadPreview,
+  readLargeThreadPreview,
+} from "./codex-large-preview.mjs";
 
 export const LARGE_THREAD_BYTES = 2 * 1024 * 1024;
 const ACTIVITY_SCAN_BYTES = 256 * 1024;
+
+export function normalizeCodexAsyncQuestions(rawQuestions = []) {
+  const list = Array.isArray(rawQuestions) ? rawQuestions : [];
+  const validEntries = [];
+  for (const q of list) {
+    if (!q || typeof q !== "object") continue;
+    const question = String(q.title || q.question || q.prompt || "").trim();
+    const options = (Array.isArray(q.options) ? q.options : [])
+      .map((opt) => (typeof opt === "string"
+        ? { label: opt.trim(), description: "" }
+        : {
+            label: String(opt?.label ?? opt?.name ?? opt?.value ?? "").trim(),
+            description: String(opt?.description || "").trim(),
+          }))
+      .filter((opt) => opt.label);
+    if (!question && !options.length) continue;
+    validEntries.push({ raw: q, question, options });
+  }
+  return validEntries.map((entry, idx) => ({
+    id: String(entry.raw.id || `q_${idx}`),
+    header: String(entry.raw.header || (validEntries.length > 1 ? `问题 ${idx + 1}` : "待确认")),
+    question: entry.question,
+    isOther: true,
+    multiSelect: Boolean(entry.raw.multiSelect ?? entry.raw.is_multi_select),
+    options: entry.options,
+  }));
+}
+
+export function buildCodexAsyncQuestionSignature(questions = []) {
+  const list = Array.isArray(questions) ? questions : [];
+  if (!list.length) return "";
+  return JSON.stringify(
+    list.map((q) => [
+      String(q?.question || q?.title || "").trim(),
+      Boolean(q?.multiSelect),
+      (Array.isArray(q?.options) ? q.options : [])
+        .map((opt) => String(opt?.label ?? opt ?? "").trim())
+        .filter(Boolean),
+    ]),
+  );
+}
+
+export function extractPendingCodexAsyncQuestionsFromTurns(turns = []) {
+  if (!Array.isArray(turns) || !turns.length) return null;
+  const lastTurn = turns[turns.length - 1];
+  if (!lastTurn || (lastTurn.status !== "inProgress" && lastTurn.status !== "running")) {
+    return null;
+  }
+  const items = Array.isArray(lastTurn.items) ? lastTurn.items : [];
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (!item || typeof item !== "object") continue;
+    if (item.type === "userMessage") return null;
+    const isAsyncQuestionMsg = item.delivery === "async" || (Array.isArray(item.questions) && item.questions.length > 0);
+    if (item.type === "agentMessage" && isAsyncQuestionMsg) {
+      const questions = normalizeCodexAsyncQuestions(item.questions);
+      if (questions.length) {
+        return {
+          turnId: String(lastTurn.id || ""),
+          itemId: String(item.id || ""),
+          questions,
+        };
+      }
+    }
+    if (
+      item.type === "agentMessage"
+      && !isAsyncQuestionMsg
+      && item.phase !== "commentary"
+      && String(item.text || "").trim()
+    ) {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function formatCodexAsyncQuestionReply(questions = [], answers = {}) {
+  const list = Array.isArray(questions) ? questions : [];
+  const answerMap = answers && typeof answers === "object" ? answers : {};
+  const lines = [];
+  list.forEach((q, idx) => {
+    const qId = String(q?.id || `q_${idx}`);
+    const entry = answerMap[qId];
+    const values = Array.isArray(entry?.answers)
+      ? entry.answers
+      : (Array.isArray(entry) ? entry : (entry !== undefined && entry !== null ? [String(entry)] : []));
+    const answerText = values.map((s) => String(s || "").trim()).filter(Boolean).join("、");
+    if (!answerText) return;
+    if (list.length === 1) {
+      lines.push(answerText);
+    } else {
+      lines.push(`${idx + 1}. ${q?.question || q?.title || q?.header || qId}\n回答：${answerText}`);
+    }
+  });
+  return lines.join("\n\n").trim();
+}
 
 function parseTurnRolloutMeta(chunk) {
   const times = new Map();
@@ -100,6 +201,36 @@ function stripTurnSourceIndexes(turns = []) {
   });
 }
 
+async function resolveRolloutFiles(rolloutPath) {
+  const rawPath = String(rolloutPath || "").trim();
+  if (!rawPath) {
+    return { jsonlPath: "", jsonlSize: 0, zstPath: "", zstSize: 0 };
+  }
+  if (rawPath.endsWith(".zst")) {
+    try {
+      const st = await stat(rawPath);
+      if (st.isFile() && st.size > 0) {
+        return { jsonlPath: "", jsonlSize: 0, zstPath: rawPath, zstSize: st.size };
+      }
+    } catch {}
+    return { jsonlPath: "", jsonlSize: 0, zstPath: "", zstSize: 0 };
+  }
+  try {
+    const st = await stat(rawPath);
+    if (st.isFile() && st.size > 0) {
+      return { jsonlPath: rawPath, jsonlSize: st.size, zstPath: "", zstSize: 0 };
+    }
+  } catch {}
+  const zstCandidate = `${rawPath}.zst`;
+  try {
+    const st = await stat(zstCandidate);
+    if (st.isFile() && st.size > 0) {
+      return { jsonlPath: "", jsonlSize: 0, zstPath: zstCandidate, zstSize: st.size };
+    }
+  } catch {}
+  return { jsonlPath: "", jsonlSize: 0, zstPath: "", zstSize: 0 };
+}
+
 export async function loadCodexThreadHistory({
   client = null,
   getClient = null,
@@ -112,20 +243,41 @@ export async function loadCodexThreadHistory({
   automationNames = null,
 } = {}) {
   const rolloutPath = indexedThread?.rolloutPath || indexedThread?.path || "";
-  let fileSize = 0;
-  if (rolloutPath) {
-    try {
-      fileSize = (await stat(rolloutPath)).size;
-    } catch {
-      fileSize = 0;
-    }
+  let rolloutFiles = await resolveRolloutFiles(rolloutPath);
+
+  const zstEndIndex = cursor ? decodeZstTurnCursor(cursor) : null;
+  if (zstEndIndex !== null && rolloutFiles.zstPath) {
+    const preview = await readCompressedThreadPreview(rolloutFiles.zstPath, {
+      endIndex: zstEndIndex,
+      limit: detail === "full" ? null : limit,
+      automationNames,
+    });
+    const baseThread = indexedThread || {
+      id: rawId,
+      preview: "",
+      cwd: "",
+      createdAt: 0,
+      updatedAt: 0,
+      model: "",
+      reasoningEffort: "",
+    };
+    return {
+      thread: {
+        ...baseThread,
+        id: rawId,
+        turns: stripTurnSourceIndexes(preview.turns),
+        largeHistory: true,
+      },
+      nextCursor: preview.nextCursor,
+    };
   }
 
   const endOffset = cursor ? decodeTailCursor(cursor) : null;
-  const forcePreview = Boolean(endOffset !== null) || (detail !== "full" && fileSize >= largeBytesThreshold);
+  const forcePreview = Boolean(endOffset !== null)
+    || (detail !== "full" && rolloutFiles.jsonlSize >= largeBytesThreshold);
 
-  if (forcePreview && rolloutPath && fileSize > 0) {
-    const preview = await readLargeThreadPreview(rolloutPath, {
+  if (forcePreview && rolloutFiles.jsonlPath && rolloutFiles.jsonlSize > 0) {
+    const preview = await readLargeThreadPreview(rolloutFiles.jsonlPath, {
       endOffset,
       limit,
       automationNames,
@@ -150,23 +302,99 @@ export async function loadCodexThreadHistory({
     };
   }
 
-  const activeClient = client || (typeof getClient === "function" ? await getClient() : null);
-  if (!activeClient) {
+  const hasLocalRollout = rolloutFiles.zstSize > 0 || rolloutFiles.jsonlSize > 0;
+  let activeClient = client;
+  let clientError = null;
+  if (!activeClient && typeof getClient === "function") {
+    try {
+      activeClient = await getClient();
+    } catch (err) {
+      if (!hasLocalRollout) throw err;
+      clientError = err;
+    }
+  }
+  if (!activeClient && !hasLocalRollout) {
     throw new Error("Codex 客户端不可用");
   }
-  const [result, preloadedMeta] = await Promise.all([
-    activeClient.request("thread/read", {
-      threadId: rawId,
-      includeTurns: true,
-    }),
-    rolloutPath ? readRecentRolloutTurnMeta(rolloutPath) : Promise.resolve(null),
-  ]);
+
+  let result = null;
+  let rpcError = clientError || (!activeClient ? new Error("Codex 客户端不可用") : null);
+  let preloadedMeta = null;
+  if (activeClient) {
+    const [rpcRes, metaRes] = await Promise.all([
+      activeClient.request("thread/read", {
+        threadId: rawId,
+        includeTurns: true,
+      }).catch((err) => {
+        if (hasLocalRollout) {
+          rpcError = err;
+          return null;
+        }
+        throw err;
+      }),
+      rolloutFiles.jsonlPath ? readRecentRolloutTurnMeta(rolloutFiles.jsonlPath) : Promise.resolve(null),
+    ]);
+    result = rpcRes;
+    preloadedMeta = metaRes;
+  }
+
   const thread = result?.thread || result || { id: rawId, turns: [] };
+  const rpcRolloutPath = thread.path || thread.rolloutPath || "";
+  if (
+    rolloutFiles.jsonlSize === 0
+    && rolloutFiles.zstSize === 0
+    && rpcRolloutPath
+    && rpcRolloutPath !== rolloutPath
+  ) {
+    rolloutFiles = await resolveRolloutFiles(rpcRolloutPath);
+  }
+
+  if (rpcError || !Array.isArray(thread.turns) || thread.turns.length === 0) {
+    if (rolloutFiles.zstPath && rolloutFiles.zstSize > 0) {
+      const preview = await readCompressedThreadPreview(rolloutFiles.zstPath, {
+        endIndex: null,
+        limit: detail === "full" ? null : limit,
+        automationNames,
+      });
+      if (preview.turns.length > 0 || !rpcError) {
+        return {
+          thread: {
+            ...(indexedThread || {}),
+            ...thread,
+            id: rawId,
+            turns: stripTurnSourceIndexes(preview.turns),
+            ...(preview.nextCursor ? { largeHistory: true } : {}),
+          },
+          nextCursor: preview.nextCursor,
+        };
+      }
+    } else if (rolloutFiles.jsonlPath && rolloutFiles.jsonlSize > 0) {
+      const preview = await readLargeThreadPreview(rolloutFiles.jsonlPath, {
+        endOffset: null,
+        limit: detail === "full" ? 1000 : limit,
+        automationNames,
+      });
+      if (preview.turns.length > 0) {
+        return {
+          thread: {
+            ...(indexedThread || {}),
+            ...thread,
+            id: rawId,
+            turns: stripTurnSourceIndexes(preview.turns),
+            ...(detail !== "full" && preview.nextCursor ? { largeHistory: true } : {}),
+          },
+          nextCursor: detail === "full" ? null : preview.nextCursor,
+        };
+      }
+    }
+    if (rpcError) throw rpcError;
+  }
+
   if (Array.isArray(thread.turns)) {
     thread.turns = normalizeCodexTurns(thread.turns, automationNames);
   }
-  const resolvedRolloutPath = thread.path || thread.rolloutPath || rolloutPath;
-  if (Array.isArray(thread.turns) && resolvedRolloutPath) {
+  const resolvedRolloutPath = rolloutFiles.jsonlPath || rpcRolloutPath || rolloutPath;
+  if (Array.isArray(thread.turns) && resolvedRolloutPath && !resolvedRolloutPath.endsWith(".zst")) {
     const meta = (preloadedMeta && resolvedRolloutPath === rolloutPath)
       ? preloadedMeta
       : await readRecentRolloutTurnMeta(resolvedRolloutPath);

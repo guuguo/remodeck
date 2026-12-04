@@ -15,18 +15,11 @@
 .sprite-thinking-stop { appearance: none; border: 1px solid rgba(248, 113, 113, 0.48); background: rgba(239, 68, 68, 0.14); color: #fca5a5; border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 600; line-height: 1.4; cursor: pointer; flex-shrink: 0; }
 .sprite-thinking-stop:hover { background: rgba(239, 68, 68, 0.28); border-color: rgba(248, 113, 113, 0.78); }
 .sprite-fs-thinking.is-popover { padding: 6px 9px; font-size: 11.5px; border: 1px solid rgba(56, 189, 248, 0.25); }
-.sprite-answer-actions, .sprite-card-actions, .sprite-tour-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.sprite-answer-actions button, .sprite-card-actions button, .sprite-tour-controls button, .sprite-memory button { border: 1px solid #64748b55; background: #64748b18; color: inherit; border-radius: 8px; padding: 5px 9px; cursor: pointer; font: inherit; }
+.sprite-answer-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sprite-answer-actions button, .sprite-memory button { border: 1px solid #64748b55; background: #64748b18; color: inherit; border-radius: 8px; padding: 5px 9px; cursor: pointer; font: inherit; }
 .sprite-answer-actions { margin-top: 8px; }
-.sprite-work-cards { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
-.sprite-work-card { padding: 10px; margin: 8px; border: 1px solid #38bdf855; border-radius: 10px; background: #38bdf80b; font-size: 12px; }
-.sprite-work-card p { margin: 6px 0; line-height: 1.5; }
-.sprite-work-card textarea { box-sizing: border-box; width: 100%; min-height: 64px; margin-top: 8px; resize: vertical; color: inherit; background: #64748b18; border: 1px solid #64748b55; border-radius: 6px; padding: 6px; }
-.sprite-card-actions { margin-top: 8px; }
-.sprite-card-actions > button:first-child { background: #0284c733; border-color: #38bdf8; }
-.sprite-card-actions .sprite-card-quiet { margin-left: auto; border-color: transparent; background: none; opacity: .65; padding-inline: 4px; }
 .sprite-source-label { font-size: 10px; color: var(--text-muted, #94a3b8); }
-.sprite-tour-controls, .sprite-memory { flex-shrink: 0; padding: 8px 10px; border-bottom: 1px solid #64748b33; font-size: 11px; }
+.sprite-memory { flex-shrink: 0; padding: 8px 10px; border-bottom: 1px solid #64748b33; font-size: 11px; }
 .sprite-memory ul { max-height: 80px; overflow: auto; padding-left: 16px; }
 .sprite-dispatch-confirm { line-height: 1.6; margin: 0 0 7px; }
 .sprite-popover-card > .sprite-preview-card { flex-shrink: 1; min-height: 0; overflow-y: auto; }
@@ -50,26 +43,18 @@
   .sprite-input-row, .sprite-quick-row, .sprite-pop-head { flex-shrink: 0; }
   .sprite-quick-row { flex-wrap: nowrap; overflow-x: auto; }
   .sprite-quick-chip { flex-shrink: 0; }
-  .sprite-work-cards { max-height: 23dvh; }
-  .sprite-tour-controls { padding: 5px 10px; }
   .sprite-pop-titles strong { max-width: 125px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sprite-prefs-drawer, .sprite-memory { max-height: 12dvh; overflow: auto; }
   /* Typing: the keyboard takes half the screen, so the conversation gets the
-     room and the tour bar, work cards and quick chips step aside until blur. */
+     room and the quick chips step aside until blur. */
   .sprite-assistant-mount.is-3d .sprite-popover-card:has(.sprite-input-row :focus) { max-height: calc(var(--app-height, 100dvh) * .62); }
-  .sprite-popover-card:has(.sprite-input-row :focus) :is(.sprite-tour-controls, .sprite-work-cards, .sprite-quick-row) { display: none; }
+  .sprite-popover-card:has(.sprite-input-row :focus) .sprite-quick-row { display: none; }
   .sprite-popover-card:has(.sprite-input-row :focus) .sprite-feed { min-height: 96px; }
 }
 
 @media (max-width: 600px) {
   :root[data-theme="light"] .sprite-assistant-mount.is-3d .sprite-popover-card { background: #f5f9fff5; color: #172033; }
 }
-.sprite-card-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.sprite-card-tag { font-size: 10px; line-height: 1.4; padding: 0 6px; border-radius: 999px; border: 1px solid #94a3b855; color: var(--text-muted, #94a3b8); }
-.sprite-card-tag.is-ticket { border-color: #f59e0b88; color: #f59e0b; }
-.sprite-card-goal { margin: 4px 0; color: var(--text-muted, #94a3b8); }
-.sprite-card-goal.is-muted { font-style: italic; }
-.sprite-card-criteria { margin: 4px 0 6px; padding-left: 18px; line-height: 1.5; }
 .sprite-icon-btn.sprite-handsfree-btn { width: auto; padding: 0 7px; gap: 3px; }
 .sprite-handsfree-label { font-size: 11px; line-height: 1; }
 .sprite-executed-tag { display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; padding: 2px 8px; border-radius: 999px; font-size: 11px; color: #86efac; background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(16, 185, 129, 0.38); }

@@ -11,6 +11,7 @@ import {
   isSubpathOrEqual,
   isUserHomePath,
   normalizeWorkspacePath,
+  openUrlInBrowser,
   prepareCrossPlatformSpawn,
   providerCandidatePaths,
   resolveExecutableCrossPlatform,
@@ -233,10 +234,14 @@ test("prepareCrossPlatformSpawn unwraps npm .cmd shims, runs .mjs via node, and 
 
 test("decodeFileUri, decodeWorkspaceUri, resolveAgyAcpLaunch, and decodeSlugFallback handle Windows & Linux paths", () => {
   assert.equal(decodeFileUri("file:///C:/Users/Alice/agent-control/"), "C:\\Users\\Alice\\agent-control");
-  assert.equal(decodeFileUri("file:///c%3A/dev/my%20app"), "c:\\dev\\my app");
+  assert.equal(decodeFileUri("file:///c%3A/dev/my%20app"), "C:\\dev\\my app");
   assert.equal(decodeFileUri("file://nas/share/repo/"), "\\\\nas\\share\\repo");
   assert.equal(normalizeWorkspacePath("C:\\"), "C:\\");
   assert.equal(normalizeWorkspacePath("D:"), "D:\\");
+  assert.equal(normalizeWorkspacePath("d:"), "D:\\");
+  assert.equal(normalizeWorkspacePath("e:\\alice\\repo\\"), "E:\\alice\\repo");
+  assert.equal(normalizeWorkspacePath("\\\\?\\e:\\alice\\repo"), "E:\\alice\\repo");
+  assert.equal(normalizeWorkspacePath("\\\\?\\UNC\\nas\\share\\repo\\"), "\\\\nas\\share\\repo");
 
   assert.equal(isUserHomePath("C:\\Users\\Alice", "C:\\Users\\Alice"), true);
   assert.equal(
@@ -369,4 +374,29 @@ test("background execFile/spawn callers enforce windowsHide on Windows", async (
   for (const block of spawnBlocks) {
     assert.match(block, /windowsHide:\s*true/, "NdjsonWorkerClient spawn call must set windowsHide: true");
   }
+});
+
+test("openUrlInBrowser validates http/https schemes and avoids cmd.exe injection on Windows", () => {
+  const calls = [];
+  const spawnMock = (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    return { on() {}, unref() {} };
+  };
+
+  assert.equal(openUrlInBrowser("https://auth.example.com/oauth?client_id=abc&redirect_uri=http://localhost", {
+    platform: "win32",
+    env: {},
+    spawnImpl: spawnMock,
+  }), true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, "rundll32.exe");
+  assert.deepEqual(calls[0].args, [
+    "url.dll,FileProtocolHandler",
+    "https://auth.example.com/oauth?client_id=abc&redirect_uri=http://localhost",
+  ]);
+  assert.notEqual(calls[0].cmd, "cmd.exe");
+
+  assert.equal(openUrlInBrowser("file:///etc/passwd", { platform: "darwin", env: {}, spawnImpl: spawnMock }), false);
+  assert.equal(openUrlInBrowser("javascript:alert(1)", { platform: "win32", env: {}, spawnImpl: spawnMock }), false);
+  assert.equal(calls.length, 1);
 });

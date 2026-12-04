@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import { basename, extname, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -108,7 +108,7 @@ const SKIP_BASENAME_DIRS = new Set(["node_modules", ".git", ".venv", "dist", "bu
 
 const BLOCKED_DIR_SEGMENT_RE = /(?:^|\/)(?:\.(?:ssh|gnupg|aws|kube|codex|claude|git)|Library\/Keychains)(?:\/|$)/i;
 const CORE_BLOCKED_DIR_RE = /(?:^|\/)(?:\.(?:ssh|gnupg|aws|kube|git)|Library\/Keychains)(?:\/|$)/i;
-const BLOCKED_FILE_NAME_RE = /^(?:\.env(?:\.[^/]*)?|auth\.json|.*\.pem|.*\.key|\.npmrc|\.netrc|relay-auth\.json|tunnel-auth\.json|id_rsa(?:\..*)?|id_ed25519(?:\..*)?|.*(?:credential|secret).*)$/i;
+const BLOCKED_FILE_NAME_RE = /^(?:\.env(?:\.[^/]*)?|auth\.json|.*\.pem|.*\.key|\.npmrc|\.netrc|relay-auth\.json|relay-app-shares\.json|tunnel-auth\.json|id_rsa(?:\..*)?|id_ed25519(?:\..*)?|.*(?:credential|secret).*)$/i;
 
 const inFlightCompressions = new Map();
 
@@ -413,4 +413,67 @@ export async function readPreviewableFileMeta(filePath, {
   } finally {
     await fh.close().catch(() => {});
   }
+}
+
+/**
+ * Inspect a local directory and return sorted visible child entries for preview.
+ */
+export async function readPreviewableDirectoryMeta(dirPath, { maxEntries = 200 } = {}) {
+  const dirReal = await realpath(dirPath).catch(() => resolve(dirPath));
+  const dirents = await readdir(dirPath, { withFileTypes: true });
+  const visible = [];
+  for (const entry of dirents) {
+    const name = entry?.name || "";
+    if (!name || name === ".DS_Store") continue;
+    const fullPath = resolve(dirPath, name);
+    if (isBlockedPreviewFile(fullPath)) continue;
+    if (typeof entry.isSymbolicLink === "function" && entry.isSymbolicLink()) {
+      const targetReal = await realpath(fullPath).catch(() => "");
+      if (!targetReal || isBlockedPreviewFile(targetReal) || !isSubpathOrEqual(dirReal, targetReal)) {
+        continue;
+      }
+    }
+    visible.push({
+      name,
+      fullPath,
+      isDirHint: Boolean(entry.isDirectory()),
+    });
+  }
+  visible.sort((a, b) => {
+    if (a.isDirHint !== b.isDirHint) return a.isDirHint ? -1 : 1;
+    return a.name.localeCompare(b.name, "zh-CN");
+  });
+
+  const entryCount = visible.length;
+  const sliced = visible.slice(0, Math.max(1, Number(maxEntries) || 200));
+  const entries = await Promise.all(
+    sliced.map(async (item) => {
+      const st = await stat(item.fullPath).catch(() => null);
+      const isDir = item.isDirHint || Boolean(st?.isDirectory());
+      return {
+        name: item.name,
+        kind: isDir ? "directory" : "file",
+        size: isDir ? 0 : (st?.size || 0),
+        path: item.fullPath,
+      };
+    }),
+  );
+
+  entries.sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === "directory" ? -1 : 1;
+    return a.name.localeCompare(b.name, "zh-CN");
+  });
+
+  return {
+    kind: "directory",
+    language: "",
+    name: basename(dirPath) || dirPath,
+    mimeType: "inode/directory",
+    size: 0,
+    truncated: entryCount > entries.length,
+    lineCount: 0,
+    content: "",
+    entryCount,
+    entries,
+  };
 }

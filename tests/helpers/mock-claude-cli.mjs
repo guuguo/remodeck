@@ -31,11 +31,12 @@ if (args[0] === "auth" && args[1] === "status") {
 
 const sessionId = readArg("--session-id") || readArg("--resume") || "mock-claude-session";
 const model = readArg("--model") || "claude-sonnet-4-6";
+const noSessionPersistence = args.includes("--no-session-persistence");
 const pendingControl = new Map();
 let interrupted = false;
 
 function writeJsonl(obj) {
-  if (!configDir) return;
+  if (!configDir || noSessionPersistence) return;
   const dir = resolve(configDir, "projects", "-tmp-mock-claude");
   mkdirSync(dir, { recursive: true });
   appendFileSync(resolve(dir, `${sessionId}.jsonl`), `${JSON.stringify({
@@ -163,6 +164,8 @@ async function handleUserTurn(userMsg) {
     reply = "Claude 第一阶段完成，仍需收尾。";
   } else if (isGoalContinuation || text.includes("[COMPLETE_NOW]")) {
     reply = "Claude 目标全部完成。\n<!-- GOAL_COMPLETE -->";
+  } else if (text.includes('viewBox="0 0 800 500"')) {
+    reply = '```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500"><circle cx="400" cy="250" r="70" fill="#f59e0b"><animateTransform attributeName="transform" type="rotate" from="0 400 250" to="360 400 250" dur="3s" repeatCount="indefinite"/></circle><path d="M350 250 L450 250" stroke="#fff" stroke-width="6"/></svg>\n```';
   }
 
   // Emit streaming deltas first, then full assistant message + result.

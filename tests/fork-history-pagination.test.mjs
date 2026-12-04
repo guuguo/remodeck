@@ -137,3 +137,77 @@ test("分叉会话全量刷新遇到重复 agy-step-0 与尾部临时轮次时�
     ["agy-step-0", "agy-step-2", "agy-step-4", "agy-step-0", "agy-step-2"],
   );
 });
+
+test("ForkStore v1->v2 迁移拆分独立分叉正文并裁剪 reasoning 与内联 base64 大图", async (t) => {
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-fork-migrate-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dataDir = resolve(root, "data");
+  await mkdir(dataDir, { recursive: true });
+  const forkFile = resolve(dataDir, "forked-threads.json");
+  const legacyId = "codex:default:fork-legacy-1";
+  const fakeBase64 = `data:image/png;base64,${"A".repeat(4096)}`;
+
+  await writeFile(
+    forkFile,
+    JSON.stringify({
+      version: 1,
+      forks: [
+        {
+          id: legacyId,
+          rawId: "fork-legacy-1",
+          provider: "codex",
+          profileId: "default",
+          cwd: "/Users/alice/demo-app",
+          name: "旧分叉",
+          title: "旧分叉",
+          createdAt: 1700000000,
+          updatedAt: 1700000010,
+          archived: false,
+          materializedThreadId: "",
+          isForkDraft: true,
+          prefixTurns: [
+            {
+              id: "turn-1",
+              status: "completed",
+              items: [
+                {
+                  type: "userMessage",
+                  content: [
+                    { type: "text", text: "查看截图并给出结论" },
+                    { type: "image", url: fakeBase64 },
+                  ],
+                },
+                { type: "reasoning", summary: ["很长的思考过程"], content: ["详细推理原文"] },
+                { type: "agentMessage", text: "这是最终答复。" },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+    "utf8",
+  );
+
+  const store = new ForkStore({ filePath: forkFile });
+  await store.load();
+  await store.flush();
+
+  const migratedIndexRaw = await readFile(forkFile, "utf8");
+  const migratedIndex = JSON.parse(migratedIndexRaw);
+  assert.equal(migratedIndex.version, 2);
+  assert.equal("prefixTurns" in migratedIndex.forks[0], false);
+  assert.equal(migratedIndex.forks[0].turnCount, 1);
+  assert.equal(migratedIndexRaw.includes(fakeBase64), false);
+  assert.equal(migratedIndexRaw.includes("详细推理原文"), false);
+
+  const reloaded = new ForkStore({ filePath: forkFile });
+  await reloaded.load();
+  const turns = await reloaded.getPrefixTurns(legacyId);
+  assert.equal(turns.length, 1);
+  assert.deepEqual(turns[0].items.map((it) => it.type), ["userMessage", "agentMessage"]);
+  assert.equal(turns[0].items[0].content[0].text, "查看截图并给出结论");
+  assert.equal(turns[0].items[0].content[1].type, "image");
+  assert.equal("url" in turns[0].items[0].content[1], false);
+  assert.match(turns[0].items[0].content[1].path, /已从分叉快照省略原图/);
+  assert.equal(turns[0].items[1].text, "这是最终答复。");
+});

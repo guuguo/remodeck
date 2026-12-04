@@ -588,3 +588,120 @@ test("QuotaService consumes Claude CLI unifiedWindows stream events, expires sta
   assert.equal(qRolled.windows.weekly.remainingPercent, 66);
   assert.equal(qRolled.summaryText, "余 66%");
 });
+
+test("QuotaService merges live Antigravity daemon status over stale Cockpit cache", async (t) => {
+  const root = await mkdtemp(join(os.tmpdir(), "ac-quota-agy-daemon-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const homeDir = join(root, "home");
+  const cockpitDir = join(root, "cockpit");
+  const agyCacheDir = join(cockpitDir, "cache", "quota_api_v1_desktop", "authorized");
+  await mkdir(agyCacheDir, { recursive: true });
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const staleSec = nowSec - 12 * 3600;
+  await writeFile(join(agyCacheDir, "acc.json"), JSON.stringify({
+    email: "alice@example.com",
+    updatedAt: staleSec,
+    payload: {
+      quota_summary: {
+        groups: [
+          {
+            buckets: [
+              { bucketId: "gemini-5h", remainingFraction: 0.8, resetTime: staleSec + 3600 },
+              { bucketId: "gemini-weekly", remainingFraction: 0.61, resetTime: nowSec + 3 * 86400 },
+              { bucketId: "3p-5h", remainingFraction: 1, resetTime: staleSec + 3600 },
+            ],
+          },
+        ],
+      },
+    },
+  }));
+
+  const svc = new QuotaService({
+    homeDir,
+    cockpitDir,
+    nowFn: () => nowSec * 1000,
+    antigravityDaemonReader: async () => ({
+      observedAtSec: nowSec,
+      userStatus: {
+        email: "alice@example.com",
+        userTier: { name: "Google AI Ultra" },
+        cascadeModelConfigData: {
+          clientModelConfigs: [
+            {
+              label: "Gemini 4 Hydrogen (Medium)",
+              quotaInfo: { remainingFraction: 0.9047, resetTime: new Date((nowSec + 14940) * 1000).toISOString() },
+            },
+            {
+              label: "Claude Opus 5.5 (High)",
+              quotaInfo: { remainingFraction: 1, resetTime: new Date((nowSec + 18000) * 1000).toISOString() },
+            },
+          ],
+        },
+      },
+    }),
+  });
+
+  const res = await svc.collectAll([
+    { id: "desktop", provider: "antigravity", profileType: "desktop", installed: true, home: root },
+  ], { refresh: true });
+
+  const q = res.byKey["antigravity:desktop"];
+  assert.equal(q.source, "daemon+cockpit-cache");
+  assert.equal(q.planLabel, "AI Ultra");
+  assert.equal(q.windows.fiveHour.remainingPercent, 90);
+  assert.equal(q.windows.thirdPartyFiveHour.remainingPercent, 100);
+  assert.equal(q.windows.weekly.remainingPercent, 61);
+  assert.equal(q.windows.weekly.detail, "Cockpit 缓存旧");
+  assert.equal(q.updatedAt, nowSec);
+});
+
+test("QuotaService uses RetrieveUserQuotaSummary from Antigravity daemon without Cockpit", async (t) => {
+  const root = await mkdtemp(join(os.tmpdir(), "ac-quota-agy-summary-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const svc = new QuotaService({
+    homeDir: root,
+    cockpitDir: join(root, "no-cockpit"),
+    nowFn: () => nowSec * 1000,
+    antigravityDaemonReader: async () => ({
+      observedAtSec: nowSec,
+      quotaSummary: {
+        groups: [
+          {
+            buckets: [
+              { bucketId: "gemini-weekly", remainingFraction: 0.3207, resetTime: new Date((nowSec + 3 * 86400) * 1000).toISOString() },
+              { bucketId: "gemini-5h", remainingFraction: 0.882, resetTime: new Date((nowSec + 14400) * 1000).toISOString() },
+            ],
+          },
+          {
+            buckets: [
+              { bucketId: "3p-weekly", remainingFraction: 1 },
+              { bucketId: "3p-5h", remainingFraction: 1 },
+            ],
+          },
+        ],
+      },
+      userStatus: {
+        email: "alice@example.com",
+        userTier: { name: "Google AI Ultra" },
+      },
+    }),
+  });
+
+  const res = await svc.collectAll([
+    { id: "desktop", provider: "antigravity", profileType: "desktop", installed: true, home: root },
+  ], { refresh: true });
+
+  const q = res.byKey["antigravity:desktop"];
+  assert.equal(q.source, "daemon");
+  assert.equal(q.planLabel, "AI Ultra");
+  assert.equal(q.accountLabel, "alice@example.com");
+  assert.equal(q.windows.fiveHour.remainingPercent, 88);
+  assert.equal(q.windows.weekly.remainingPercent, 32);
+  assert.equal(q.windows.thirdPartyFiveHour.remainingPercent, 100);
+  assert.equal(q.windows.thirdPartyWeekly.remainingPercent, 100);
+  assert.equal(q.summaryText, "余 32%");
+});

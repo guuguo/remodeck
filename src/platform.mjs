@@ -121,17 +121,22 @@ export function isSubpathOrEqual(rootDir, targetPath, platform = process.platfor
  * Normalize POSIX, Windows drive, and UNC workspace paths cleanly.
  */
 export function normalizeWorkspacePath(cwd) {
-  const raw = String(cwd || "").trim();
+  let raw = String(cwd || "").trim();
   if (!raw) return "";
   if (raw === "/") return "/";
 
+  // Strip Windows extended-length path prefixes (`\\?\C:\...` and `\\?\UNC\server\share`).
+  raw = raw.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\([A-Za-z]:)/, "$1");
+
   const driveRootMatch = raw.match(/^([A-Za-z]:)[\\/]*$/);
   if (driveRootMatch) {
-    return `${driveRootMatch[1]}\\`;
+    return `${driveRootMatch[1].toUpperCase()}\\`;
   }
 
   if (isWindowsStylePath(raw)) {
-    const winSlashed = raw.replace(/\//g, "\\");
+    const winSlashed = raw
+      .replace(/\//g, "\\")
+      .replace(/^([a-z]):/, (_, drive) => `${drive.toUpperCase()}:`);
     const uncRootMatch = winSlashed.match(/^(\\\\[^\\]+\\[^\\]+)\\*$/);
     if (uncRootMatch) {
       return uncRootMatch[1];
@@ -440,6 +445,23 @@ export function providerCandidatePaths(tool, {
         p.join(appData, "npm", "grok.cmd"),
       ];
     }
+    if (tool === "qoder") {
+      return [
+        p.join(home, ".local", "bin", "qoder.exe"),
+        p.join(home, ".local", "bin", "qoder.cmd"),
+        p.join(home, ".local", "bin", "qodercli.cmd"),
+        p.join(appData, "npm", "qoder.cmd"),
+        p.join(appData, "npm", "qodercli.cmd"),
+      ];
+    }
+    if (tool === "zcode") {
+      return [
+        p.join(home, ".local", "bin", "zcode.exe"),
+        p.join(home, ".local", "bin", "zcode.cmd"),
+        p.join(appData, "npm", "zcode.cmd"),
+        p.join(localAppData, "Programs", "ZCode", "zcode.exe"),
+      ];
+    }
     if (tool === "cloudflared") {
       return [
         p.join(programFiles, "cloudflared", "cloudflared.exe"),
@@ -496,6 +518,21 @@ export function providerCandidatePaths(tool, {
         p.join(home, ".grok", "bin", "grok"),
         "/opt/homebrew/bin/grok",
         "/usr/local/bin/grok",
+      ];
+    }
+    if (tool === "qoder") {
+      return [
+        p.join(home, ".local", "bin", "qoder"),
+        p.join(home, ".local", "bin", "qodercli"),
+        "/opt/homebrew/bin/qoder",
+        "/usr/local/bin/qoder",
+      ];
+    }
+    if (tool === "zcode") {
+      return [
+        p.join(home, ".local", "bin", "zcode"),
+        "/opt/homebrew/bin/zcode",
+        "/usr/local/bin/zcode",
       ];
     }
     if (tool === "cloudflared") {
@@ -991,5 +1028,50 @@ export async function pickNativeDirectory({
       throw new Error("当前桌面环境缺少文件夹选择工具（zenity 或 kdialog），请直接输入目录路径");
     }
     throw err;
+  }
+}
+
+/**
+ * Open a URL in the host default browser across macOS, Windows, and Linux.
+ */
+export function openUrlInBrowser(url, {
+  env = process.env,
+  platform = process.platform,
+  spawnImpl = spawn,
+} = {}) {
+  const cleanUrl = String(url || "").trim();
+  if (!cleanUrl || /[\r\n\0]/.test(cleanUrl) || env?.AGENT_CONTROL_NO_HOST_OPEN === "1") {
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = new URL(cleanUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
+  const safeHref = parsed.href;
+  const norm = normalizePlatform(platform);
+  try {
+    let child;
+    if (norm === "darwin") {
+      child = spawnImpl("open", [safeHref], { env, detached: true, stdio: "ignore" });
+    } else if (norm === "win32") {
+      child = spawnImpl("rundll32.exe", ["url.dll,FileProtocolHandler", safeHref], {
+        env,
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    } else {
+      child = spawnImpl("xdg-open", [safeHref], { env, detached: true, stdio: "ignore" });
+    }
+    child?.on?.("error", () => {});
+    child?.unref?.();
+    return Boolean(child);
+  } catch {
+    return false;
   }
 }

@@ -3,11 +3,13 @@ import { readFileSync } from "node:fs";
 import os from "node:os";
 import { resolve } from "node:path";
 import { formatCompositeThreadId } from "../composite-id.mjs";
-import { execFileCrossPlatform } from "../platform.mjs";
+import { execFileCrossPlatform, killProcessTreeCrossPlatform, openUrlInBrowser, resolveUserHome, spawnCrossPlatform } from "../platform.mjs";
+import { resolveRealCliExecutable } from "./cli-maintenance.mjs";
 import { codexExecutionPolicy } from "../permissions.mjs";
 import { cleanPreviewText, displayThreadTitle } from "../thread-display.mjs";
 import { visibleControlThreads } from "../thread-access.mjs";
 import { readCodexAccount } from "./codex-account.mjs";
+import { importCodexAuth, listCodexAuthInbox, parseCodexAuthImport, restoreCodexAuth } from "./codex-auth-import.mjs";
 import {
   appServerEnvironment,
   appServerExecutable,
@@ -16,7 +18,13 @@ import {
   normalizeServerRequest,
 } from "./codex-app-server-client.mjs";
 import { CodexExecRunner } from "./codex-exec-runner.mjs";
-import { loadCodexThreadHistory } from "./codex-thread-history.mjs";
+import {
+  buildCodexAsyncQuestionSignature,
+  extractPendingCodexAsyncQuestionsFromTurns,
+  formatCodexAsyncQuestionReply,
+  loadCodexThreadHistory,
+  normalizeCodexAsyncQuestions,
+} from "./codex-thread-history.mjs";
 import { readRolloutActivitySnapshot } from "./codex-thread-activity.mjs";
 import {
   readCodexAutomationNames,
@@ -24,6 +32,7 @@ import {
   readCodexQueuedItems,
   readIndexedThreadById,
   readIndexedThreads,
+  readIndexedThreadsAsync,
 } from "./codex-thread-index.mjs";
 import { CodexThreadWriterRegistry } from "./codex-thread-writer.mjs";
 import { discoverCodexProfiles, readCodexPublicEndpoint } from "./profile-discovery.mjs";
@@ -117,6 +126,9 @@ export class CodexProvider {
   #modelsRefreshInFlight = new Map();
   #rateLimitsByProfile = new Map();
   #resumedThreads = new Set();
+  #resolvedAskKeys = new Set();
+  #resolvedAskSignatures = new Map();
+  #recentlyEmittedAsyncAsk = new Map();
   #execFileImpl;
   #execRunner;
   #onEvent;
@@ -225,6 +237,14 @@ export class CodexProvider {
 
     if (method === "turn/started" && rawId) {
       this.#writers.markActive(rawId, { turnId: params.turn?.id || "" });
+      this.#recentlyEmittedAsyncAsk.delete(`${profileId}:${rawId}`);
+      this.#onEvent({
+        type: "ask_question_cleared",
+        provider: "codex",
+        profileId,
+        rawId,
+        threadId: compositeId,
+      });
     } else if (method === "turn/completed" && rawId) {
       this.#writers.clearActive(rawId, params.turn?.id || "");
     } else if (method === "account/login/completed" || method === "account/updated") {
@@ -261,6 +281,104 @@ export class CodexProvider {
       method,
       params,
     });
+
+    if (method === "item/completed" && rawId && params?.item) {
+      const itemType = String(params.item.type || "").toLowerCase();
+      if (itemType === "agentmessage" || itemType === "agent_message") {
+        const questions = normalizeCodexAsyncQuestions(params.item.questions);
+        if (questions.length) {
+          this.#emitAsyncQuestionRequest(profileId, rawId, {
+            turnId: String(params.turnId || params.turn_id || ""),
+            itemId: String(params.item.id || ""),
+            questions,
+          });
+        } else {
+          const completedText = String(
+            params.item.text
+            || (Array.isArray(params.item.content) ? params.item.content.map((p) => p?.text || "").join("") : "")
+            || "",
+          ).trim();
+          if (params.item.delivery !== "async" && params.item.phase !== "commentary" && completedText) {
+            this.#clearAsyncAskState(profileId, rawId, compositeId);
+          }
+        }
+      } else if (itemType === "usermessage" || itemType === "user_message") {
+        this.#clearAsyncAskState(profileId, rawId, compositeId);
+      }
+    }
+  }
+
+  #clearAsyncAskState(profileId, rawId, compositeId) {
+    this.#recentlyEmittedAsyncAsk.delete(`${profileId}:${rawId}`);
+    this.#onEvent({
+      type: "ask_question_cleared",
+      provider: "codex",
+      profileId,
+      rawId,
+      threadId: compositeId,
+    });
+  }
+
+  #emitAsyncQuestionRequest(profileId, rawId, { turnId = "", itemId = "", questions = [] } = {}) {
+    if (!rawId || !Array.isArray(questions) || !questions.length) return false;
+    const askKey = `${profileId}:${rawId}:${itemId || turnId || questions[0]?.question || "ask"}`;
+    if (this.#resolvedAskKeys.has(askKey)) return false;
+    const askSignature = buildCodexAsyncQuestionSignature(questions);
+    const sigKey = askSignature ? `${profileId}:${rawId}:${askSignature}` : "";
+    if (sigKey && this.#resolvedAskSignatures.has(sigKey)) {
+      const entry = this.#resolvedAskSignatures.get(sigKey);
+      if (entry?.skipped || (Date.now() - Number(entry?.at || 0)) < 30_000) {
+        return false;
+      }
+      this.#resolvedAskSignatures.delete(sigKey);
+    }
+    this.#recentlyEmittedAsyncAsk.set(`${profileId}:${rawId}`, Date.now());
+    const reqId = `codex-ask-${rawId}-${itemId || turnId || "latest"}`;
+    const hasOptions = questions.some((q) => Array.isArray(q.options) && q.options.length > 0);
+    this.#onServerRequest({
+      id: reqId,
+      rawId: reqId,
+      askKey,
+      askSignature,
+      provider: "codex",
+      profileId,
+      rawThreadId: rawId,
+      threadId: formatCompositeThreadId("codex", profileId, rawId),
+      turnId,
+      itemId,
+      kind: "userInput",
+      isPromptFollowUp: true,
+      isBlocking: false,
+      title: hasOptions ? "Codex 需要你做出选择" : "Codex 需要你确认信息",
+      questions,
+    });
+    return true;
+  }
+
+  markFollowUpRequestResolved(profileId, rawRequest, { skipped = false } = {}) {
+    if (!rawRequest) return;
+    const targetProfileId = rawRequest.profileId || profileId;
+    if (rawRequest.askKey) this.#resolvedAskKeys.add(rawRequest.askKey);
+    const sig = rawRequest.askSignature || buildCodexAsyncQuestionSignature(rawRequest.questions);
+    if (rawRequest.rawThreadId && sig) {
+      this.#resolvedAskSignatures.set(`${targetProfileId}:${rawRequest.rawThreadId}:${sig}`, {
+        at: Date.now(),
+        skipped: Boolean(skipped),
+      });
+    }
+    if (rawRequest.rawThreadId) {
+      this.#recentlyEmittedAsyncAsk.delete(`${targetProfileId}:${rawRequest.rawThreadId}`);
+    }
+  }
+
+  unmarkFollowUpRequestResolved(profileId, rawRequest) {
+    if (!rawRequest) return;
+    const targetProfileId = rawRequest.profileId || profileId;
+    if (rawRequest.askKey) this.#resolvedAskKeys.delete(rawRequest.askKey);
+    const sig = rawRequest.askSignature || buildCodexAsyncQuestionSignature(rawRequest.questions);
+    if (rawRequest.rawThreadId && sig) {
+      this.#resolvedAskSignatures.delete(`${targetProfileId}:${rawRequest.rawThreadId}:${sig}`);
+    }
   }
 
   #handleServerRequest(profileId, msg) {
@@ -276,6 +394,24 @@ export class CodexProvider {
   }
 
   respondServerRequest(profileId, rawRequest, input = {}) {
+    if (rawRequest?.kind === "userInput" && rawRequest?.isPromptFollowUp) {
+      const decision = String(input?.decision || "accept");
+      if (decision === "decline" || decision === "cancel") {
+        this.markFollowUpRequestResolved(profileId, rawRequest, { skipped: true });
+        return { ok: true, skipped: true };
+      }
+      const followUpText = formatCodexAsyncQuestionReply(rawRequest.questions, input?.answers);
+      if (!followUpText) {
+        this.markFollowUpRequestResolved(profileId, rawRequest, { skipped: true });
+        return { ok: true, skipped: true };
+      }
+      this.markFollowUpRequestResolved(profileId, rawRequest, { skipped: false });
+      return {
+        ok: true,
+        followUpText,
+        preferSteer: true,
+      };
+    }
     const client = this.#clients.get(profileId);
     if (!client) {
       throw Object.assign(new Error("Codex 实例客户端未连接"), { status: 409 });
@@ -506,7 +642,7 @@ export class CodexProvider {
 
   async listThreads(profileId, { limit = 300, includeArchived = false } = {}) {
     const profile = await this.#getProfile(profileId);
-    let rows = readIndexedThreads(profile.home, { limit, includeArchived });
+    let rows = await readIndexedThreadsAsync(profile.home, { limit, includeArchived });
     if (!rows) {
       const client = await this.#getClient(profileId);
       const res = await client.request("thread/list", { limit, archived: includeArchived });
@@ -555,7 +691,7 @@ export class CodexProvider {
     };
   }
 
-  async readThread(profileId, rawId, { cursor = null, detail = "auto", limit = 12 } = {}) {
+  async readThread(profileId, rawId, { cursor = null, detail = "auto", limit = 12, passive = false } = {}) {
     const profile = await this.#getProfile(profileId);
     const indexed = readIndexedThreadById(profile.home, rawId);
     const automationNames = readCodexAutomationNames(profile.home);
@@ -596,6 +732,25 @@ export class CodexProvider {
     const queueSig = nativeQueuedTurns.map((item) => item.id).join(",");
     const baseCursor = String(activitySnapshot.cursor || "");
     const combinedCursor = queueSig ? `${baseCursor}|q=${queueSig}` : baseCursor;
+    if (!cursor && !passive) {
+      const pendingAsyncAsk = isLive
+        ? extractPendingCodexAsyncQuestionsFromTurns(thread.turns)
+        : null;
+      if (pendingAsyncAsk) {
+        this.#emitAsyncQuestionRequest(profileId, rawId, pendingAsyncAsk);
+      } else {
+        const recentAt = this.#recentlyEmittedAsyncAsk.get(`${profileId}:${rawId}`) || 0;
+        if (!recentAt || (Date.now() - recentAt) >= 3_000) {
+          this.#onEvent({
+            type: "ask_question_cleared",
+            provider: "codex",
+            profileId,
+            rawId,
+            threadId: compositeId,
+          });
+        }
+      }
+    }
     return {
       thread: normalized,
       nextCursor,
@@ -764,10 +919,10 @@ export class CodexProvider {
     expectedTurnId = "",
     writerConflictPolicy = "reject",
     executionMode = "app-server",
+    allowInterruptOnSteerFallback = true,
   } = {}) {
     const profile = await this.#getProfile(profileId);
-    const indexed = (readIndexedThreads(profile.home, { limit: 400, includeArchived: true }) || [])
-      .find((item) => item.id === rawId);
+    const indexed = readIndexedThreadById(profile.home, rawId);
     const resolvedCwd = cwd || indexed?.cwd || "";
     const inMemoryActive = this.#writers.getActive(rawId);
     const ownAppServerPid = this.#clients.get(profileId)?.pid || null;
@@ -775,6 +930,12 @@ export class CodexProvider {
 
     if (executionMode === "exec") {
       if (steer && inMemoryActive) {
+        if (!allowInterruptOnSteerFallback) {
+          throw Object.assign(new Error("当前会话正在运行，等待当前轮次完成后自动发送"), {
+            status: 409,
+            code: "thread_busy",
+          });
+        }
         await this.interrupt({ profileId, rawId }).catch(() => {});
         this.#writers.clearActive(rawId, inMemoryActive.turnId || "");
       } else if (!steer && inMemoryActive && writerConflictPolicy === "reject") {
@@ -880,6 +1041,12 @@ export class CodexProvider {
 
     const activeAfterSteerAttempt = this.#writers.getActive(rawId);
     if (steer && activeAfterSteerAttempt) {
+      if (!allowInterruptOnSteerFallback) {
+        throw Object.assign(new Error("当前会话正在运行，等待当前轮次完成后自动发送"), {
+          status: 409,
+          code: "thread_busy",
+        });
+      }
       await this.interrupt({ profileId, rawId }).catch(() => {});
       this.#writers.clearActive(rawId, activeAfterSteerAttempt.turnId || "");
     } else if (!steer && activeAfterSteerAttempt && writerConflictPolicy === "reject") {
@@ -1047,10 +1214,59 @@ export class CodexProvider {
     }
   }
 
-  async startProfileLogin(profileId = "default", { mode = "oauth", openOnHost = false } = {}) {
+  async listProfileAuthInbox(profileId = "default") {
+    const profile = await this.#getProfile(profileId);
+    return { items: await listCodexAuthInbox(profile.home) };
+  }
+
+  async startProfileLogin(profileId = "default", {
+    mode = "oauth",
+    subMode = "",
+    apiKey = "",
+    authJson = "",
+    archiveId = "",
+    openOnHost = false,
+    createLoginTerminal = null,
+  } = {}) {
     const profile = await this.#getProfile(profileId);
     const loginCommand = `CODEX_HOME=${shellQuote(profile.home)} codex login`;
     const canOpenHost = Boolean(openOnHost && this.#env.AGENT_CONTROL_NO_HOST_OPEN !== "1");
+
+    if (mode === "token" || mode === "restore-token") {
+      const auth = mode === "token" ? parseCodexAuthImport(authJson) : null;
+      await this.closeProfile(profileId);
+      const saved = mode === "token"
+        ? await importCodexAuth(profile.home, auth)
+        : await restoreCodexAuth(profile.home, archiveId);
+      await this.refreshProfiles();
+      return { ok: true, provider: "codex", profileId, mode, ...saved };
+    }
+
+    if (mode === "refresh") {
+      const client = await this.#getClient(profileId);
+      let result;
+      try {
+        result = await client.request("account/read", { refreshToken: true });
+      } catch (error) {
+        // Never forward provider diagnostics that could include credentials.
+        const unsupported = error?.code === -32601;
+        throw Object.assign(new Error(unsupported
+          ? "当前 Codex CLI 不支持刷新凭证，请升级后重试"
+          : "Token 刷新失败，请检查网络或重新登录后重试"), {
+          status: unsupported ? 400 : 502,
+          code: "codex_token_refresh_failed",
+        });
+      }
+      if (result?.account?.type !== "chatgpt") {
+        throw Object.assign(new Error("该实例没有可刷新的 ChatGPT 登录凭证，请先登录或导入 Token"), {
+          status: 400, code: "codex_oauth_required",
+        });
+      }
+      this.#modelsCache.delete(profileId);
+      this.#rateLimitsByProfile.delete(profileId);
+      await this.refreshProfiles();
+      return { ok: true, provider: "codex", profileId, mode: "refresh" };
+    }
 
     if (mode === "app") {
       try {
@@ -1069,6 +1285,104 @@ export class CodexProvider {
         mode: "app",
         loginCommand,
         message: "已使用独立实例目录启动 Codex 桌面端，登录或查看后可随时关闭窗口。",
+      };
+    }
+
+    if (mode === "apikey") {
+      const cleanKey = String(apiKey || "").trim();
+      if (!cleanKey) {
+        throw Object.assign(new Error("API Key 不能为空"), { status: 400, code: "invalid_api_key" });
+      }
+      const exe = resolveRealCliExecutable("codex", { env: this.#env });
+      if (!exe) {
+        throw Object.assign(new Error("未安装 Codex CLI，请先安装后再登录"), { status: 503, code: "cli_not_installed" });
+      }
+      await new Promise((resolveLogin, rejectLogin) => {
+        const child = spawnCrossPlatform(exe, ["login", "--with-api-key"], {
+          env: appServerEnvironment(this.#env, profile.home),
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+        });
+        child.stdin?.on("error", () => {});
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          killProcessTreeCrossPlatform(child);
+          rejectLogin(Object.assign(new Error("Codex API Key 登录超时"), { status: 504 }));
+        }, 20_000);
+        timer.unref?.();
+        child.stderr?.resume?.();
+        child.on("error", (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          rejectLogin(err);
+        });
+        child.on("close", (code) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (code === 0) {
+            resolveLogin();
+          } else {
+            rejectLogin(Object.assign(new Error(`Codex API Key 登录失败（退出码 ${code ?? "unknown"}），请检查 Key 是否有效或稍后重试`), { status: 400 }));
+          }
+        });
+        try {
+          child.stdin?.write(`${cleanKey}\n`);
+          child.stdin?.end();
+        } catch (err) {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            rejectLogin(err);
+          }
+        }
+      });
+      await this.closeProfile(profileId).catch(() => {});
+      await this.refreshProfiles().catch(() => {});
+      return {
+        ok: true,
+        provider: "codex",
+        profileId,
+        mode: "apikey",
+        signedIn: true,
+      };
+    }
+
+    if (mode === "embedded" || mode === "device") {
+      const isDevice = mode === "device" || subMode === "device";
+      const effectiveCommand = isDevice ? `${loginCommand} --device-auth` : loginCommand;
+      const exe = resolveRealCliExecutable("codex", { env: this.#env });
+      if (!exe) {
+        throw Object.assign(new Error("未安装 Codex CLI，请先安装后再登录"), { status: 503, code: "cli_not_installed" });
+      }
+      if (typeof createLoginTerminal === "function") {
+        const session = await createLoginTerminal({
+          command: exe,
+          args: isDevice ? ["login", "--device-auth"] : ["login"],
+          cwd: resolveUserHome(this.#env),
+          envOverrides: { CODEX_HOME: profile.home },
+          title: isDevice ? "Codex 设备码登录" : "登录 Codex",
+          meta: { provider: "codex", profileId },
+        });
+        return {
+          ok: true,
+          provider: "codex",
+          profileId,
+          mode: "embedded",
+          terminalSessionId: session.id,
+          loginCommand: effectiveCommand,
+        };
+      }
+      return {
+        ok: true,
+        provider: "codex",
+        profileId,
+        mode: "terminal",
+        openedTerminal: false,
+        loginCommand: effectiveCommand,
       };
     }
 
@@ -1099,13 +1413,7 @@ export class CodexProvider {
     const res = await client.request("account/login/start", { type: "chatgpt" });
     const authUrl = String(res?.authUrl || "");
     const loginId = String(res?.loginId || "");
-    let openedBrowser = false;
-    if (canOpenHost && authUrl && process.platform === "darwin") {
-      try {
-        await this.#execFileImpl("open", [authUrl]);
-        openedBrowser = true;
-      } catch {}
-    }
+    const openedBrowser = Boolean(canOpenHost && authUrl && openUrlInBrowser(authUrl, { env: this.#env }));
     return {
       ok: true,
       provider: "codex",

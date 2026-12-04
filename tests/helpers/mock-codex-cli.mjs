@@ -16,7 +16,7 @@ async function runMockExecCli(argv) {
 
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i];
-    if (arg === "--json" || arg === "--skip-git-repo-check") continue;
+    if (arg === "--json" || arg === "--skip-git-repo-check" || arg === "--ephemeral") continue;
     if (arg === "--dangerously-bypass-approvals-and-sandbox") {
       bypass = true;
       continue;
@@ -120,7 +120,9 @@ async function runMockExecCli(argv) {
     process.exit(1);
   }
 
-  const reply = `Codex exec 已处理: ${prompt}`;
+  const reply = prompt.includes('viewBox="0 0 800 500"')
+    ? '```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500"><defs><linearGradient id="g"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#a78bfa"/></linearGradient></defs><style>@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}</style><g style="transform-origin:400px 250px;animation:spin 4s linear infinite"><circle cx="400" cy="250" r="80" fill="url(#g)"/><rect x="380" y="170" width="40" height="160" fill="#fff"/></g></svg>\n```'
+    : `Codex exec 已处理: ${prompt}`;
   if (codexHome) {
     appendFileSync(
       resolve(codexHome, ".mock-exec-turns.jsonl"),
@@ -515,6 +517,31 @@ rl.on("line", (line) => {
     const t = threads.get(params.threadId);
     if (t) t.archived = false;
     send({ id, result: { ok: true } });
+    return;
+  }
+
+  if (method === "account/read") {
+    const home = process.env.CODEX_HOME || "";
+    if (existsSync(resolve(home, ".mock-refresh-unsupported"))) {
+      send({ id, error: { code: -32601, message: "Method not found" } });
+      return;
+    }
+    if (existsSync(resolve(home, ".mock-refresh-fail"))) {
+      send({ id, error: { code: -32000, message: "mock refresh failed with secret refresh-mock-secret" } });
+      return;
+    }
+    const authPath = resolve(home, "auth.json");
+    const auth = existsSync(authPath) ? JSON.parse(readFileSync(authPath, "utf8")) : null;
+    if (params.refreshToken && auth?.tokens) {
+      auth.tokens.access_token = "access-mock-rotated";
+      auth.tokens.refresh_token = "refresh-mock-rotated";
+      auth.last_refresh = new Date().toISOString();
+      writeFileSync(authPath, `${JSON.stringify(auth)}\n`);
+    }
+    send({ id, result: {
+      account: auth?.tokens ? { type: "chatgpt", email: "alice@example.com", planType: "plus" } : null,
+      requiresOpenaiAuth: true,
+    } });
     return;
   }
 

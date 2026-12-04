@@ -3,7 +3,7 @@ import { normalizeWorkspacePath } from "./platform.mjs";
 export const SIGNAL_TYPES = ["alert", "harvest", "ruin"];
 const DAY = 86_400_000;
 export function isInternalAssistantThread(thread = {}) {
-  return Boolean(thread.internal || /(?:^|\/)overview-worker(?:\/|$)/i.test(String(thread.cwd || "").replace(/\\/g, "/"))
+  return Boolean(thread.internal || /(?:^|\/)(?:overview-worker|iq-bench-worker)(?:\/|$)/i.test(String(thread.cwd || "").replace(/\\/g, "/"))
     || /^\[MISSION_OVERVIEW_WORKER\]/i.test(thread.title || "") || /^\[MISSION_OVERVIEW_WORKER\]/i.test(thread.preview || ""));
 }
 export const shortText = (value, size) => Array.from(String(value || "").replace(/\s+/g, " ").trim()).slice(0, size).join("");
@@ -140,6 +140,7 @@ export function isCardHandled(card, cardState = {}, now = Date.now()) {
 }
 
 const TICKET_STALE_MS = 3 * DAY;
+const HARVEST_WINDOW_MS = 7 * DAY;
 const ticketFields = (ticket) => ({ ticketId: ticket.id, title: shortText(ticket.title, 24), goal: ticket.goal || "", criteria: ticket.criteria || [] });
 
 // `tickets` are the open 工单 whose sessions live in this topic;
@@ -162,17 +163,18 @@ export function computeTopicSignals(topic, { now = Date.now(), cardState = {}, i
   for (const group of groups) {
     // The latest workstation describes the current state of a merged task.
     const t = group.threads[0], tail = threadTail(t), at = timestamp(t.updatedAt);
+    const ticket = tickets.find((tk) => group.threads.some((th) => tk.threadIds.includes(th.id)));
+    const harvestEvidence = harvestEvidenceForThread(t);
     let type, line;
     if (t.pendingCount > 0 || ["awaiting_approval", "awaiting_user", "waiting_user", "waiting_for_user", "pending", "needs_confirmation"].includes(t.livePhase)) {
       type = "alert"; line = "工位待审批或待用户确认";
-    } else if (harvestEvidenceForThread(t)) {
-      type = "harvest"; line = harvestEvidenceForThread(t);
+    } else if (harvestEvidence && (ticket || (at && now - at <= HARVEST_WINDOW_MS))) {
+      type = "harvest"; line = harvestEvidence;
     } else if (!t.live && at && now - at >= 3 * DAY && tail?.role === "assistant"
       && isAskingTail(tail)) {
       type = "ruin"; line = tail.question || lastAsking(tail.text) || plainText(tail.text);
     }
     if (!type || !at) continue;
-    const ticket = tickets.find((tk) => group.threads.some((th) => tk.threadIds.includes(th.id)));
     const automation = group.threads.map((th) => automationByThread.get(th.id)).find(Boolean);
     candidates.push({ id: `${type}:${t.id}`, topicId: topic.id, type, title: shortText(t.title, 24), line: shortText(line, 40),
       since: isoTime(at), threadId: t.id, relatedCount: group.threads.length,
@@ -207,7 +209,8 @@ export function computeTopicSignals(topic, { now = Date.now(), cardState = {}, i
   }
   candidates.push(...extraCards);
   const counts = { alert: 0, harvest: 0, ruin: 0 };
-  const cards = candidates.sort((a, b) => SIGNAL_TYPES.indexOf(a.type) - SIGNAL_TYPES.indexOf(b.type) || timestamp(a.since) - timestamp(b.since))
+  const cards = candidates.sort((a, b) => SIGNAL_TYPES.indexOf(a.type) - SIGNAL_TYPES.indexOf(b.type)
+    || (a.type === "harvest" ? timestamp(b.since) - timestamp(a.since) : timestamp(a.since) - timestamp(b.since)))
     .filter((card) => {
       if (isCardHandled(card, cardState, now)) return false;
       if (counts[card.type] >= 3) return false;

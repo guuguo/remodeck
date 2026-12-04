@@ -1,7 +1,44 @@
-import { PROVIDER_META } from "./instance-switcher.js?v=20261117qoder";
+import {
+  KNOWN_ACP_PROVIDER_META,
+  PROVIDER_META,
+  getDynamicProviderIds,
+  providerDisplayName,
+  providerShortBadge,
+} from "./instance-switcher.js?v=20261203u";
 
 export const PROVIDER_TABS_PREF_KEY = "agentControl.hiddenProviderTabs.v1";
-const providers = Object.keys(PROVIDER_META).filter((id) => id !== "all");
+const coreProviders = Object.keys(PROVIDER_META).filter((id) => id !== "all");
+
+function escapeHtml(text = "") {
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function resolveActiveProviderList(activeProviders = null) {
+  const seen = new Set(coreProviders);
+  const out = [...coreProviders];
+  const extra = Array.isArray(activeProviders)
+    ? activeProviders.map((item) => (typeof item === "string" ? item : item?.id)).filter(Boolean)
+    : getDynamicProviderIds();
+  for (const id of extra) {
+    if (id === "all" || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+function resolveKnownStoredProviderSet(activeProviders = null) {
+  const set = new Set([
+    ...resolveActiveProviderList(activeProviders),
+    ...Object.keys(KNOWN_ACP_PROVIDER_META),
+  ]);
+  return set;
+}
 
 export function hasSavedProviderTabsPref(storage) {
   try {
@@ -9,32 +46,51 @@ export function hasSavedProviderTabsPref(storage) {
   } catch { return false; }
 }
 
-export function computeDefaultHiddenProviderTabs(profiles = []) {
+export function computeDefaultHiddenProviderTabs(profiles = [], activeProviders = null) {
   if (!Array.isArray(profiles) || profiles.length === 0) return [];
+  const providers = resolveActiveProviderList(activeProviders);
   return providers.filter((id) => !profiles.some(
-    (profile) => profile?.provider === id && Boolean(profile?.account?.signedIn || profile?.authenticated),
+    (profile) => (
+      profile?.provider === id
+      && (
+        Boolean(profile?.account?.signedIn || profile?.authenticated)
+        || (Boolean(profile?.autoDiscovered || profile?.customConfigured) && Boolean(profile?.installed && profile?.online))
+        || (profile?.provider === "qoder" && Boolean(profile?.installed && profile?.online))
+      )
+    ),
   ));
 }
 
-export function loadHiddenProviderTabs(storage) {
+export function loadHiddenProviderTabs(storage, activeProviders = null) {
   try {
     const value = JSON.parse((storage || globalThis.localStorage).getItem(PROVIDER_TABS_PREF_KEY) || "[]");
-    return Array.isArray(value) ? providers.filter((id) => value.includes(id)) : [];
+    const allowed = resolveKnownStoredProviderSet(activeProviders);
+    return Array.isArray(value) ? [...allowed].filter((id) => value.includes(id)) : [];
   } catch { return []; }
 }
 
-export function saveHiddenProviderTabs(hidden, storage) {
-  try { (storage || globalThis.localStorage).setItem(PROVIDER_TABS_PREF_KEY, JSON.stringify(providers.filter((id) => hidden.includes(id)))); } catch {}
+export function saveHiddenProviderTabs(hidden, storage, activeProviders = null) {
+  const allowed = resolveKnownStoredProviderSet(activeProviders);
+  try {
+    (storage || globalThis.localStorage).setItem(
+      PROVIDER_TABS_PREF_KEY,
+      JSON.stringify([...allowed].filter((id) => hidden.includes(id))),
+    );
+  } catch {}
 }
 
-export function renderProviderTabsHtml(hidden = [], selected = "all") {
-  return ["all", ...providers.filter((id) => !hidden.includes(id))].map((id) =>
-    `<button type="button" role="tab" aria-selected="${id === selected}" class="provider-tab${id === selected ? " is-active" : ""}" data-provider="${id}" title="${PROVIDER_META[id].label}">${PROVIDER_META[id].short}</button>`,
-  ).join("");
+export function renderProviderTabsHtml(hidden = [], selected = "all", activeProviders = null) {
+  const providers = resolveActiveProviderList(activeProviders);
+  return ["all", ...providers.filter((id) => !hidden.includes(id))].map((id) => {
+    const label = id === "all" ? "全部" : providerDisplayName(id);
+    const short = id === "all" ? "全部" : providerShortBadge(id);
+    return `<button type="button" role="tab" aria-selected="${id === selected}" class="provider-tab${id === selected ? " is-active" : ""}" data-provider="${escapeHtml(id)}" title="${escapeHtml(label)}">${escapeHtml(short)}</button>`;
+  }).join("");
 }
 
-export function renderProviderTabsSettingsHtml(hidden = []) {
-  return `<strong>显示智能体入口</strong>${providers.map((id) => `<label><input type="checkbox" data-provider-tab-visible="${id}"${hidden.includes(id) ? "" : " checked"}>${PROVIDER_META[id].label}</label>`).join("")}
+export function renderProviderTabsSettingsHtml(hidden = [], activeProviders = null) {
+  const providers = resolveActiveProviderList(activeProviders);
+  return `<strong>显示智能体入口</strong>${providers.map((id) => `<label><input type="checkbox" data-provider-tab-visible="${escapeHtml(id)}"${hidden.includes(id) ? "" : " checked"}>${escapeHtml(providerDisplayName(id))}</label>`).join("")}
     <span class="provider-tabs-settings-note">仅隐藏筛选入口，会话仍保留在“全部”中。</span>
     <button type="button" data-provider-tabs-reset>全部显示</button>`;
 }

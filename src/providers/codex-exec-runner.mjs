@@ -293,8 +293,9 @@ export class CodexExecRunner {
             delta,
           });
         }
-        if (completed && fullText) {
-          lastAgentMessage = fullText;
+        const hasQuestions = Array.isArray(item.questions) && item.questions.length > 0;
+        if (completed && (fullText || hasQuestions)) {
+          if (fullText) lastAgentMessage = fullText;
           if (threadId) {
             enqueueNotification("item/completed", {
               threadId,
@@ -303,7 +304,9 @@ export class CodexExecRunner {
                 id: item.id || "",
                 type: "agentMessage",
                 text: fullText,
-                phase: "final_answer",
+                phase: item.phase || "final_answer",
+                ...(item.delivery ? { delivery: item.delivery } : {}),
+                ...(hasQuestions ? { questions: item.questions } : {}),
               },
             });
           }

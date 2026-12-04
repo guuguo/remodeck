@@ -37,8 +37,8 @@ export const ROOM_BLUEPRINTS = Object.freeze({
   "drama-studio": {
     id: "drama-studio",
     hotkey: "3",
-    title: "漫剧与小说制片厂",
-    shortTitle: "漫剧制片厂",
+    title: "内容与创作工坊",
+    shortTitle: "内容工坊",
     x: 11.5,
     z: -8.6,
     w: 17.5,
@@ -51,8 +51,8 @@ export const ROOM_BLUEPRINTS = Object.freeze({
   "global-pub": {
     id: "global-pub",
     hotkey: "4",
-    title: "海外发行与基建部",
-    shortTitle: "海外发行部",
+    title: "发布与增长部",
+    shortTitle: "发布增长部",
     x: -14.2,
     z: 8.8,
     w: 16.5,
@@ -65,8 +65,8 @@ export const ROOM_BLUEPRINTS = Object.freeze({
   "bounty-guild": {
     id: "bounty-guild",
     hotkey: "5",
-    title: "赏金委托与专项所",
-    shortTitle: "赏金委托所",
+    title: "专项与运维所",
+    shortTitle: "专项运维所",
     x: 3.2,
     z: 8.8,
     w: 15.6,
@@ -92,18 +92,18 @@ export const ROOM_BLUEPRINTS = Object.freeze({
 });
 
 export const LANDMARK_BADGE_LABELS = Object.freeze({
-  comic: "漫译塔",
+  comic: "图文创意塔",
   radar: "总控塔",
-  obelisk: "反重力碑",
+  obelisk: "晶体方尖碑",
   lighthouse: "导航灯塔",
   gears: "齿轮工坊",
-  cinema: "漫剧影棚",
-  youtube: "出海影音碑",
-  shield: "防关联盾",
-  phone: "云机基站",
-  cat: "猫耳书阁",
-  cottage: "温馨小屋",
-  bullchart: "投研K线台",
+  cinema: "影音制片棚",
+  youtube: "媒体发布塔",
+  shield: "安全护盾塔",
+  phone: "移动终端站",
+  cat: "知识书阁",
+  cottage: "创意工坊屋",
+  bullchart: "数据洞察台",
   tower: "产线工坊",
 });
 
@@ -914,6 +914,7 @@ export function createTycoon3DWorld(containerEl, {
   let rafId = 0;
   let running = false;
   let disposed = false;
+  let contextLost = false;
   let initialized = false;
   let lastOverview = null;
   let lastUiState = {};
@@ -4902,6 +4903,11 @@ export function createTycoon3DWorld(containerEl, {
   // ------------------------------------------------------------- frame
   function animateFrame(nowMs) {
     if (!running || disposed) return;
+    if (contextLost || renderer?.getContext?.()?.isContextLost?.()) {
+      contextLost = true;
+      rafId = 0;
+      return;
+    }
     rafId = requestAnimationFrame(animateFrame);
     if (!THREE || !renderer || !scene || !camera) return;
     if (isMobilePerf && lastRenderAt && (nowMs - lastRenderAt) < 31) return;
@@ -5690,9 +5696,36 @@ export function createTycoon3DWorld(containerEl, {
         }
       });
       themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+      const onContextLost = (ev) => {
+        ev?.preventDefault?.();
+        contextLost = true;
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      };
+      const onContextRestored = () => {
+        if (disposed) return;
+        contextLost = false;
+        handleResize();
+        applySceneTheme(readResolvedTheme());
+        syncPostThemeUniforms();
+        if (lastOverview) {
+          rebuildDynamicWorld();
+          applyInteractionState();
+        }
+        lastFrameAt = 0;
+        if (running && !rafId) {
+          rafId = requestAnimationFrame(animateFrame);
+        }
+      };
+      renderer.domElement.addEventListener("webglcontextlost", onContextLost);
+      renderer.domElement.addEventListener("webglcontextrestored", onContextRestored);
       cleanupFns.push(() => {
         resizeObs.disconnect();
         themeObs.disconnect();
+        renderer?.domElement?.removeEventListener("webglcontextlost", onContextLost);
+        renderer?.domElement?.removeEventListener("webglcontextrestored", onContextRestored);
       });
 
       handleResize();
@@ -5765,10 +5798,13 @@ export function createTycoon3DWorld(containerEl, {
       spriteRecord?.labelEl.classList.toggle("has-alert", badgeCount > 0);
     },
     resume() {
-      if (disposed || running) return;
+      if (disposed || running || contextLost || renderer?.getContext?.()?.isContextLost?.()) return;
       running = true;
       lastFrameAt = 0;
       if (initialized) rafId = requestAnimationFrame(animateFrame);
+    },
+    isContextLost() {
+      return contextLost || Boolean(renderer?.getContext?.()?.isContextLost?.());
     },
     pause() {
       running = false;

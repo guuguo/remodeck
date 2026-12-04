@@ -4,7 +4,12 @@ import os from "node:os";
 import { resolve } from "node:path";
 import { formatCompositeThreadId } from "../composite-id.mjs";
 import { normalizePermissionMode } from "../permissions.mjs";
-import { normalizePlatform } from "../platform.mjs";
+import {
+  normalizePlatform,
+  providerCandidatePaths,
+  resolveExecutableCrossPlatform,
+  resolveUserHome,
+} from "../platform.mjs";
 import { cleanPreviewText, displayThreadTitle, mergeActiveTurnIntoHistory } from "../thread-display.mjs";
 import { GrokHistoryIndex, readGrokThreadHistory } from "./grok-history.mjs";
 import {
@@ -493,6 +498,54 @@ export class GrokProvider {
 
   async interrupt({ rawId } = {}) {
     return this.#turns.interrupt(rawId);
+  }
+
+  async startProfileLogin(profileId = "default", {
+    mode = "embedded",
+    createLoginTerminal = null,
+  } = {}) {
+    const profile = await this.#getProfile(profileId).catch(() => ({ id: profileId || "default", home: "" }));
+    const exe = resolveExecutableCrossPlatform({
+      envVar: "GROK_BIN",
+      binaryName: "grok",
+      candidates: providerCandidatePaths("grok", { env: this.#env, platform: this.#platform }),
+      env: this.#env,
+      platform: this.#platform,
+    });
+    if (!exe) {
+      throw Object.assign(new Error("未安装 Grok CLI，请先安装后再登录"), {
+        status: 503,
+        code: "cli_not_installed",
+      });
+    }
+    if (typeof createLoginTerminal === "function" && mode !== "terminal") {
+      const homeDir = resolveUserHome(this.#env, this.#platform);
+      const envOverrides = profile?.home && profile.id !== "default" ? { GROK_HOME: profile.home } : null;
+      const session = await createLoginTerminal({
+        command: exe,
+        args: ["login"],
+        cwd: homeDir,
+        envOverrides,
+        title: "登录 Grok CLI",
+        meta: { provider: "grok", profileId: profile.id || "default" },
+      });
+      return {
+        ok: true,
+        provider: "grok",
+        profileId: profile.id || "default",
+        mode: "embedded",
+        terminalSessionId: session.id,
+        loginCommand: "grok login",
+      };
+    }
+    return {
+      ok: true,
+      provider: "grok",
+      profileId: profile.id || "default",
+      mode: "terminal",
+      openedTerminal: false,
+      loginCommand: "grok login",
+    };
   }
 
   async close() {

@@ -165,12 +165,13 @@ function applyClaudeDefaultSelection(models, preferredIds = []) {
   }));
 }
 
-function buildExtraClaudeModelEntry(modelId) {
+function buildExtraClaudeModelEntry(modelId, { description = "" } = {}) {
+  const isClaudeId = /^claude-/i.test(modelId);
   return {
     id: modelId,
     model: modelId,
-    displayName: formatClaudeModelDisplayName(modelId),
-    description: "",
+    displayName: isClaudeId ? formatClaudeModelDisplayName(modelId) : modelId,
+    description,
     section: "main",
     provider: "claude",
     isDefault: false,
@@ -182,21 +183,28 @@ function buildExtraClaudeModelEntry(modelId) {
 export async function readClaudeModelCatalog(configDir = "") {
   const resolvedDir = String(configDir || "").trim() || resolve(os.homedir(), ".claude");
   let settingsModel = "";
+  let envModel = "";
   let extraModelIds = [];
-  try {
-    const settingsRaw = await readFile(resolve(resolvedDir, "settings.json"), "utf8");
-    const settings = JSON.parse(settingsRaw);
-    if (typeof settings?.model === "string") {
-      settingsModel = settings.model.trim();
+  for (const fileName of ["settings.json", "settings.local.json"]) {
+    try {
+      const settingsRaw = await readFile(resolve(resolvedDir, fileName), "utf8");
+      const settings = JSON.parse(settingsRaw);
+      if (!settingsModel && typeof settings?.model === "string") {
+        settingsModel = settings.model.trim();
+      }
+      if (!envModel && typeof settings?.env?.ANTHROPIC_MODEL === "string") {
+        envModel = settings.env.ANTHROPIC_MODEL.trim();
+      }
+      if (!extraModelIds.length && settings?.modelSettings && typeof settings.modelSettings === "object") {
+        extraModelIds = Object.keys(settings.modelSettings)
+          .map((key) => String(key || "").trim())
+          .filter((key) => /^claude-/i.test(key));
+      }
+    } catch {
+      // Ignore missing or unreadable settings files.
     }
-    if (settings?.modelSettings && typeof settings.modelSettings === "object") {
-      extraModelIds = Object.keys(settings.modelSettings)
-        .map((key) => String(key || "").trim())
-        .filter((key) => /^claude-/i.test(key));
-    }
-  } catch {
-    // Ignore missing or unreadable settings.json.
   }
+  const preferredCustomModel = envModel || settingsModel;
 
   const catalogDir = resolve(resolvedDir, "cache", "model-catalog");
   const files = await readdir(catalogDir).catch(() => []);
@@ -280,6 +288,13 @@ export async function readClaudeModelCatalog(configDir = "") {
       else mainModels.push(mapped);
     }
 
+    if (preferredCustomModel && !seen.has(preferredCustomModel)) {
+      seen.add(preferredCustomModel);
+      mainModels.unshift(buildExtraClaudeModelEntry(preferredCustomModel, {
+        description: envModel ? "当前 API 配置默认模型" : "",
+      }));
+    }
+
     for (const extraId of extraModelIds) {
       if (seen.has(extraId)) continue;
       seen.add(extraId);
@@ -287,7 +302,7 @@ export async function readClaudeModelCatalog(configDir = "") {
     }
 
     const combined = [...mainModels, ...overflowModels];
-    const preferredDefault = settingsModel || String(latestCatalog.state?.model || "").trim();
+    const preferredDefault = preferredCustomModel || String(latestCatalog.state?.model || "").trim();
     return applyClaudeDefaultSelection(combined, [preferredDefault, "claude-sonnet-5-5"]);
   }
 
@@ -296,20 +311,28 @@ export async function readClaudeModelCatalog(configDir = "") {
     supportedReasoningEfforts: [...item.supportedReasoningEfforts],
   }));
   const seen = new Set(fallback.map((item) => item.id));
+  const customHead = [];
+  if (preferredCustomModel && !seen.has(preferredCustomModel)) {
+    seen.add(preferredCustomModel);
+    customHead.push(buildExtraClaudeModelEntry(preferredCustomModel, {
+      description: envModel ? "当前 API 配置默认模型" : "",
+    }));
+  }
   const extraEntries = [];
   for (const extraId of extraModelIds) {
     if (seen.has(extraId)) continue;
     seen.add(extraId);
     extraEntries.push(buildExtraClaudeModelEntry(extraId));
   }
-  const mergedFallback = extraEntries.length
+  const mergedFallback = (customHead.length || extraEntries.length)
     ? [
+        ...customHead,
         ...fallback.filter((item) => item.section !== "overflow"),
         ...extraEntries,
         ...fallback.filter((item) => item.section === "overflow"),
       ]
     : fallback;
-  return applyClaudeDefaultSelection(mergedFallback, [settingsModel, "claude-sonnet-5-5"]);
+  return applyClaudeDefaultSelection(mergedFallback, [preferredCustomModel, "claude-sonnet-5-5"]);
 }
 
 export function claudeExecutable(env = process.env) {
@@ -497,7 +520,7 @@ export class ClaudeTurnManager extends EventEmitter {
       responsePayload = {
         behavior: input.decision === "decline" || input.decision === "cancel" ? "deny" : "allow",
         ...(input.decision === "decline" || input.decision === "cancel"
-          ? { message: "用户取消了回答" }
+          ? { message: "用户跳过了该提问，请自行判断并继续执行" }
           : { updatedInput: { ...(request.rawInput || {}), answers } }),
       };
     } else {
@@ -940,28 +963,40 @@ export class ClaudeTurnManager extends EventEmitter {
   }
 }
 
-async function hasClaudeGatewayEnvConfig(configDir) {
-  if (!configDir) return false;
+async function readClaudeGatewayEnvConfig(configDir) {
+  if (!configDir) return { hasGateway: false, baseUrl: "", model: "", hasKey: false };
+  let baseUrl = "";
+  let model = "";
+  let hasKey = false;
   for (const name of ["settings.json", "settings.local.json"]) {
     try {
       const parsed = JSON.parse(await readFile(resolve(configDir, name), "utf8"));
-      const envObj = parsed?.env;
-      if (
-        envObj
-        && typeof envObj === "object"
-        && (
-          String(envObj.ANTHROPIC_BASE_URL || "").trim()
-          || String(envObj.ANTHROPIC_AUTH_TOKEN || "").trim()
-          || String(envObj.ANTHROPIC_API_KEY || "").trim()
-        )
-      ) {
-        return true;
+      const envObj = parsed?.env && typeof parsed.env === "object" ? parsed.env : {};
+      if (!baseUrl) baseUrl = String(envObj.ANTHROPIC_BASE_URL || "").trim();
+      if (!model) {
+        model = String(
+          envObj.ANTHROPIC_MODEL
+          || envObj.ANTHROPIC_DEFAULT_HAIKU_MODEL
+          || parsed?.model
+          || "",
+        ).trim();
+      }
+      if (!hasKey) {
+        hasKey = Boolean(
+          String(envObj.ANTHROPIC_AUTH_TOKEN || "").trim()
+          || String(envObj.ANTHROPIC_API_KEY || "").trim(),
+        );
       }
     } catch {
       // Ignore missing or unreadable settings files.
     }
   }
-  return false;
+  return {
+    hasGateway: Boolean(baseUrl || hasKey),
+    baseUrl,
+    model,
+    hasKey,
+  };
 }
 
 /**
@@ -1049,12 +1084,15 @@ export async function probeClaudeProfile({
   platform = process.platform,
   spawnImpl = spawn,
   timeoutMs = 12_000,
-  model = "claude-haiku-4-5",
+  model = "",
   profile = null,
   sendMessage = false,
 } = {}) {
   const started = Date.now();
-  const hasGateway = configDir ? await hasClaudeGatewayEnvConfig(configDir) : false;
+  const gateway = configDir
+    ? await readClaudeGatewayEnvConfig(configDir)
+    : { hasGateway: false, baseUrl: "", model: "", hasKey: false };
+  const hasGateway = gateway.hasGateway;
 
   if (!hasGateway && !sendMessage) {
     const auth = await readClaudeCliAuthStatus({
@@ -1098,6 +1136,8 @@ export async function probeClaudeProfile({
   }
 
   const sessionId = randomUUID();
+  const cleanExplicitModel = String(model || "").trim();
+  const effectiveModel = cleanExplicitModel || (hasGateway ? gateway.model : "claude-haiku-4-5");
   const args = [
     "-p",
     "--input-format",
@@ -1107,8 +1147,7 @@ export async function probeClaudeProfile({
     "--verbose",
     "--session-id",
     sessionId,
-    "--model",
-    model,
+    ...(effectiveModel ? ["--model", effectiveModel] : []),
     "--permission-mode",
     "plan",
   ];
@@ -1185,7 +1224,13 @@ export async function probeClaudeProfile({
       }
     });
 
-    proc.on("error", (err) => finishErr(err?.message || "无法启动 Claude CLI"));
+    proc.on("error", (err) => {
+      if (err?.code === "ENOENT") {
+        finishErr("未安装 Claude Code CLI，请先安装后再测通 API");
+        return;
+      }
+      finishErr(err?.message || "无法启动 Claude CLI");
+    });
     proc.on("close", (code) => {
       if (settled) return;
       if (resultEvent && !resultEvent.is_error && code === 0) {

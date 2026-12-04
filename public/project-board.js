@@ -155,6 +155,7 @@ export function resolveProjectGroupCollapsed(group, {
   if (activeThreadId && group.threads?.some((t) => t.id === activeThreadId)) return false;
   if (!autoFoldProjects) return false;
   if ((group.pendingCount || 0) > 0) return false;
+  if ((group.followUpCount || 0) > 0) return false;
   if ((group.errorCount || 0) > 0) return false;
   if (countGroupActiveRunning(group, { nowMs, liveActivityByThread, activeLiveWindowSec }) >= autoExpandLiveCount) {
     return false;
@@ -187,6 +188,7 @@ export function partitionSidebarProjectGroups(groups = [], {
       group.pinned
       || (group.liveCount || 0) > 0
       || (group.pendingCount || 0) > 0
+      || (group.followUpCount || 0) > 0
       || (group.errorCount || 0) > 0
       || (group.goalCount || 0) > 0
       || hasActiveThread
@@ -211,13 +213,16 @@ export function partitionSidebarProjectGroups(groups = [], {
 }
 
 export function normalizeProjectCwd(cwd) {
-  const raw = String(cwd || "").trim();
+  let raw = String(cwd || "").trim();
   if (!raw) return "";
   if (raw === "/") return "/";
+  raw = raw.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\([A-Za-z]:)/, "$1");
   const driveRootMatch = raw.match(/^([A-Za-z]:)[\\/]*$/);
-  if (driveRootMatch) return `${driveRootMatch[1]}\\`;
+  if (driveRootMatch) return `${driveRootMatch[1].toUpperCase()}\\`;
   if (/^[A-Za-z]:(?:[\\/]|$)/.test(raw) || /^\\\\/.test(raw)) {
-    const winSlashed = raw.replace(/\//g, "\\");
+    const winSlashed = raw
+      .replace(/\//g, "\\")
+      .replace(/^([a-z]):/, (_, drive) => `${drive.toUpperCase()}:`);
     const uncRootMatch = winSlashed.match(/^(\\\\[^\\]+\\[^\\]+)\\*$/);
     if (uncRootMatch) return uncRootMatch[1];
     return winSlashed.replace(/\\+$/, "");
@@ -362,12 +367,17 @@ export function buildProjectGroups(threads = [], {
   searchMatchesByThread = null,
   providerFilter = "all",
   profileFilter = "all",
+  followUpOnly = false,
   recentCompletedByThread = null,
 } = {}) {
   const pendingCountByThread = new Map();
+  const blockingPendingByThread = new Map();
   for (const req of pendingRequests || []) {
     if (!req?.threadId) continue;
     pendingCountByThread.set(req.threadId, (pendingCountByThread.get(req.threadId) || 0) + 1);
+    if (req.isBlocking !== false) {
+      blockingPendingByThread.set(req.threadId, (blockingPendingByThread.get(req.threadId) || 0) + 1);
+    }
   }
 
   const lowerTerms = splitSearchTerms(searchText).map((t) => t.toLowerCase());
@@ -382,10 +392,12 @@ export function buildProjectGroups(threads = [], {
 
     if (providerFilter !== "all" && rawThread.provider !== providerFilter) continue;
     if (profileFilter !== "all" && `${rawThread.provider}:${rawThread.profileId}` !== profileFilter) continue;
+    if (followUpOnly && !rawThread.followUp) continue;
     if (lowerTerms.length > 0) {
       const hay = [
         rawThread.title,
         rawThread.preview,
+        rawThread.followUpNote,
         rawThread.lastError,
         cwd,
         rawName,
@@ -398,13 +410,20 @@ export function buildProjectGroups(threads = [], {
     }
 
     const livePending = pendingCountByThread.get(rawThread.id) || 0;
+    const liveBlockingPending = blockingPendingByThread.get(rawThread.id) || 0;
     const pendingCount = (pendingRequestsSynced || rawThread.pendingCountSynced)
       ? livePending
       : (livePending || rawThread.pendingCount || 0);
+    const blockingPendingCount = (pendingRequestsSynced || rawThread.pendingCountSynced)
+      ? liveBlockingPending
+      : (livePending > 0
+        ? liveBlockingPending
+        : (rawThread.blockingPendingCount ?? pendingCount));
     const thread = {
       ...rawThread,
       cwd,
       pendingCount,
+      blockingPendingCount,
       ...(remoteMatch ? { searchMatch: remoteMatch } : {}),
     };
     if (!grouped.has(cwd)) {
@@ -419,6 +438,7 @@ export function buildProjectGroups(threads = [], {
         threads: [],
         liveCount: 0,
         pendingCount: 0,
+        followUpCount: 0,
         errorCount: 0,
         goalCount: 0,
         latestUpdatedAt: 0,
@@ -428,6 +448,7 @@ export function buildProjectGroups(threads = [], {
     group.threads.push(thread);
     if (thread.live) group.liveCount += 1;
     if (pendingCount > 0) group.pendingCount += pendingCount;
+    if (thread.followUp) group.followUpCount += 1;
     if (isThreadFailed(thread, recentCompletedByThread)) group.errorCount += 1;
     if (thread.goalState?.active) group.goalCount += 1;
     if ((thread.updatedAt || 0) > group.latestUpdatedAt) {
@@ -439,6 +460,7 @@ export function buildProjectGroups(threads = [], {
   for (const group of result) {
     group.threads.sort((a, b) => {
       if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+      if (Boolean(a.followUp) !== Boolean(b.followUp)) return a.followUp ? -1 : 1;
       const timeDiff = (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
       if (timeDiff !== 0) return timeDiff;
       return String(a.id || "").localeCompare(String(b.id || ""));
@@ -487,6 +509,102 @@ export function computeProjectGroupSelectionState(group, selectedThreadIds) {
   };
 }
 
+export function applyBatchRangeSelection(
+  baseSelectedIds,
+  orderedIds,
+  fromId,
+  toId,
+  targetChecked = true,
+) {
+  const baseSet = toSelectedIdSet(baseSelectedIds) || new Set();
+  const ids = Array.isArray(orderedIds)
+    ? orderedIds.map((id) => String(id || "").trim()).filter(Boolean)
+    : [];
+  const fromClean = String(fromId || "").trim();
+  const toClean = String(toId || "").trim();
+  const fromIdx = fromClean ? ids.indexOf(fromClean) : -1;
+  const toIdx = toClean ? ids.indexOf(toClean) : -1;
+  if (fromIdx < 0 || toIdx < 0) {
+    return { selectedIds: new Set(baseSet), applied: false, rangeIds: [] };
+  }
+  const start = Math.min(fromIdx, toIdx);
+  const end = Math.max(fromIdx, toIdx);
+  const rangeIds = ids.slice(start, end + 1);
+  const next = new Set(baseSet);
+  const shouldSelect = Boolean(targetChecked);
+  for (const id of rangeIds) {
+    if (shouldSelect) next.add(id);
+    else next.delete(id);
+  }
+  return { selectedIds: next, applied: true, rangeIds };
+}
+
+export function resolveBatchDragRowId(
+  rowMetrics,
+  { clientX = 0, clientY = 0, singleColumn = true } = {},
+) {
+  const valid = (Array.isArray(rowMetrics) ? rowMetrics : [])
+    .map((r) => ({
+      id: String(r?.id || "").trim(),
+      top: Number(r?.top),
+      bottom: Number(r?.bottom),
+      left: Number(r?.left),
+      right: Number(r?.right),
+    }))
+    .filter((r) => r.id && Number.isFinite(r.top) && Number.isFinite(r.bottom));
+  if (!valid.length) return "";
+
+  if (singleColumn) {
+    for (const r of valid) {
+      if (clientY >= r.top && clientY <= r.bottom) return r.id;
+    }
+    if (clientY < valid[0].top) return valid[0].id;
+    if (clientY > valid[valid.length - 1].bottom) return valid[valid.length - 1].id;
+    let bestId = valid[0].id;
+    let bestDist = Infinity;
+    for (const r of valid) {
+      const dist = Math.abs(((r.top + r.bottom) / 2) - clientY);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestId = r.id;
+      }
+    }
+    return bestId;
+  }
+
+  for (const r of valid) {
+    if (
+      Number.isFinite(r.left)
+      && Number.isFinite(r.right)
+      && clientX >= r.left
+      && clientX <= r.right
+      && clientY >= r.top
+      && clientY <= r.bottom
+    ) {
+      return r.id;
+    }
+  }
+  const columnRows = valid.filter(
+    (r) => Number.isFinite(r.left) && Number.isFinite(r.right) && clientX >= r.left && clientX <= r.right,
+  );
+  if (!columnRows.length) return "";
+  let bestId = columnRows[0].id;
+  let bestEdgeDist = Infinity;
+  let bestMidDist = Infinity;
+  for (const r of columnRows) {
+    const edgeDist = (clientY >= r.top && clientY <= r.bottom)
+      ? 0
+      : Math.min(Math.abs(clientY - r.top), Math.abs(clientY - r.bottom));
+    const midDist = Math.abs(((r.top + r.bottom) / 2) - clientY);
+    if (edgeDist < bestEdgeDist || (edgeDist === bestEdgeDist && midDist < bestMidDist)) {
+      bestEdgeDist = edgeDist;
+      bestMidDist = midDist;
+      bestId = r.id;
+    }
+  }
+  return bestId;
+}
+
 function renderBatchCheckHtml({ checked = false, partial = false } = {}) {
   const cls = checked ? "batch-check is-checked" : (partial ? "batch-check is-partial" : "batch-check");
   const glyph = checked ? iconSvg("check", { size: 11 }) : (partial ? iconSvg("minus", { size: 11 }) : "");
@@ -510,6 +628,7 @@ export function renderBatchActionBarHtml({
   return `
     <div class="batch-bar-meta">
       <span class="batch-bar-count">已选 <strong>${count}</strong> 项</span>
+      <span class="batch-bar-hint">按住拖选 · Shift 连选</span>
     </div>
     <div class="batch-bar-actions">
       ${!archivedView && idle > 0 ? `<button type="button" class="btn-secondary btn-xs" data-batch-action="select-idle" title="一键选中全部空闲/已完成会话">选空闲 (${idle})</button>` : ""}
@@ -522,8 +641,10 @@ export function renderBatchActionBarHtml({
 }
 
 function resolveThreadDotClass(thread, recentCompletedByThread = null) {
-  if ((thread?.pendingCount || 0) > 0) return "is-pending";
+  const blockingPending = thread?.blockingPendingCount ?? thread?.pendingCount ?? 0;
+  if (blockingPending > 0) return "is-pending";
   if (thread?.live) return "is-live";
+  if ((thread?.pendingCount || 0) > 0) return "is-pending";
   if (isThreadFailed(thread, recentCompletedByThread)) return "is-error";
   if (recentCompletedByThread?.has?.(thread?.id)) return "is-done is-recent";
   return "is-done";
@@ -533,7 +654,8 @@ function renderThreadStatusMarkerHtml(thread, recentCompletedByThread = null) {
   const dotClass = resolveThreadDotClass(thread, recentCompletedByThread);
   const provider = String(thread?.provider || "antigravity");
   const meta = providerVisualMeta(provider);
-  const isLiveRunning = (thread?.pendingCount || 0) === 0 && Boolean(thread?.live);
+  const blockingPending = thread?.blockingPendingCount ?? thread?.pendingCount ?? 0;
+  const isLiveRunning = blockingPending === 0 && Boolean(thread?.live);
   const stateClasses = isLiveRunning ? "is-live is-agent-live" : dotClass;
   return `<span class="thread-status-dot ${stateClasses} is-agent-marker is-${escapeHtml(meta.tone)}" aria-hidden="true">${providerIconSvg(provider, { size: 12 })}</span>`;
 }
@@ -552,7 +674,11 @@ function renderTaskSlotHtml(thread, activeThreadId, { selectionMode = false, sel
   const title = thread.title || "新会话";
   const timeText = formatCompactRelativeTime(thread.updatedAt);
   const pendingCount = thread.pendingCount || 0;
+  const blockingPending = thread.blockingPendingCount ?? pendingCount;
+  const nonBlockingPending = pendingCount > 0 && blockingPending === 0 && Boolean(thread.live);
   const queuedCount = thread.queuedCount || 0;
+  const isFollowUp = Boolean(thread.followUp);
+  const followUpNote = String(thread.followUpNote || "").trim();
   const isError = isThreadFailed(thread, recentCompletedByThread);
   const isDone = !thread.live && pendingCount === 0 && !isError;
   const isRecentDone = isDone && Boolean(recentCompletedByThread?.has?.(thread.id));
@@ -562,8 +688,18 @@ function renderTaskSlotHtml(thread, activeThreadId, { selectionMode = false, sel
   const searchMatch = hasQuery ? (thread.searchMatch || null) : null;
   const snippetText = searchMatch ? formatSearchMatchSnippet(searchMatch) : "";
   const statusBadges = [];
+  if (isFollowUp) {
+    const tip = followUpNote
+      ? `待跟进：${followUpNote}`
+      : (thread.followUpSummarizing ? "正在轻量总结待跟进事项…" : "已标记待后续跟进");
+    statusBadges.push(`<span class="board-status-pill is-followup${thread.followUpSummarizing ? " is-summarizing" : ""}" title="${escapeHtml(tip)}">${iconSvg("flag", { size: 10 })}<span>${thread.followUpSummarizing ? "总结中…" : "待跟进"}</span></span>`);
+  }
   if (pendingCount > 0) {
-    statusBadges.push(`<span class="board-status-pill is-pending">待确认 ${pendingCount}</span>`);
+    statusBadges.push(
+      nonBlockingPending
+        ? `<span class="board-status-pill is-pending is-nonblocking" title="任务仍在执行，提问可回答或跳过">待回答 ${pendingCount}</span>`
+        : `<span class="board-status-pill is-pending">待确认 ${pendingCount}</span>`,
+    );
   }
   if (isError) {
     const fullErr = String(thread.lastError || recentCompletedByThread?.get?.(thread.id)?.summary || "执行报错中断").trim();
@@ -580,9 +716,12 @@ function renderTaskSlotHtml(thread, activeThreadId, { selectionMode = false, sel
   if (searchMatch && Number(searchMatch.matchCount) > 1) {
     statusBadges.push(`<span class="board-status-pill is-hit" title="对话正文命中 ${searchMatch.matchCount} 处">${searchMatch.matchCount} 处</span>`);
   }
+  const hasFollowUpPreview = !isError && !snippetText && isFollowUp && (thread.followUpSummarizing || Boolean(followUpNote));
   const preview = (isError && !snippetText)
     ? compactThreadErrorSummary(thread, recentCompletedByThread)
-    : (snippetText || dedupeThreadPreview(title, thread.preview));
+    : (snippetText || (hasFollowUpPreview
+      ? (thread.followUpSummarizing ? "正在轻量总结待跟进事项…" : followUpNote)
+      : dedupeThreadPreview(title, thread.preview)));
   const titleHtml = hasQuery ? renderHighlightedTextHtml(title, searchText) : escapeHtml(title);
   const previewHtml = hasQuery ? renderHighlightedTextHtml(preview, searchText) : escapeHtml(preview);
   const rowClasses = [
@@ -591,6 +730,7 @@ function renderTaskSlotHtml(thread, activeThreadId, { selectionMode = false, sel
     isBatchChecked ? "is-batch-checked" : "",
     thread.live ? "is-live" : "",
     pendingCount > 0 ? "is-pending" : "",
+    isFollowUp ? "is-followup" : "",
     isError ? "is-error" : "",
     isDone ? "is-done" : "",
     isRecentDone ? "is-recent-done" : "",
@@ -611,7 +751,7 @@ function renderTaskSlotHtml(thread, activeThreadId, { selectionMode = false, sel
           ${chipHtml}
           <span class="board-task-time">${escapeHtml(timeText)}</span>
         </div>
-        ${preview ? `<div class="board-task-preview${(isError && !snippetText) ? " is-error" : (snippetText ? " is-search-hit" : "")}">${previewHtml}</div>` : ""}
+        ${preview ? `<div class="board-task-preview${(isError && !snippetText) ? " is-error" : (snippetText ? " is-search-hit" : (hasFollowUpPreview ? " is-followup" : ""))}">${previewHtml}</div>` : ""}
       </div>
     </button>
   `;
@@ -662,6 +802,7 @@ function renderSidebarProjectGroupHtml(group, {
   const mustKeep = (t) => (
     t.id === activeThreadId
     || Boolean(t.pinned)
+    || Boolean(t.followUp)
     || Boolean(t.live)
     || (t.pendingCount || 0) > 0
     || (t.queuedCount || 0) > 0
@@ -729,7 +870,11 @@ function renderSidebarProjectGroupHtml(group, {
         const isSelected = t.id === activeThreadId;
         const isBatchChecked = Boolean(selectionMode && selectedSet?.has(t.id));
         const pendingCount = t.pendingCount || 0;
+        const blockingPending = t.blockingPendingCount ?? pendingCount;
+        const nonBlockingPending = pendingCount > 0 && blockingPending === 0 && Boolean(t.live);
         const queuedCount = t.queuedCount || 0;
+        const isFollowUp = Boolean(t.followUp);
+        const followUpNote = String(t.followUpNote || "").trim();
         const isError = isThreadFailed(t, recentCompletedByThread);
         const isDone = !t.live && pendingCount === 0 && !isError;
         const isRecentDone = isDone && Boolean(recentCompletedByThread?.has?.(t.id));
@@ -743,6 +888,7 @@ function renderSidebarProjectGroupHtml(group, {
         let subText = "";
         let isLiveSub = false;
         let isSearchHitSub = false;
+        let isFollowUpSub = false;
         if (t.live) {
           const phase = liveAct?.phase || t.livePhase || `${providerVisualMeta(t.provider).short} 执行中`;
           subText = liveAct?.detail ? `${phase} · ${liveAct.detail}` : phase;
@@ -752,6 +898,9 @@ function renderSidebarProjectGroupHtml(group, {
           isSearchHitSub = true;
         } else if (isError) {
           subText = compactThreadErrorSummary(t, recentCompletedByThread);
+        } else if (isFollowUp && (t.followUpSummarizing || followUpNote)) {
+          subText = t.followUpSummarizing ? "正在轻量总结待跟进事项…" : followUpNote;
+          isFollowUpSub = true;
         } else if (hasQuery) {
           subText = dedupeThreadPreview(title, t.preview || "");
         }
@@ -762,6 +911,7 @@ function renderSidebarProjectGroupHtml(group, {
           isBatchChecked ? "is-batch-checked" : "",
           t.live ? "is-live" : "",
           pendingCount > 0 ? "is-pending" : "",
+          isFollowUp ? "is-followup" : "",
           isError ? "is-error" : "",
           isDone ? "is-done" : "",
           isRecentDone ? "is-recent-done" : "",
@@ -772,7 +922,12 @@ function renderSidebarProjectGroupHtml(group, {
           : "";
         const hitCount = searchMatch ? Number(searchMatch.matchCount) || 0 : 0;
         const tagsHtml = [
-          pendingCount ? `<span class="thread-pending-pill" title="待确认 ${pendingCount} 项">${pendingCount}</span>` : "",
+          isFollowUp
+            ? `<span class="thread-followup-pill${t.followUpSummarizing ? " is-summarizing" : ""}" title="${escapeHtml(followUpNote ? `待跟进：${followUpNote}` : (t.followUpSummarizing ? "正在轻量总结待跟进事项…" : "已标记待后续跟进"))}">${iconSvg("flag", { size: 10 })}<span>${t.followUpSummarizing ? "总结中" : "待跟进"}</span></span>`
+            : "",
+          pendingCount
+            ? `<span class="thread-pending-pill${nonBlockingPending ? " is-nonblocking" : ""}" title="${nonBlockingPending ? `待回答 ${pendingCount} 项（不阻塞 AI 输出）` : `待确认 ${pendingCount} 项`}">${pendingCount}</span>`
+            : "",
           isError ? `<span class="thread-error-pill" title="${escapeHtml(fullErr)}">报错</span>` : "",
           hitCount > 1 ? `<span class="thread-hit-pill" title="对话正文命中 ${hitCount} 处">${hitCount} 处</span>` : "",
           queuedCount ? `<span class="thread-queued-pill" title="排队中 ${queuedCount} 条">排队 ${queuedCount}</span>` : "",
@@ -786,7 +941,7 @@ function renderSidebarProjectGroupHtml(group, {
           : escapeHtml(subText);
         const subClass = isLiveSub
           ? "is-live-sub"
-          : (isSearchHitSub ? "is-search-hit" : (isError ? "is-error-sub" : ""));
+          : (isSearchHitSub ? "is-search-hit" : (isError ? "is-error-sub" : (isFollowUpSub ? "is-followup-sub" : "")));
 
         return `
           <div class="thread-item-wrap${selectionMode ? "" : " has-menu"}">
@@ -848,6 +1003,7 @@ function renderSidebarProjectGroupHtml(group, {
         </span>
         <span class="project-group-right">
           ${group.errorCount > 0 ? `<span class="group-stat-pill is-error" title="${group.errorCount} 个任务报错中断">报错 ${group.errorCount}</span>` : ""}
+          ${group.followUpCount > 0 ? `<span class="group-stat-pill is-followup" title="${group.followUpCount} 个会话待跟进">${iconSvg("flag", { size: 10 })}${group.followUpCount}</span>` : ""}
           ${group.pendingCount > 0 ? `<span class="group-stat-pill is-pending" title="待确认 ${group.pendingCount}">${group.pendingCount}</span>` : ""}
           ${group.liveCount > 0 ? `<span class="group-stat-pill is-live" title="${group.liveCount} 个运行中"><span class="group-live-dot" aria-hidden="true"></span>${group.liveCount}</span>` : ""}
           ${!selectionMode && allowOpenProjectWindow ? `<button type="button" class="project-group-open" data-open-project-window="${escapeHtml(cwd)}" title="在独立新窗口打开此项目" aria-label="在独立新窗口打开此项目">${iconSvg("external-link", { size: 11 })}</button>` : ""}
@@ -1021,6 +1177,7 @@ function renderProjectCardHtml(group, {
               <strong class="board-card-name">${escapeHtml(group.name)}</strong>
               <span class="board-card-count">${group.threads.length} 个任务</span>
               ${group.errorCount ? `<span class="board-status-pill is-error">报错 ${group.errorCount}</span>` : ""}
+              ${group.followUpCount ? `<span class="board-status-pill is-followup">待跟进 ${group.followUpCount}</span>` : ""}
               ${group.liveCount ? `<span class="board-status-pill is-live">${group.liveCount} 运行中</span>` : ""}
               ${group.pendingCount ? `<span class="board-status-pill is-pending">待确认 ${group.pendingCount}</span>` : ""}
             </div>
@@ -1101,6 +1258,7 @@ export function renderProjectBoardHtml({
   profiles = [],
   recentCompletedByThread = null,
   allowOpenProjectWindow = true,
+  onboardingHtml = "",
 } = {}) {
   const hasQuery = Boolean(String(searchText || "").trim());
   const statusMsg = hasQuery ? formatSearchStatusMessage(searchLoading, searchIndexStatus) : "";
@@ -1115,13 +1273,19 @@ export function renderProjectBoardHtml({
   const hiddenOtherCount = Math.max(0, unpinnedGroups.length - visibleUnpinned.length);
 
   const failedThreads = [];
+  const followUpThreads = [];
   const seenFailedIds = new Set();
+  const seenFollowUpIds = new Set();
   for (const g of allGroups || []) {
     for (const t of g?.threads || []) {
-      if (!t?.id || seenFailedIds.has(t.id)) continue;
-      if (isThreadFailed(t, recentCompletedByThread)) {
+      if (!t?.id) continue;
+      if (!seenFailedIds.has(t.id) && isThreadFailed(t, recentCompletedByThread)) {
         seenFailedIds.add(t.id);
         failedThreads.push({ ...t, projectName: g.name });
+      }
+      if (!seenFollowUpIds.has(t.id) && t.followUp) {
+        seenFollowUpIds.add(t.id);
+        followUpThreads.push({ ...t, projectName: g.name });
       }
     }
   }
@@ -1149,6 +1313,24 @@ export function renderProjectBoardHtml({
       </button>
     </div>
   ` : "";
+
+  const followUpAlertHtml = followUpThreads.length ? (() => {
+    const first = followUpThreads[0];
+    const summaryText = first.followUpNote
+      ? `${first.projectName ? `${first.projectName} · ` : ""}${first.title || "会话"}：${first.followUpNote}`
+      : `${first.projectName ? `${first.projectName} · ` : ""}${first.title || "会话"}`;
+    return `
+      <div class="board-attention-banner is-followup">
+        <div class="board-attention-text">
+          <strong>${iconSvg("flag", { size: 13 })} 有 ${followUpThreads.length} 个会话待后续跟进</strong>
+          <span>${escapeHtml(summaryText)}</span>
+        </div>
+        <button type="button" class="btn-primary btn-xs is-followup" data-board-open-thread="${escapeHtml(first.id)}">
+          立即查看
+        </button>
+      </div>
+    `;
+  })() : "";
 
   const suggestionsHtml = showSuggestions ? `
     <section class="board-suggest-box">
@@ -1202,8 +1384,10 @@ export function renderProjectBoardHtml({
     </div>
     ${statusMsg && groups.length ? `<div class="board-search-status">${escapeHtml(statusMsg)}</div>` : ""}
 
+    ${onboardingHtml || ""}
     ${errorAlertHtml}
     ${pendingAlertHtml}
+    ${followUpAlertHtml}
     ${suggestionsHtml}
 
     ${!groups.length ? `
@@ -1288,22 +1472,28 @@ export function renderProjectTaskStripHtml({ projectGroup, activeThreadId = "", 
       ${shown.map((t) => {
         const isCurrent = t.id === activeThreadId;
         const label = t.title || "新会话";
+        const isFollowUp = Boolean(t.followUp);
+        const followUpNote = String(t.followUpNote || "").trim();
         const isError = isThreadFailed(t, recentCompletedByThread);
         const isDone = !t.live && !(t.pendingCount > 0) && !isError;
         const visual = providerVisualMeta(t.provider);
         const fullErr = isError
           ? String(t.lastError || recentCompletedByThread?.get?.(t.id)?.summary || "执行报错中断").trim()
           : "";
+        const tipParts = [`${visual.label} · ${label}`];
+        if (isFollowUp) tipParts.push(followUpNote ? `待跟进：${followUpNote}` : "待后续跟进");
+        if (fullErr) tipParts.push(`报错：${fullErr}`);
         return `
           <button
             type="button"
-            class="strip-task-pill ${isCurrent ? "is-active" : ""}${t.live ? " is-live" : ""}${isError ? " is-error" : ""}${isDone ? " is-done" : ""}"
+            class="strip-task-pill ${isCurrent ? "is-active" : ""}${t.live ? " is-live" : ""}${isFollowUp ? " is-followup" : ""}${isError ? " is-error" : ""}${isDone ? " is-done" : ""}"
             data-strip-thread-id="${escapeHtml(t.id)}"
-            title="${escapeHtml(fullErr ? `${visual.label} · ${label}（报错：${fullErr}）` : `${visual.label} · ${label}`)}"
+            title="${escapeHtml(tipParts.join(" · "))}"
           >
-            <span class="strip-status-dot is-${escapeHtml(t.provider)}${t.live ? " is-live" : ""}${t.pendingCount > 0 ? " is-pending" : ""}${isError ? " is-error" : ""}${isDone ? " is-done" : ""}" aria-hidden="true"></span>
+            <span class="strip-status-dot is-${escapeHtml(t.provider)}${t.live ? " is-live" : ""}${t.pendingCount > 0 ? " is-pending" : ""}${isFollowUp ? " is-followup" : ""}${isError ? " is-error" : ""}${isDone ? " is-done" : ""}" aria-hidden="true"></span>
             <span class="strip-provider-tag is-${escapeHtml(t.provider)}" aria-hidden="true">${escapeHtml(visual.glyph)}</span>
             <span class="strip-task-label">${escapeHtml(label)}</span>
+            ${isFollowUp ? `<span class="thread-followup-pill is-strip" title="${escapeHtml(followUpNote ? `待跟进：${followUpNote}` : "待后续跟进")}">${iconSvg("flag", { size: 10 })}</span>` : ""}
             ${t.pendingCount > 0 ? `<span class="thread-pending-pill">${t.pendingCount}</span>` : ""}
             ${isError ? `<span class="thread-error-pill" title="${escapeHtml(fullErr)}">报错</span>` : ""}
             ${t.queuedCount > 0 ? `<span class="thread-queued-pill" title="排队中 ${t.queuedCount} 条">排队 ${t.queuedCount}</span>` : ""}

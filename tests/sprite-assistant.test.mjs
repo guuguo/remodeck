@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { replaceHtmlPreservingUiState } from "../public/dom-preserve.js";
 import {
   buildSpriteOpeningBriefing,
-  buildSpriteContext, parseSpriteNdjson, appendSpriteTurn, askSpriteAssistant, matchSpriteConfirmation, renderSpriteWorkCard, spriteTomorrowAtEight,
+  buildSpriteContext, parseSpriteNdjson, appendSpriteTurn, askSpriteAssistant, matchSpriteConfirmation, resolveTopicSignalNavigation, spriteTomorrowAtEight,
   buildSpriteQueryReply,
   captureSpriteOverviewSnapshot,
   classifySpriteUserInput,
@@ -377,27 +377,136 @@ test("multi-turn history stays at six entries and focusStack keeps latest topics
   assert.deepEqual(unchangedFocus.focusStack, session.focusStack);
 });
 
-test("work card renders sources, editable continuation and all work order actions safely", () => {
-  const html = renderSpriteWorkCard({ id: "alert:one", type: "alert", title: "登录<脚本>", line: "等回调证据", threadId: "codex:default:one", sources: [{ threadId: "codex:default:one", label: "工位" }] }, { continueCardId: "alert:one", continueMessage: "继续 <script>" });
-  assert.match(html, /data-board-open-thread="codex:default:one"/);
-  assert.match(html, /data-sprite-continue-message="alert:one"/);
-  for (const action of ["send_continue", "snooze", "park", "done", "pin", "dismiss"]) assert.match(html, new RegExp(`data-sprite-card-action="${action}"`));
-  assert.doesNotMatch(html, /<script>/);
-  // A 工单 card shows its goal and criteria and is not offered for pinning again.
-  const ticket = renderSpriteWorkCard({ id: "ruin:ticket:tk_1", type: "ruin", title: "账单", line: "停了 4 天", threadId: "codex:default:one", ticketId: "tk_1", goal: "整理账单", criteria: ["能导出 <CSV>"], sources: [] });
-  assert.match(ticket, /目标：整理账单/);
-  assert.match(ticket, /<li>能导出 &lt;CSV&gt;<\/li>/);
-  assert.doesNotMatch(ticket, /data-sprite-card-action="pin"/);
-  // A failed scheduled run offers a retry, not a continuation.
-  const failed = renderSpriteWorkCard({ id: "alert:auto:k", type: "alert", title: "晨报", line: "定时唤起失败：离线", originLabel: "定时任务·晨报", actions: ["retry", "snooze", "dismiss"], sources: [] });
-  assert.match(failed, /data-sprite-card-action="retry"/);
-  assert.match(failed, /定时任务·晨报/);
-  assert.doesNotMatch(failed, /send_continue|data-sprite-continue-message/);
-  const wip = renderSpriteWorkCard({ id: "ruin:t:wip:a.md", type: "ruin", title: "任务卡", line: "久未更新", sources: [] });
-  assert.doesNotMatch(wip, /send_continue/, "没有原工位的卡不给续做");
+test("浮窗与全屏精简掉工作卡、拍板按钮与巡园条，但保留聊天、全屏/电话入口与写前确认卡", () => {
+  const legacyPayload = {
+    open: true,
+    messages: [{ id: "m1", role: "sprite", text: "今天想看哪条产线？" }],
+    cards: [{ id: "alert:one", type: "alert", title: "登录排查", line: "等回调证据", threadId: "codex:default:one", sources: [] }],
+    tour: { stops: [{ topicId: "shop", topicTitle: "示例商城" }], index: 0 },
+    pendingProposal: {
+      id: "act_keep_1",
+      intent: "dispatch",
+      instruction: "继续修单测",
+      routes: [{ action: "reuse_clean", topicName: "示例商城", agentLabel: "Codex", reason: "复用干净工位" }],
+    },
+  };
+  const popHtml = renderSpriteAssistantHtml(legacyPayload, { is3dMode: true });
+  for (const forbidden of ["sprite-work-cards", "sprite-work-card", "sprite-tour-controls", "data-sprite-card-action", "下一站", "不用提醒"]) {
+    assert.ok(!popHtml.includes(forbidden), `浮窗不应再包含 ${forbidden}`);
+  }
+  assert.match(popHtml, /id="spriteFeedList"/);
+  assert.match(popHtml, /今天想看哪条产线/);
+  assert.match(popHtml, /data-sprite-action="enter-fullscreen"/);
+  assert.match(popHtml, /data-sprite-action="enter-phone"/);
+  assert.match(popHtml, /确认派出/);
+
+  const fsHtml = renderSpriteFullscreenHtml(legacyPayload);
+  for (const forbidden of ["sprite-work-cards", "sprite-work-card", "sprite-tour-controls", "data-sprite-card-action", "下一站", "不用提醒"]) {
+    assert.ok(!fsHtml.includes(forbidden), `全屏不应再包含 ${forbidden}`);
+  }
+  assert.match(fsHtml, /id="spriteFullscreenFeed"/);
+  assert.match(fsHtml, /确认派出/);
+
   const tomorrow = new Date(spriteTomorrowAtEight(new Date(2026, 10, 25, 23, 30)));
   assert.equal(tomorrow.getDate(), 26);
   assert.equal(tomorrow.getHours(), 8);
+});
+
+test("resolveTopicSignalNavigation 单条直达会话、多条或无明确会话落回项目详情", () => {
+  assert.equal(resolveTopicSignalNavigation(null), null);
+
+  assert.deepEqual(
+    resolveTopicSignalNavigation({
+      id: "shop",
+      assistantSignals: {
+        cards: [
+          { id: "harvest:1", type: "harvest", threadId: "codex:default:t1" },
+          { id: "alert:1", type: "alert", threadId: "codex:default:t2" },
+        ],
+      },
+    }, { type: "harvest" }),
+    { kind: "thread", threadId: "codex:default:t1", topicId: "shop" },
+  );
+
+  assert.deepEqual(
+    resolveTopicSignalNavigation({
+      id: "shop",
+      assistantSignals: {
+        cards: [
+          { id: "harvest:1", type: "harvest", threadId: "codex:default:t1" },
+          { id: "harvest:2", type: "harvest", threadId: "codex:default:t2" },
+          { id: "harvest:3", type: "harvest", threadId: "codex:default:t3" },
+        ],
+      },
+    }, { type: "harvest" }),
+    { kind: "topic", topicId: "shop" },
+  );
+
+  assert.deepEqual(
+    resolveTopicSignalNavigation({
+      id: "shop",
+      assistantSignals: { cards: [{ id: "ruin:t:wip:a.md", type: "ruin" }] },
+    }, { type: "ruin" }),
+    { kind: "topic", topicId: "shop" },
+  );
+
+  assert.deepEqual(
+    resolveTopicSignalNavigation({
+      id: "shop",
+      assistantSignals: {
+        cards: [
+          { id: "alert:1", type: "alert", threadId: "codex:default:dup" },
+          { id: "harvest:1", type: "harvest", threadId: "codex:default:dup" },
+        ],
+      },
+    }),
+    { kind: "thread", threadId: "codex:default:dup", topicId: "shop" },
+  );
+
+  assert.deepEqual(
+    resolveTopicSignalNavigation({
+      id: "shop",
+      activeThreads: [
+        { id: "codex:default:s1", isSlice: true, pendingCount: 1 },
+        { id: "codex:default:p1", pendingCount: 1 },
+        { id: "codex:default:idle", pendingCount: 0 },
+      ],
+    }, { type: "alert" }),
+    { kind: "thread", threadId: "codex:default:p1", topicId: "shop" },
+  );
+
+  assert.deepEqual(
+    resolveTopicSignalNavigation({
+      id: "shop",
+      activeThreads: [
+        { id: "codex:default:p1", pendingCount: 1 },
+        { id: "codex:default:p2", pendingCount: 2 },
+      ],
+    }, { type: "alert" }),
+    { kind: "topic", topicId: "shop" },
+  );
+
+  assert.deepEqual(
+    resolveTopicSignalNavigation({
+      id: "shop",
+      activeThreads: [
+        { id: "codex:default:h1" },
+        { id: "codex:default:other" },
+      ],
+    }, { type: "harvest", recentCompletedByThread: new Map([["codex:default:h1", { at: 1 }]]) }),
+    { kind: "thread", threadId: "codex:default:h1", topicId: "shop" },
+  );
+
+  assert.deepEqual(
+    resolveTopicSignalNavigation({
+      id: "shop",
+      activeThreads: [
+        { id: "codex:default:h1" },
+        { id: "codex:default:h2" },
+      ],
+    }, { type: "harvest", recentCompletedByThread: { "codex:default:h1": true, "codex:default:h2": true } }),
+    { kind: "topic", topicId: "shop" },
+  );
 });
 
 
@@ -662,4 +771,43 @@ test("sprite-controller/app imports all used module exports and shields phone ca
   assert.match(phoneJs.slice(errCatchIdx, errCatchIdx + 160), /skipAutoSpeak:\s*true/);
   const ctrlJs = fs.readFileSync(new URL("../public/sprite-controller.js", import.meta.url), "utf8");
   assert.match(ctrlJs, /onOverviewScreen\s*&&\s*!state\.sprite\.phoneCallActive\s*&&\s*events\.length\s*>\s*0/);
+});
+
+test("buildSpriteOpeningBriefing prioritizes newest harvest card and emits stable briefKey", () => {
+  const harvestOverview = {
+    domains: [{
+      topics: [
+        {
+          id: "old-shop",
+          name: "旧商城",
+          assistantSignals: {
+            counts: { alert: 0, harvest: 1, ruin: 0 },
+            cards: [{ id: "harvest:old", type: "harvest", since: "2026-11-20T08:00:00.000Z" }],
+          },
+        },
+        {
+          id: "new-book",
+          name: "新绘本",
+          assistantSignals: {
+            counts: { alert: 0, harvest: 2, ruin: 0 },
+            cards: [
+              { id: "harvest:new-1", type: "harvest", since: "2026-11-25T08:00:00.000Z" },
+              { id: "harvest:new-2", type: "harvest", since: "2026-11-29T08:00:00.000Z" },
+            ],
+          },
+        },
+      ],
+    }],
+  };
+  const harvestBrief = buildSpriteOpeningBriefing(harvestOverview);
+  assert.equal(harvestBrief.tone, "coin");
+  assert.match(harvestBrief.text, /^新绘本.*有菜可收/);
+  assert.equal(harvestBrief.briefKey, "harvest:harvest:new-2:2026-11-29T08:00:00.000Z");
+
+  const idleOverview = {
+    domains: [{ topics: [{ id: "quiet-line", name: "安静产线", updatedAt: 100, assistantSignals: { counts: { alert: 0, harvest: 0, ruin: 0 }, cards: [] } }] }],
+  };
+  const idleBrief = buildSpriteOpeningBriefing(idleOverview);
+  assert.equal(idleBrief.tone, "idle");
+  assert.equal(idleBrief.briefKey, "");
 });

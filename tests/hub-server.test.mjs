@@ -5,7 +5,7 @@ import os from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
+import { crc32, gunzipSync } from "node:zlib";
 import { createAgentControlServer } from "../src/server.mjs";
 
 const MOCK_CODEX_BIN = fileURLToPath(new URL("./helpers/mock-codex-cli.mjs", import.meta.url));
@@ -97,14 +97,23 @@ test("Hub + HTTP/SSE control server coordinates Codex, Claude, and Antigravity e
     mkdir(agyDir, { recursive: true }),
     mkdir(grokDir, { recursive: true }),
   ]);
-  t.after(() => rm(root, { recursive: true, force: true }));
+  let srv = null;
+  let sse = null;
+  t.after(async () => {
+    await sse?.close().catch(() => {});
+    await srv?.close().catch(() => {});
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+  });
 
-  const srv = await createAgentControlServer({
+  srv = await createAgentControlServer({
     port: 0,
     disableRelay: true,
+    disableTunnel: true,
+    disableUpdateCheck: true,
     dataDir,
     env: {
       ...process.env,
+      AGENT_CONTROL_DISABLE_AUTOMATIONS: "1",
       CODEX_BIN: MOCK_CODEX_BIN,
       CLAUDE_BIN: MOCK_CLAUDE_BIN,
       AGY_BIN: MOCK_AGY_BIN,
@@ -112,19 +121,21 @@ test("Hub + HTTP/SSE control server coordinates Codex, Claude, and Antigravity e
       AGENT_CONTROL_CLAUDE_CONFIG_DIRS: JSON.stringify([{ id: "default", label: "Claude 默认", home: claudeDir }]),
       AGENT_CONTROL_AGY_APP_DATA_DIRS: JSON.stringify([{ id: "cli", label: "Antigravity CLI", home: agyDir, profileType: "cli" }]),
       AGENT_CONTROL_GROK_HOMES: JSON.stringify([{ id: "default", label: "Grok 默认", home: grokDir }]),
+      AGENT_CONTROL_ZCODE_HOME: resolve(root, "zcode"),
     },
   });
   await srv.start();
-  t.after(() => srv.close());
 
-  const sse = await openSseReader(`${srv.url}/api/events`);
-  t.after(() => sse.close());
+  sse = await openSseReader(`${srv.url}/api/events`);
   await waitFor(() => sse.events.find((e) => e.event === "ready"));
 
   // Health & providers & models & threads.
   const health = await jsonReq(srv.url, "/health");
   assert.equal(health.status, 200);
-  assert.equal(health.data.providers.length, 5);
+  assert.ok(health.data.providers.length >= 6);
+  for (const coreId of ["codex", "claude", "antigravity", "grok", "qoder", "zcode"]) {
+    assert.ok(health.data.providers.some((p) => p?.id === coreId || p === coreId), `missing core provider ${coreId}`);
+  }
 
   const models = await jsonReq(srv.url, "/api/models");
   assert.equal(models.status, 200);
@@ -225,6 +236,14 @@ test("Hub + HTTP/SSE control server coordinates Codex, Claude, and Antigravity e
     10_000,
   );
   assert.equal(completedGoal.data.goalState.turnCount, 2);
+
+  await waitFor(() =>
+    sse.events.some((e) =>
+      e.event === "provider_event"
+      && e.data.threadId === agyNew.data.thread.id
+      && (e.data.method === "turn/completed" || e.data.type === "turn_completed"),
+    ),
+  );
 
   // Queue + Cancel + Auto-drain after interrupting slow turn.
   const slowTurn = await jsonReq(srv.url, "/api/turn", {
@@ -456,12 +475,13 @@ test("HTTP JSON ETag/304 negotiation, /api/threads internal-field slimming, and 
     },
   });
   await srv.start();
-  const sse = await openSseReader(`${srv.url}/api/events`);
+  let sse = null;
   t.after(async () => {
-    await sse.close().catch(() => {});
+    await sse?.close().catch(() => {});
     await srv.close().catch(() => {});
     await rm(root, { recursive: true, force: true }).catch(() => {});
   });
+  sse = await openSseReader(`${srv.url}/api/events`);
   await waitFor(() => sse.events.find((e) => e.event === "ready"));
 
   // Build 4 completed turns in a small Codex thread so tail limit=2 & turn: cursor are exercised.
@@ -602,12 +622,13 @@ test("POST /api/threads/archive batch-archives and unarchives cross-provider thr
     },
   });
   await srv.start();
-  const sse = await openSseReader(`${srv.url}/api/events`);
+  let sse = null;
   t.after(async () => {
-    await sse.close().catch(() => {});
+    await sse?.close().catch(() => {});
     await srv.close().catch(() => {});
     await rm(root, { recursive: true, force: true }).catch(() => {});
   });
+  sse = await openSseReader(`${srv.url}/api/events`);
   await waitFor(() => sse.events.find((e) => e.event === "ready"));
 
   const codexNew = await jsonReq(srv.url, "/api/thread/new", {
@@ -839,4 +860,170 @@ test("POST /api/thread/upload persists pasted files safely and allows thread fil
     },
   });
   assert.equal(overSingleRes.status, 413);
+});
+
+test("GET /api/thread?detail=compact offloads inline images and lazy-loads turn process details via /api/thread/turn", async (t) => {
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-compact-http-"));
+  const dataDir = resolve(root, "data");
+  const codexHome = resolve(root, "codex");
+  const workspace = resolve(root, "workspace");
+  await Promise.all([
+    mkdir(dataDir, { recursive: true }),
+    mkdir(codexHome, { recursive: true }),
+    mkdir(workspace, { recursive: true }),
+  ]);
+
+  const basePng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const textType = Buffer.from("tEXt");
+  const textPayload = Buffer.concat([Buffer.from("pad\0"), Buffer.alloc(14_000, 0x61)]);
+  const textLen = Buffer.alloc(4);
+  textLen.writeUInt32BE(textPayload.length, 0);
+  const textCrc = Buffer.alloc(4);
+  textCrc.writeUInt32BE(crc32(Buffer.concat([textType, textPayload])) >>> 0, 0);
+  const bigValidPng = Buffer.concat([
+    basePng.subarray(0, basePng.length - 12),
+    textLen,
+    textType,
+    textPayload,
+    textCrc,
+    basePng.subarray(basePng.length - 12),
+  ]);
+  const bigDataUrl = `data:image/png;base64,${bigValidPng.toString("base64")}`;
+
+  const ownerRawId = "thread-heavy-owner";
+  const otherRawId = "thread-other-viewer";
+  const baseTurns = [
+    {
+      id: "turn-heavy-1",
+      status: "completed",
+      items: [
+        {
+          type: "userMessage",
+          content: [
+            { type: "image", url: bigDataUrl },
+            { type: "text", text: "检查这批命令并结合截图排查" },
+          ],
+        },
+        ...Array.from({ length: 12 }, (_, idx) => ({
+          type: "commandExecution",
+          id: `cmd-${idx + 1}`,
+          command: `cat report-${idx + 1}.log`,
+          aggregatedOutput: `entry-${idx + 1}: ` + "Y".repeat(1200),
+          status: "completed",
+        })),
+        { type: "agentMessage", id: "reply-1", text: "已完成分析。" },
+      ],
+    },
+  ];
+
+  const fakeCodexProvider = {
+    id: "codex",
+    label: "Codex",
+    setCallbacks() {},
+    async listProfiles() {
+      return [{ id: "default", label: "Codex 默认", home: codexHome }];
+    },
+    async refreshProfiles() {},
+    async listThreads() {
+      return {
+        threads: [
+          { id: ownerRawId, title: "Heavy owner", cwd: workspace },
+          { id: otherRawId, title: "Other viewer", cwd: workspace },
+        ],
+        nextCursor: null,
+      };
+    },
+    async resolveThreadContext(_profileId, rawId) {
+      if (rawId !== ownerRawId && rawId !== otherRawId) return null;
+      return { cwd: workspace, rolloutPath: "" };
+    },
+    async readThread(_profileId, rawId) {
+      if (rawId === otherRawId) {
+        return {
+          thread: { id: otherRawId, cwd: workspace, turns: [] },
+          loadedFromRollout: false,
+          historyCursor: null,
+          hasOlderTurns: false,
+        };
+      }
+      if (rawId !== ownerRawId) throw new Error(`Unknown thread ${rawId}`);
+      return {
+        thread: {
+          id: ownerRawId,
+          cwd: workspace,
+          turns: structuredClone(baseTurns),
+        },
+        loadedFromRollout: true,
+        historyCursor: null,
+        hasOlderTurns: false,
+      };
+    },
+    async close() {},
+  };
+
+  const srv = await createAgentControlServer({
+    port: 0,
+    disableRelay: true,
+    disableTunnel: true,
+    disableUpdateCheck: true,
+    dataDir,
+    providers: [fakeCodexProvider],
+    env: {
+      ...process.env,
+      AGENT_CONTROL_DISABLE_AUTOMATIONS: "1",
+      AGENT_CONTROL_CODEX_HOMES: "[]",
+      AGENT_CONTROL_CLAUDE_CONFIG_DIRS: "[]",
+      AGENT_CONTROL_AGY_APP_DATA_DIRS: "[]",
+      AGENT_CONTROL_GROK_HOMES: "[]",
+    },
+  });
+  await srv.start();
+  t.after(async () => {
+    await srv.close().catch(() => {});
+    await rm(root, { recursive: true, force: true }).catch(() => {});
+  });
+
+  const ownerId = `codex:default:${ownerRawId}`;
+  const otherId = `codex:default:${otherRawId}`;
+
+  const compactRes = await jsonReq(srv.url, `/api/thread?id=${encodeURIComponent(ownerId)}&detail=compact&limit=12`);
+  assert.equal(compactRes.status, 200);
+  assert.ok(compactRes.data.thread);
+  const compactTurn = compactRes.data.thread.turns[0];
+  assert.equal(compactTurn.items.length, 3);
+  const offloadedPart = compactTurn.items[0].content[0];
+  assert.equal(offloadedPart.type, "localImage");
+  assert.ok(offloadedPart.path.startsWith(resolve(dataDir, "image-previews", "inline")));
+  assert.equal(compactTurn.items[1].type, "processSummary");
+  assert.equal(compactTurn.items[1].commandCount, 12);
+  assert.equal(compactTurn.items[2].text, "已完成分析。");
+
+  const ownerImgRes = await rawGet(
+    `${srv.url}/api/thread/image?${new URLSearchParams({ threadId: ownerId, path: offloadedPart.path, w: "480", q: "70" })}`,
+  );
+  assert.equal(ownerImgRes.status, 200);
+  assert.ok(ownerImgRes.body.length > 0);
+
+  const otherImgRes = await rawGet(
+    `${srv.url}/api/thread/image?${new URLSearchParams({ threadId: otherId, path: offloadedPart.path })}`,
+  );
+  assert.equal(otherImgRes.status, 403);
+
+  const detailRes = await jsonReq(
+    srv.url,
+    `/api/thread/turn?${new URLSearchParams({ id: ownerId, turnId: "turn-heavy-1" })}`,
+  );
+  assert.equal(detailRes.status, 200);
+  assert.equal(detailRes.data.ok, true);
+  assert.equal(detailRes.data.turnId, "turn-heavy-1");
+  assert.equal(detailRes.data.turn.items.length, 14);
+  const commands = detailRes.data.turn.items.filter((it) => it.type === "commandExecution");
+  assert.equal(commands.length, 12);
+  assert.equal(commands[0].command, "cat report-1.log");
+
+  const missingTurnRes = await jsonReq(
+    srv.url,
+    `/api/thread/turn?${new URLSearchParams({ id: ownerId, turnId: "turn-does-not-exist" })}`,
+  );
+  assert.equal(missingTurnRes.status, 404);
 });

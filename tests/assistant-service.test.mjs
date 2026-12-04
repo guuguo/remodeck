@@ -10,7 +10,7 @@ import { assistantFixture, assistantThread, ASSISTANT_NOW } from "./helpers/assi
 
 async function fixture(t) {
   const f = await assistantFixture();
-  t.after(() => rm(f.dataDir, { recursive: true, force: true }));
+  t.after(() => rm(f.dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   return f;
 }
 const allTopics = (o) => o.domains.flatMap((d) => d.topics);
@@ -655,13 +655,17 @@ test("精准跳转链接提取：回复点名具体会话（含无 refs 兜底�
 test("后台验收判定携带 background=true 隔离交互队列，外部 signal 可中止 ask()", async (t) => {
   const f = await fixture(t);
   const bgFlags = [];
+  let resolveChatEntered;
+  const chatEntered = new Promise((resolve) => { resolveChatEntered = resolve; });
   f.assistant.llm = new AssistantLLM({
     dataDir: f.dataDir,
     config: { enabled: true },
     now: () => ASSISTANT_NOW,
     completeImpl: async (input) => {
-      bgFlags.push({ isJudge: /验收员/.test(input.system), background: input.background });
-      if (/验收员/.test(input.system)) return '{"delivered":true,"verified":true,"evidence":"测试全过","missing":""}';
+      const isJudge = /验收员/.test(input.system);
+      bgFlags.push({ isJudge, background: input.background });
+      if (isJudge) return '{"delivered":true,"verified":true,"evidence":"测试全过","missing":""}';
+      resolveChatEntered?.();
       await new Promise((resolve) => setTimeout(resolve, 200));
       return JSON.stringify({ reply: "延迟回答", spokenReply: "延迟回答", intent: "chat", action: {} });
     },
@@ -672,7 +676,8 @@ test("后台验收判定携带 background=true 隔离交互队列，外部 signa
 
   const ac = new AbortController();
   const askPromise = f.assistant.ask({ text: "现在园区什么情况", sessionId: "s-abort" }, { signal: ac.signal });
-  setTimeout(() => ac.abort(), 30);
+  await chatEntered;
+  ac.abort();
   await assert.rejects(askPromise, (err) => Boolean(err?.aborted || err?.name === "AbortError"));
   assert.equal(bgFlags.find((x) => !x.isJudge)?.background, false);
 });
@@ -784,7 +789,7 @@ test("语音派活：preview拆单(confirmOnly) -> 确认走approvedRoutes(不�
         aiPlanned: true,
         routes: [
           { topicId: "line-0", topicName: "示例商城", agentKey: "codex:personal", agentLabel: "Codex 自用", segmentText: "修复后端接口", action: "spawn_parallel" },
-          { topicId: "line-1", topicName: "绘本工坊", agentKey: "claude:default", agentLabel: "Claude 默认", segmentText: "补全前端展示", action: "spawn_parallel" },
+          { topicId: "line-0", topicName: "示例商城", agentKey: "claude:default", agentLabel: "Claude 默认", segmentText: "补全前端展示", action: "spawn_parallel" },
         ],
       };
     }
@@ -800,7 +805,7 @@ test("语音派活：preview拆单(confirmOnly) -> 确认走approvedRoutes(不�
   };
 
   nextModelAgentKey = "auto";
-  const splitAsk = await f.assistant.ask({ text: "把商城接口和绘本前端一起拆单派下去", mode: "phone", sessionId: "sp-split" });
+  const splitAsk = await f.assistant.ask({ text: "把商城接口和商城前端一起拆单派下去", mode: "phone", sessionId: "sp-split" });
   assert.equal(dispatchCalls[0].confirmOnly, true);
   assert.equal(dispatchCalls[0].useAiPlanner, true);
   assert.equal(splitAsk.proposal?.routes?.length, 2);
@@ -810,7 +815,7 @@ test("语音派活：preview拆单(confirmOnly) -> 确认走approvedRoutes(不�
   assert.equal(dispatchCalls[1].confirmOnly, false);
   assert.equal(dispatchCalls[1].useAiPlanner, false, "执行阶段不得重复 AI 规划");
   assert.equal(dispatchCalls[1].approvedRoutes?.length, 2);
-  assert.equal(splitExec.taskIds?.length, 3, "多路派工应建 1 个父任务 + 2 个子任务");
+  assert.equal(splitExec.taskIds?.length, 3, "同一项目的多路派工应建 1 个父任务 + 2 个子任务");
 
   await waitFor(async () => {
     const tasks = await f.assistant.taskStore.list({ status: "all" });
@@ -988,8 +993,70 @@ test("createDispatchProposal 统一服务端派工预览、上下文继承覆盖
   assert.equal(calls[2].inheritContext, false);
   assert.equal(calls[2].model, "gpt-5");
   assert.equal(execRes.dispatched?.length, 2);
-  assert.equal(execRes.taskIds?.length, 3);
+  // Routes in different projects become separate main tasks, never one shared parent.
+  assert.equal(execRes.taskIds?.length, 2);
+  const crossTasks = await f.assistant.taskStore.list({ status: "all" });
+  assert.deepEqual(
+    execRes.taskIds.map((id) => crossTasks.find((tk) => tk.id === id)?.parentId),
+    ["", ""],
+  );
   assert.equal(f.assistant.getPendingProposal(previewRes.proposal.id), null);
 
   f.assistant.dispatchImpl = origDispatch;
+});
+
+test("收菜信号过滤超过7天的未钉选归档会话，并按最新优先排序与巡园", async (t) => {
+  const f = await fixture(t);
+  const topic = f.topics[0];
+  const unpinnedOld = assistantThread("old-unpinned", topic, 9, "已完成旧导出，测试全部通过。", { title: "九天前旧导出" });
+  assert.equal(computeTopicSignals({ ...topic, archivedThreads: [unpinnedOld] }, { now: ASSISTANT_NOW }).cards.length, 0);
+
+  const pinnedOld = assistantThread("old-pinned", topic, 9, "已完成工单导出，测试全部通过。", { title: "九天前工单" });
+  const pinnedSignals = computeTopicSignals({ ...topic, archivedThreads: [pinnedOld] }, {
+    now: ASSISTANT_NOW,
+    tickets: [{
+      id: "tk_old_pinned",
+      title: "九天前工单",
+      goal: "导出验收",
+      criteria: [],
+      threadIds: [pinnedOld.id],
+      updatedAt: new Date(ASSISTANT_NOW - 9 * 86400000).toISOString(),
+    }],
+  });
+  assert.equal(pinnedSignals.cards.length, 1);
+  assert.equal(pinnedSignals.cards[0].type, "harvest");
+
+  const h1 = assistantThread("h1", topic, 4, "已完成导出1，测试全部通过。", { title: "四天前" });
+  const h2 = assistantThread("h2", topic, 3, "已完成导出2，测试全部通过。", { title: "三天前" });
+  const h3 = assistantThread("h3", topic, 2, "已完成导出3，测试全部通过。", { title: "两天前" });
+  const h4 = assistantThread("h4", topic, 1, "已完成导出4，测试全部通过。", { title: "一天前" });
+  const harvestSignals = computeTopicSignals({ ...topic, activeThreads: [h1, h2, h3, h4] }, { now: ASSISTANT_NOW });
+  assert.deepEqual(
+    harvestSignals.cards.map((c) => c.threadId),
+    [h4.id, h3.id, h2.id],
+    "收菜卡片应按最新时间优先保留前 3 张",
+  );
+
+  // Ruins and alerts remain oldest-first.
+  const rOld = assistantThread("r-old", topic, 6, "请问选方案 A 还是 B？", { title: "六天前待答" });
+  const rNew = assistantThread("r-new", topic, 4, "请问选方案 C 还是 D？", { title: "四天前待答" });
+  const ruinSignals = computeTopicSignals({ ...topic, activeThreads: [rNew, rOld] }, { now: ASSISTANT_NOW });
+  assert.deepEqual(ruinSignals.cards.map((c) => c.threadId), [rOld.id, rNew.id]);
+
+  // Tour ranks newer harvest stops ahead of older harvest stops.
+  const base = await f.overview.getOverview();
+  const proto = base.domains[0].topics[2];
+  const oldCard = { ...proto.assistantSignals.cards[0], id: "harvest:codex:default:old", since: "2026-11-20T00:00:00.000Z" };
+  const newCard = { ...proto.assistantSignals.cards[0], id: "harvest:codex:default:new", since: "2026-11-25T00:00:00.000Z" };
+  f.assistant.getOverview = async () => ({
+    ...base,
+    domains: [{
+      topics: [
+        { ...proto, id: "line-old", name: "旧产线", assistantSignals: { top: "harvest", counts: { alert: 0, harvest: 1, ruin: 0 }, cards: [oldCard] } },
+        { ...proto, id: "line-new", name: "新产线", assistantSignals: { top: "harvest", counts: { alert: 0, harvest: 1, ruin: 0 }, cards: [newCard] } },
+      ],
+    }],
+  });
+  const tour = await f.assistant.tour();
+  assert.deepEqual(tour.stops.map((s) => s.topicId), ["line-new", "line-old"]);
 });

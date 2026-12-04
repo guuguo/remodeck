@@ -1,17 +1,18 @@
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { dirname, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gzipSync } from "node:zlib";
 import {
   getCompressedImagePreview,
   lookupFileMimeType,
+  readPreviewableDirectoryMeta,
   readPreviewableFileMeta,
 } from "./file-preview.mjs";
 import {
   acceptsGzip,
+  compressBufferAsync,
   GZIP_MIN_BYTES,
   isCompressibleContentType,
   matchesIfNoneMatch,
@@ -19,7 +20,14 @@ import {
 } from "./http-response.mjs";
 import { defaultDataDir, ensureInstanceIdentity } from "./instance-identity.mjs";
 import { listLanUrls } from "./lan-network.mjs";
-import { listLocalApps, LOCAL_APPS_DIR, proxyLocalApp } from "./local-apps.mjs";
+import {
+  detectInstalledDesktopApp,
+  launchLocalDesktopApp,
+  listLocalApps,
+  LOCAL_APPS_DIR,
+  proxyLocalApp,
+  serializeLocalAppForClient,
+} from "./local-apps.mjs";
 import {
   execFileCrossPlatform,
   expandHomePath,
@@ -33,6 +41,7 @@ import {
   isDirectLoopbackRequest,
   isHttpsForwardedRequest,
   isLoopbackSocketAddress,
+  PROXY_SIGNAL_HEADERS,
   QuickTunnelManager,
   TailscaleFunnelManager,
   TunnelAuthGateway,
@@ -41,9 +50,51 @@ import { RemoteBridge } from "./remote-bridge.mjs";
 import { logRequestError } from "./request-logging.mjs";
 import { acquireRuntimeLease } from "./runtime-lease.mjs";
 import { AutomationScheduler } from "./automation-scheduler.mjs";
-import { defaultVaultPath, MemoryVault, resolveEffectiveVaultPath, resolveVaultPath, writeMemoryConfig } from "./memory-vault.mjs";
-import { MissionOverviewService } from "./mission-overview-service.mjs";
+import {
+  defaultVaultPath,
+  MemoryVault,
+  readMemoryConfig,
+  resolveEffectiveVaultPath,
+  resolveVaultPath,
+  writeMemoryConfig,
+} from "./memory-vault.mjs";
+import { MissionOverviewService, slimOverviewForHttp } from "./mission-overview-service.mjs";
+import { buildFollowUpContextFromThread, extractHeuristicFollowUpNote } from "./thread-followup.mjs";
+import { IqBenchService } from "./iq-bench-service.mjs";
+import { renderIqBenchShareHtml } from "./iq-bench-share-html.mjs";
 import { SpritePhoneArchive } from "./sprite-phone-archive.mjs";
+
+function sendIqShareHtmlResponse(response, run, method = "GET") {
+  const isHead = String(method || "GET").toUpperCase() === "HEAD";
+  if (!run || !run.share) {
+    const notFoundHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>分享已失效</title><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;background:#0d1117;color:#e6edf3;display:grid;place-items:center;min-height:100vh;padding:24px}.card{max-width:420px;background:#161b22;border:1px solid #30363d;border-radius:16px;padding:24px;text-align:center}h1{margin:0 0 8px;font-size:18px}p{margin:0;font-size:13px;color:#8b949e;line-height:1.6}</style></head><body><div class="card"><h1>该 SVG 测智分享链接不存在或已被撤销</h1><p>请向分享者重新获取有效链接或离线 .html 文件。</p></div></body></html>`;
+    const buf = Buffer.from(notFoundHtml, "utf8");
+    response.writeHead(404, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Length": String(buf.length),
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+    });
+    response.end(isHead ? undefined : buf);
+    return;
+  }
+  const html = renderIqBenchShareHtml(run, {
+    hideProfileLabels: run.share.hideProfileLabels !== false,
+    backdrop: run.share.backdrop || "dark",
+  });
+  const buf = Buffer.from(html, "utf8");
+  response.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": String(buf.length),
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "sandbox allow-scripts allow-downloads",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex, nofollow",
+  });
+  response.end(isHead ? undefined : buf);
+}
 
 function splitSpeechSegments(text = "") {
   const clean = String(text || "").replace(/\s+/g, " ").trim();
@@ -73,9 +124,25 @@ function extractOverviewLocale(request, url, body = null) {
     || "",
   ).trim();
 }
-import { getSkillSyncStatus, installSkill, uninstallSkill } from "./skill-sync.mjs";
+import {
+  BUILTIN_SKILLS,
+  getAllSkillsSyncStatus,
+  getSkillSyncStatus,
+  inspectComputerUseRuntime,
+  installAllSkills,
+  installComputerUseRuntime,
+  installSkill,
+  uninstallAllSkills,
+  uninstallSkill,
+} from "./skill-sync.mjs";
 import { buildTaskTree, TaskStore } from "./task-store.mjs";
+import {
+  buildTerminalPresetConfig,
+  detectInstalledCliPresets,
+  TerminalService,
+} from "./terminal-service.mjs";
 import { UpdateService } from "./update-service.mjs";
+import { UsageAnalyticsStore } from "./usage-analytics.mjs";
 import { createUsagePing } from "./usage-ping.mjs";
 import { VoiceCallService } from "./voice-call-service.mjs";
 import { HumanVerifyManager } from "./human-verify.mjs";
@@ -134,8 +201,11 @@ async function serveStaticFile(response, urlPath, publicDir = PUBLIC_DIR, reques
   const ext = extname(resolved).toLowerCase();
   const mime = MIME_TYPES[ext] || "application/octet-stream";
   const hasVersionParam = /[?&]v=[^&]+/.test(String(request?.url || urlPath || ""));
-  const noStore = ext === ".html" || ((ext === ".js" || ext === ".mjs" || ext === ".css") && !hasVersionParam);
-  const cacheControl = noStore ? "no-store" : "private, no-cache";
+  const isCodeAsset = ext === ".js" || ext === ".mjs" || ext === ".css";
+  const noStore = ext === ".html" || (isCodeAsset && !hasVersionParam);
+  const cacheControl = noStore
+    ? "no-store"
+    : (hasVersionParam && isCodeAsset ? "private, max-age=31536000, immutable" : "private, no-cache");
   const etag = `W/"${info.size}-${Math.trunc(info.mtimeMs)}"`;
   if (matchesIfNoneMatch(request?.headers?.["if-none-match"], etag)) {
     response.writeHead(304, {
@@ -151,15 +221,19 @@ async function serveStaticFile(response, urlPath, publicDir = PUBLIC_DIR, reques
   const useGzip = content.length >= GZIP_MIN_BYTES
     && isCompressibleContentType(mime)
     && acceptsGzip(request?.headers?.["accept-encoding"]);
-  const body = useGzip ? gzipSync(content, { level: 6 }) : content;
   const isHead = String(request?.method || "GET").toUpperCase() === "HEAD";
+  const compressed = (!isHead && useGzip)
+    ? await compressBufferAsync(content, { level: 1 })
+    : { body: content, compressed: false };
+  if (response.headersSent || response.writableEnded || response.destroyed) return;
+  const body = compressed.body;
   response.writeHead(200, {
     "Content-Type": mime,
     "Cache-Control": cacheControl,
     ETag: etag,
     Vary: "Accept-Encoding",
     "Content-Length": String(body.length),
-    ...(useGzip ? { "Content-Encoding": "gzip" } : {}),
+    ...(compressed.compressed ? { "Content-Encoding": "gzip" } : {}),
     "X-Content-Type-Options": "nosniff",
   });
   response.end(isHead ? undefined : body);
@@ -182,8 +256,12 @@ export async function createAgentControlServer({
   remoteBridgeOptions = null,
   updateServiceOptions = null,
   humanVerifyOptions = null,
+  iqBenchOptions = null,
   revealFileImpl = null,
   pickDirectoryImpl = null,
+  detectLocalAppImpl = null,
+  openLocalAppImpl = null,
+  followUpSummarizeImpl = null,
   writeErrorLog,
 } = {}) {
   const identity = await ensureInstanceIdentity({ dataDir });
@@ -209,14 +287,27 @@ export async function createAgentControlServer({
     const scope = await vault.resolveTopic({ topic: task.topicId, cwd: task.cwd }).catch(() => "");
     await vault.projectTask(task, logs, { scope: scope || task.topicId || "", parentTitle, childTitles });
   };
+  let overviewService = null;
   const taskStore = customHub?.taskStore || (dataDir ? new TaskStore({
     dataDir,
-    onChange: (evt) => broadcastSse("task_updated", evt),
+    onChange: (evt) => {
+      overviewService?.invalidateCache?.();
+      broadcastSse("task_updated", evt);
+    },
     projectToVault: projectTaskToVault,
   }) : null);
-  const hub = customHub || new ProviderHub({ env, dataDir, providers, taskStore });
+  const terminalService = new TerminalService({ env });
+  const hub = customHub || new ProviderHub({ env, dataDir, providers, taskStore, terminalService });
+  if (customHub && typeof customHub.setTerminalService === "function") {
+    customHub.setTerminalService(terminalService);
+  }
   hubRef = hub;
   await hub.init();
+
+  const usageAnalytics = new UsageAnalyticsStore({
+    dataDir,
+    isEnabled: () => hub.getSettings().localUsageTracking !== false,
+  });
 
   const voiceService = new VoiceCallService({
     hub,
@@ -224,7 +315,15 @@ export async function createAgentControlServer({
     dataDir,
   });
 
-  const overviewService = new MissionOverviewService({
+  const iqBenchService = new IqBenchService({
+    hub,
+    dataDir,
+    env,
+    onEvent: (payload) => broadcastSse("iq_bench_event", payload),
+    ...(iqBenchOptions && typeof iqBenchOptions === "object" ? iqBenchOptions : {}),
+  });
+
+  overviewService = new MissionOverviewService({
     hub,
     env,
     dataDir,
@@ -232,8 +331,37 @@ export async function createAgentControlServer({
     assistantOptions: { taskStore },
   });
   overviewService.voiceService = voiceService;
+  // Main tasks resolve their project with the shared placement rule so the
+  // same work lands under the same factory → project chain every time.
+  if (taskStore && typeof taskStore.setTopicResolver === "function" && typeof overviewService.resolveTaskTopic === "function") {
+    taskStore.setTopicResolver((input) => overviewService.resolveTaskTopic(input));
+  }
 
+  const OVERVIEW_INVALIDATING_EVENTS = new Set([
+    "thread_list_changed",
+    "thread_archived",
+    "threads_archived",
+    "thread_renamed",
+    "thread_prefs_updated",
+    "project_meta_updated",
+    "profiles_updated",
+    "goal_state",
+    "queued_turn_event",
+    "server_request",
+    "server_request_resolved",
+  ]);
   const unsubscribeHub = hub.subscribe((eventName, payload) => {
+    if (
+      OVERVIEW_INVALIDATING_EVENTS.has(eventName)
+      || (eventName === "provider_event" && (
+        payload?.type === "turn_started"
+        || payload?.type === "turn_completed"
+        || payload?.method === "turn/started"
+        || payload?.method === "turn/completed"
+      ))
+    ) {
+      overviewService.invalidateCache();
+    }
     broadcastSse(eventName, payload);
     void overviewService.assistant?.handleHubEvent?.(eventName, payload);
   });
@@ -333,6 +461,211 @@ export async function createAgentControlServer({
   let actualPort = port;
   let leaseHandle = null;
   let lastKnownRemoteFallbackUrl = "";
+  const pendingLanAppTickets = new Map();
+  const lastKnownAppFallbackUrls = new Map();
+  const LAN_APP_TICKET_TTL_MS = 90_000;
+  const MAX_LAN_APP_TICKETS = 128;
+  const LAN_APP_COOKIE_TTL_SEC = 30 * 24 * 3600;
+  const lanAppEpochsPath = dataDir ? resolve(dataDir, "lan-app-epochs.json") : "";
+  let lanAppEpochs = null;
+  let lanAppEpochsLoadPromise = null;
+
+  const loadLanAppEpochs = async () => {
+    if (lanAppEpochs) return lanAppEpochs;
+    if (!lanAppEpochsLoadPromise) {
+      lanAppEpochsLoadPromise = (async () => {
+        const next = new Map();
+        if (lanAppEpochsPath) {
+          try {
+            const parsed = JSON.parse(await readFile(lanAppEpochsPath, "utf8"));
+            if (parsed?.epochs && typeof parsed.epochs === "object") {
+              for (const [k, v] of Object.entries(parsed.epochs)) {
+                if (/^[a-z0-9-]+$/.test(k) && typeof v === "string" && v.trim()) {
+                  next.set(k, v.trim());
+                }
+              }
+            }
+          } catch {}
+        }
+        lanAppEpochs = next;
+        return lanAppEpochs;
+      })();
+    }
+    return lanAppEpochsLoadPromise;
+  };
+
+  const persistLanAppEpochs = async () => {
+    if (!lanAppEpochsPath || !lanAppEpochs) return;
+    await mkdir(dirname(lanAppEpochsPath), { recursive: true, mode: 0o700 });
+    const tmp = `${lanAppEpochsPath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+    await writeFile(
+      tmp,
+      `${JSON.stringify({ version: 1, epochs: Object.fromEntries(lanAppEpochs.entries()) }, null, 2)}\n`,
+      { encoding: "utf8", mode: 0o600 },
+    );
+    await rename(tmp, lanAppEpochsPath);
+  };
+
+  const ensureLanAppEpoch = async (appId) => {
+    const map = await loadLanAppEpochs();
+    let epoch = map.get(appId);
+    if (!epoch) {
+      epoch = randomBytes(16).toString("hex");
+      map.set(appId, epoch);
+      await persistLanAppEpochs().catch(() => {});
+    }
+    return epoch;
+  };
+
+  const rotateLanAppEpoch = async (appId = "") => {
+    const map = await loadLanAppEpochs();
+    const cleanId = String(appId || "").trim();
+    if (cleanId) {
+      map.set(cleanId, randomBytes(16).toString("hex"));
+    } else {
+      for (const key of [...map.keys()]) {
+        map.set(key, randomBytes(16).toString("hex"));
+      }
+    }
+    await persistLanAppEpochs().catch(() => {});
+  };
+
+  const normalizeSocketIp = (rawAddr) => {
+    let ip = String(rawAddr || "").trim().toLowerCase();
+    const zoneIdx = ip.indexOf("%");
+    if (zoneIdx > 0) ip = ip.slice(0, zoneIdx);
+    if (ip.startsWith("::ffff:")) ip = ip.slice(7);
+    return ip;
+  };
+
+  const isPrivateOrLoopbackIp = (rawAddr) => {
+    const ip = normalizeSocketIp(rawAddr);
+    if (!ip) return false;
+    if (ip === "::1" || ip === "localhost") return true;
+    const parts = ip.split(".");
+    if (parts.length === 4 && parts.every((p) => /^\d+$/.test(p) && Number(p) <= 255)) {
+      const a = Number(parts[0]);
+      const b = Number(parts[1]);
+      if (a === 127 || a === 10) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 169 && b === 254) return true;
+      return false;
+    }
+    if (ip.includes(":")) {
+      const firstHex = parseInt(ip.split(":")[0] || "0", 16);
+      if (Number.isFinite(firstHex)) {
+        if ((firstHex & 0xfe00) === 0xfc00) return true;
+        if ((firstHex & 0xffc0) === 0xfe80) return true;
+      }
+    }
+    return false;
+  };
+
+  const isCrossSiteBrowserRequest = (request, { isViaRelay = false } = {}) => {
+    const headers = request?.headers || {};
+    const secFetchSite = String(headers["sec-fetch-site"] || "").trim().toLowerCase();
+    if (secFetchSite === "cross-site") return true;
+    const rawOrigin = String(headers.origin || "").trim();
+    if (!rawOrigin) return false;
+    let originUrl;
+    try {
+      originUrl = new URL(rawOrigin);
+    } catch {
+      return true;
+    }
+    const allowedOrigins = new Set();
+    if (!isViaRelay) {
+      const hostHeader = String(headers.host || "").trim().toLowerCase();
+      if (hostHeader && originUrl.host.toLowerCase() === hostHeader) {
+        return false;
+      }
+    } else {
+      const forwardedHost = String(headers["x-forwarded-host"] || "").split(",")[0].trim().toLowerCase();
+      if (forwardedHost && originUrl.host.toLowerCase() === forwardedHost) {
+        return false;
+      }
+      for (const candidate of [
+        bridge.statusSnapshot?.()?.relayUrl,
+        tunnelAuth.fixedPublicUrl,
+        quickTunnel.statusSnapshot?.()?.publicUrl,
+      ]) {
+        if (!candidate) continue;
+        try { allowedOrigins.add(new URL(candidate).origin); } catch {}
+      }
+      if (allowedOrigins.size === 0) {
+        return false;
+      }
+    }
+    return !allowedOrigins.has(originUrl.origin);
+  };
+
+  const isDirectLanSocketRequest = (request) => {
+    const headers = request?.headers || {};
+    for (const h of PROXY_SIGNAL_HEADERS) {
+      const val = headers[h];
+      if (Array.isArray(val) ? val.join("").trim() : String(val ?? "").trim()) return false;
+    }
+    if (String(headers["x-ac-via-relay"] ?? "").trim()) return false;
+    if (String(headers["x-ac-bridge-token"] ?? "").trim()) return false;
+    return isPrivateOrLoopbackIp(request?.socket?.remoteAddress);
+  };
+
+  const parseRequestCookies = (headerValue) => {
+    const out = {};
+    for (const part of String(headerValue || "").split(";")) {
+      const idx = part.indexOf("=");
+      if (idx <= 0) continue;
+      const name = part.slice(0, idx).trim();
+      const rawVal = part.slice(idx + 1).trim();
+      if (!name) continue;
+      try {
+        out[name] = decodeURIComponent(rawVal);
+      } catch {
+        out[name] = rawVal;
+      }
+    }
+    return out;
+  };
+
+  const lanAppCookieName = (appId) => `ac_lan_app_${appId}`;
+
+  const sanitizeAppRedirectSearch = (rawSearch) => {
+    const text = String(rawSearch || "").trim();
+    if (!text || text.length > 512) return "";
+    if (!text.startsWith("?")) return "";
+    if (/[\r\n\\\0]/.test(text)) return "";
+    return text;
+  };
+
+  const signLanAppCookieValue = async (appId, expSec) => {
+    const secret = String(tunnelAuth.browserToken || "").trim();
+    if (!secret || !appId || !Number.isFinite(expSec)) return "";
+    const epoch = await ensureLanAppEpoch(appId);
+    const sig = createHmac("sha256", secret)
+      .update(`lan-app:${appId}:${epoch}:${expSec}`)
+      .digest("base64url");
+    return `${expSec}.${sig}`;
+  };
+
+  const verifyLanAppCookieRequest = async (request, appId) => {
+    if (!appId || !/^[a-z0-9-]+$/.test(appId)) return false;
+    if (!isDirectLanSocketRequest(request)) return false;
+    const cookies = parseRequestCookies(request?.headers?.cookie);
+    const raw = String(cookies[lanAppCookieName(appId)] || "").trim();
+    const dotIdx = raw.indexOf(".");
+    if (dotIdx <= 0) return false;
+    const expStr = raw.slice(0, dotIdx);
+    if (!/^\d+$/.test(expStr)) return false;
+    const expSec = Number(expStr);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!Number.isSafeInteger(expSec) || expSec < nowSec || expSec > nowSec + LAN_APP_COOKIE_TTL_SEC + 300) return false;
+    const expected = await signLanAppCookieValue(appId, expSec);
+    if (!expected) return false;
+    const left = Buffer.from(raw);
+    const right = Buffer.from(expected);
+    return left.length === right.length && timingSafeEqual(left, right);
+  };
 
   const normalizeFallbackUrl = (rawUrl) => {
     const text = String(rawUrl || "").trim();
@@ -343,6 +676,29 @@ export async function createAgentControlServer({
       parsed.search = "";
       parsed.hash = "";
       return parsed.toString();
+    } catch {
+      return "";
+    }
+  };
+
+  const normalizeTrustedAppFallbackUrl = (rawUrl, targetAppId) => {
+    const normalized = normalizeFallbackUrl(rawUrl);
+    if (!normalized) return "";
+    try {
+      const parsed = new URL(normalized);
+      const allowedOrigins = new Set();
+      for (const candidate of [
+        bridge.statusSnapshot().relayUrl,
+        tunnelAuth.fixedPublicUrl,
+        quickTunnel.statusSnapshot().publicUrl,
+      ]) {
+        if (!candidate) continue;
+        try { allowedOrigins.add(new URL(candidate).origin); } catch {}
+      }
+      if (!allowedOrigins.has(parsed.origin)) return "";
+      const marker = `/apps/${encodeURIComponent(targetAppId)}/`;
+      if (!parsed.pathname.endsWith(marker) && !parsed.pathname.includes(marker)) return "";
+      return normalized;
     } catch {
       return "";
     }
@@ -364,9 +720,21 @@ export async function createAgentControlServer({
     return "";
   };
 
-  const getLanStatusSnapshot = () => ({
+  const resolveAppFallbackUrl = (appId, baseFallback = "") => {
+    const saved = lastKnownAppFallbackUrls.get(appId);
+    if (saved) return saved;
+    if (!baseFallback) return "";
+    try {
+      return new URL(`apps/${encodeURIComponent(appId)}/`, baseFallback).toString();
+    } catch {
+      return "";
+    }
+  };
+
+  const getLanStatusSnapshot = ({ sameLan = false } = {}) => ({
     ...listLanUrls({ port: actualPort, host }),
     fallbackUrl: resolveRemoteFallbackUrl(),
+    sameLan: Boolean(sameLan),
   });
 
   const server = http.createServer(async (request, response) => {
@@ -386,9 +754,80 @@ export async function createAgentControlServer({
 
       const directLoopback = isDirectLoopbackRequest(request);
       const trustedBridge = hasValidBridgeToken(request);
+      const viaRelay = Boolean(trustedBridge);
+      const sameLan = Boolean(trustedBridge && String(request.headers["x-ac-same-lan"] || "").trim() === "1");
       const tunnelAuthed = tunnelAuth.isAuthenticatedRequest(request);
-      const isAuthorized = trustedBridge || (!requireAuth && directLoopback) || tunnelAuthed;
-      const canManageRemote = !requireAuth && directLoopback;
+      const appRouteMatch = pathname.match(/^\/apps\/([a-z0-9-]+)(?:\/|$)/);
+      const lanAppAuthedId = (!directLoopback && !trustedBridge && !tunnelAuthed && appRouteMatch)
+        ? ((await verifyLanAppCookieRequest(request, appRouteMatch[1])) ? appRouteMatch[1] : "")
+        : "";
+      const isAuthorized = trustedBridge || (!requireAuth && directLoopback) || tunnelAuthed || Boolean(lanAppAuthedId);
+      const canManageRemote = !requireAuth && !trustedBridge && directLoopback;
+
+      const connectAppMatch = pathname.match(/^\/connect-app\/([a-z0-9-]+)\/([^/]+)\/?$/);
+      if (connectAppMatch && request.method === "GET") {
+        if (!isDirectLanSocketRequest(request)) {
+          response.writeHead(403, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          });
+          response.end(tunnelAuth.unauthorizedHtml("局域网直连票据仅支持同一局域网直连兑换。"));
+          return;
+        }
+        const targetAppId = connectAppMatch[1];
+        let decodedTicket = "";
+        try {
+          decodedTicket = decodeURIComponent(connectAppMatch[2]);
+        } catch {
+          decodedTicket = "";
+        }
+        const ticketEntry = decodedTicket ? pendingLanAppTickets.get(decodedTicket) : null;
+        if (decodedTicket) pendingLanAppTickets.delete(decodedTicket);
+        if (!ticketEntry || ticketEntry.appId !== targetAppId || Date.now() > ticketEntry.expiresAt) {
+          response.writeHead(403, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          });
+          response.end(tunnelAuth.unauthorizedHtml("局域网直连票据无效或已过期，请在原页面重新切换。"));
+          return;
+        }
+        if (!tunnelAuth.browserToken) await tunnelAuth.load();
+        const secureSuffix = isHttpsForwardedRequest(request) ? "; Secure" : "";
+        let setCookieHeader = "";
+        if (ticketEntry.scope === "owner") {
+          const sessionToken = await tunnelAuth.redeemConnectToken(tunnelAuth.browserToken);
+          if (!sessionToken) {
+            response.writeHead(403, {
+              "Content-Type": "text/html; charset=utf-8",
+              "Cache-Control": "no-store",
+              "X-Content-Type-Options": "nosniff",
+            });
+            response.end(tunnelAuth.unauthorizedHtml("局域网配对令牌无效，请重试。"));
+            return;
+          }
+          setCookieHeader = `${tunnelAuth.cookieName()}=${encodeURIComponent(sessionToken)}; Path=/; Max-Age=${LAN_APP_COOKIE_TTL_SEC}; HttpOnly; SameSite=Lax${secureSuffix}`;
+        } else {
+          const expSec = Math.floor(Date.now() / 1000) + LAN_APP_COOKIE_TTL_SEC;
+          const cookieVal = await signLanAppCookieValue(targetAppId, expSec);
+          if (!cookieVal) {
+            response.writeHead(500, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+            response.end("LAN cookie signing unavailable");
+            return;
+          }
+          setCookieHeader = `${lanAppCookieName(targetAppId)}=${encodeURIComponent(cookieVal)}; Path=/apps/${encodeURIComponent(targetAppId)}/; Max-Age=${LAN_APP_COOKIE_TTL_SEC}; HttpOnly; SameSite=Lax${secureSuffix}`;
+        }
+        const redirectLocation = `/apps/${encodeURIComponent(targetAppId)}/${ticketEntry.search || ""}`;
+        response.writeHead(302, {
+          Location: redirectLocation,
+          "Cache-Control": "no-store",
+          "Set-Cookie": setCookieHeader,
+          "X-Content-Type-Options": "nosniff",
+        });
+        response.end();
+        return;
+      }
 
       const connectMatch = pathname.match(/^\/connect\/([^/]+)\/?$/);
       if (connectMatch && (request.method === "GET" || request.method === "HEAD")) {
@@ -441,9 +880,17 @@ export async function createAgentControlServer({
           ...providerSummary,
           remote: canManageRemote ? remoteSnap : { ...remoteSnap, pairUrl: "" },
           tunnel: quickTunnel.statusSnapshot({ includeSecrets: canManageRemote }),
-          lan: getLanStatusSnapshot(),
+          lan: getLanStatusSnapshot({ sameLan }),
           update: updateService.statusSnapshot(),
         }, { requestId });
+        return;
+      }
+
+      const iqPublicShareMatch = pathname.match(/^\/iq-share\/([a-zA-Z0-9_-]+)\/?$/);
+      if (iqPublicShareMatch && (request.method === "GET" || request.method === "HEAD")) {
+        const shareToken = iqPublicShareMatch[1];
+        const sharedRun = await iqBenchService.getRunByShareToken(shareToken);
+        sendIqShareHtmlResponse(response, sharedRun, request.method);
         return;
       }
 
@@ -469,17 +916,145 @@ export async function createAgentControlServer({
         return;
       }
 
+      const scopedShareApp = trustedBridge
+        ? String(request.headers["x-ac-share-app"] || "").trim()
+        : lanAppAuthedId;
+      if (scopedShareApp) {
+        const validScopedApp = /^[a-z0-9-]+$/.test(scopedShareApp);
+        const allowedExact = `/apps/${scopedShareApp}`;
+        const allowedPrefix = `/apps/${scopedShareApp}/`;
+        if (!validScopedApp || (pathname !== allowedExact && !pathname.startsWith(allowedPrefix))) {
+          sendJson(response, 403, {
+            error: { code: "forbidden", message: "当前分享链接仅允许访问指定扩展" },
+          }, { requestId });
+          return;
+        }
+      }
+
+      if (
+        (pathname === "/apps/iq-bench-share" || pathname === "/apps/iq-bench-share/")
+        && (request.method === "GET" || request.method === "HEAD")
+      ) {
+        const shareToken = String(url.searchParams.get("t") || "").trim();
+        const sharedRun = shareToken ? await iqBenchService.getRunByShareToken(shareToken) : null;
+        sendIqShareHtmlResponse(response, sharedRun, request.method);
+        return;
+      }
+
+      const acAppLanMatch = pathname.match(/^\/apps\/([a-z0-9-]+)\/_ac\/(lan-status|lan-switch)$/);
+      if (acAppLanMatch) {
+        const targetAppId = acAppLanMatch[1];
+        const action = acAppLanMatch[2];
+        const app = (await listLocalApps(appsDir, { instanceId: identity.instanceId }))
+          .find((item) => item.id === targetAppId);
+        if (!app) {
+          sendJson(response, 404, { error: { code: "not_found", message: "本机扩展未安装" } }, { requestId });
+          return;
+        }
+        if (action === "lan-status" && request.method === "GET") {
+          const lan = getLanStatusSnapshot({ sameLan });
+          sendJson(response, 200, {
+            ok: true,
+            appId: targetAppId,
+            viaRelay,
+            isLan: !viaRelay && !directLoopback,
+            sameLan,
+            lanEnabled: Boolean(lan.enabled && lan.primaryUrl),
+            lanPrimaryUrl: lan.primaryUrl || "",
+            fallbackUrl: resolveAppFallbackUrl(targetAppId, lan.fallbackUrl),
+          }, { requestId });
+          return;
+        }
+        if (action === "lan-switch" && request.method === "POST") {
+          if (!sameLan && !directLoopback && !(viaRelay === false && isDirectLanSocketRequest(request))) {
+            sendJson(response, 403, {
+              error: {
+                code: "lan_switch_not_same_lan",
+                message: "仅允许在同一局域网内切换直连",
+              },
+            }, { requestId });
+            return;
+          }
+          const body = await readJsonBody(request);
+          const normalizedFallback = normalizeTrustedAppFallbackUrl(body?.fallbackUrl, targetAppId);
+          if (normalizedFallback && !scopedShareApp) {
+            if (lastKnownAppFallbackUrls.size >= 64 && !lastKnownAppFallbackUrls.has(targetAppId)) {
+              const oldestKey = lastKnownAppFallbackUrls.keys().next().value;
+              if (oldestKey) lastKnownAppFallbackUrls.delete(oldestKey);
+            }
+            lastKnownAppFallbackUrls.set(targetAppId, normalizedFallback);
+          }
+          const lan = getLanStatusSnapshot({ sameLan });
+          if (!lan.enabled || !lan.primaryUrl) {
+            sendJson(response, 409, {
+              error: {
+                code: "lan_unavailable",
+                message: !lan.enabled
+                  ? "当前服务仅监听本机回环地址，请以 HOST=0.0.0.0 或重启后台服务后再试"
+                  : "未检测到可用的局域网 IPv4 地址",
+              },
+            }, { requestId });
+            return;
+          }
+          if (!tunnelAuth.browserToken) await tunnelAuth.load();
+          const now = Date.now();
+          for (const [k, v] of pendingLanAppTickets.entries()) {
+            if (!v || v.expiresAt <= now) pendingLanAppTickets.delete(k);
+          }
+          while (pendingLanAppTickets.size >= MAX_LAN_APP_TICKETS) {
+            const oldestKey = pendingLanAppTickets.keys().next().value;
+            if (!oldestKey) break;
+            pendingLanAppTickets.delete(oldestKey);
+          }
+          const scope = scopedShareApp ? "app" : "owner";
+          const ticket = randomBytes(24).toString("base64url");
+          pendingLanAppTickets.set(ticket, {
+            appId: targetAppId,
+            scope,
+            search: sanitizeAppRedirectSearch(body?.search),
+            expiresAt: now + LAN_APP_TICKET_TTL_MS,
+          });
+          const appFallback = resolveAppFallbackUrl(targetAppId, lan.fallbackUrl);
+          const connectUrl = `${lan.primaryUrl}/connect-app/${encodeURIComponent(targetAppId)}/${encodeURIComponent(ticket)}`;
+          sendJson(response, 200, {
+            ok: true,
+            appId: targetAppId,
+            scope,
+            lan: { ...lan, fallbackUrl: appFallback },
+            connectUrl,
+          }, { requestId });
+          return;
+        }
+      }
+
       if (pathname.startsWith("/apps/")) {
         const handled = await proxyLocalApp(request, response, url, appsDir, {
           instanceId: identity.instanceId,
+          viaRelay,
+          sameLan,
         });
         if (handled) return;
       }
 
       if (pathname === "/api/providers" && request.method === "GET") {
-        const providerSummary = await hub.listProvidersAndProfiles();
+        const rescan = url.searchParams.get("rescan") === "1" || url.searchParams.get("rescan") === "true";
+        const providerSummary = rescan
+          ? await hub.rescanAutoProviders()
+          : await hub.listProvidersAndProfiles();
         sendJson(response, 200, {
           ...providerSummary,
+          instanceId: identity.instanceId,
+          label: identity.label,
+        }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/providers/rescan" && request.method === "POST") {
+        await readJsonBody(request).catch(() => ({}));
+        const rescanResult = await hub.rescanAutoProviders();
+        sendJson(response, 200, {
+          ok: true,
+          ...rescanResult,
           instanceId: identity.instanceId,
           label: identity.label,
         }, { requestId });
@@ -550,10 +1125,53 @@ export async function createAgentControlServer({
       }
 
       if (pathname === "/api/executions" && request.method === "GET") {
+        const rawTrendDays = url.searchParams.get("trendDays");
         sendJson(response, 200, hub.getExecutionStats({
           days: Number(url.searchParams.get("days") ?? 7),
           provider: url.searchParams.get("provider") || "all",
+          ...(rawTrendDays !== null && rawTrendDays !== "" ? { trendDays: Number(rawTrendDays) } : {}),
         }), { requestId });
+        return;
+      }
+
+      if (pathname === "/api/usage/events" && request.method === "POST") {
+        const body = await readJsonBody(request, 64 * 1024);
+        if (hub.getSettings().localUsageTracking === false) {
+          sendJson(response, 200, { ok: true, accepted: 0, disabled: true }, { requestId });
+          return;
+        }
+        const result = await usageAnalytics.recordBatch(body?.events || []);
+        sendJson(response, 200, { ok: true, ...result }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/usage/summary" && request.method === "GET") {
+        const rawDays = Number(url.searchParams.get("days") ?? 14);
+        const days = Math.max(1, Math.min(365, Number.isFinite(rawDays) ? Math.round(rawDays) : 14));
+        const summary = await usageAnalytics.getSummary({ days });
+        sendJson(response, 200, { ok: true, ...summary }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/usage/events" && request.method === "GET") {
+        const rawDays = Number(url.searchParams.get("days") ?? 7);
+        const rawLimit = Number(url.searchParams.get("limit") ?? 200);
+        const days = Math.max(1, Math.min(365, Number.isFinite(rawDays) ? Math.round(rawDays) : 7));
+        const limit = Math.max(1, Math.min(1000, Number.isFinite(rawLimit) ? Math.round(rawLimit) : 200));
+        const area = url.searchParams.get("area") || "";
+        const type = url.searchParams.get("type") || "";
+        const list = await usageAnalytics.listEvents({ days, limit, area, type });
+        sendJson(response, 200, {
+          ok: true,
+          enabled: hub.getSettings().localUsageTracking !== false,
+          ...list,
+        }, { requestId });
+        return;
+      }
+
+      if ((pathname === "/api/usage/events" && request.method === "DELETE") || (pathname === "/api/usage/clear" && request.method === "POST")) {
+        await usageAnalytics.clear();
+        sendJson(response, 200, { ok: true }, { requestId });
         return;
       }
 
@@ -597,6 +1215,7 @@ export async function createAgentControlServer({
             gitInfo: _git,
             firstUserText: _fut,
             lastUserText: _lut,
+            upstreamTitle: _ut,
             autoTitle: _at,
             autoTitleSourceSig: _ats,
             autoTitleIsDrift: _atd,
@@ -623,6 +1242,7 @@ export async function createAgentControlServer({
             gitInfo: _git,
             firstUserText: _fut,
             lastUserText: _lut,
+            upstreamTitle: _ut,
             autoTitle: _at,
             autoTitleSourceSig: _ats,
             autoTitleIsDrift: _atd,
@@ -659,7 +1279,7 @@ export async function createAgentControlServer({
         const force = url.searchParams.get("force") === "1" || url.searchParams.get("force") === "true";
         const locale = extractOverviewLocale(request, url);
         const result = await overviewService.getOverview({ trigger, force, locale });
-        sendJson(response, 200, result, { requestId });
+        sendJson(response, 200, slimOverviewForHttp(result), { requestId });
         return;
       }
 
@@ -745,15 +1365,15 @@ export async function createAgentControlServer({
         const topicId = url.searchParams.get("topicId") || "";
         const cwd = url.searchParams.get("cwd") || "";
         const threadId = url.searchParams.get("threadId") || "";
-        const { tasks } = await overviewService.assistant.listTickets({ status });
+        const { tasks, suggestions = [], domains = [] } = await overviewService.assistant.listTickets({ status });
         let filtered = tasks;
-        if (topicId) filtered = filtered.filter((t) => t.topicId === topicId);
+        if (topicId) filtered = filtered.filter((t) => (t.placement?.projectId ?? t.topicId) === topicId);
         if (cwd) {
           const norm = normalizeWorkspacePath(cwd);
           filtered = filtered.filter((t) => normalizeWorkspacePath(t.cwd || "") === norm);
         }
         if (threadId) filtered = filtered.filter((t) => (t.threadIds || []).includes(threadId));
-        sendJson(response, 200, { tasks: filtered, tree: buildTaskTree(filtered) }, { requestId });
+        sendJson(response, 200, { tasks: filtered, tree: buildTaskTree(filtered), suggestions, domains }, { requestId });
         return;
       }
 
@@ -764,12 +1384,17 @@ export async function createAgentControlServer({
         if (body.sourceThreadId && !initialThreads.includes(body.sourceThreadId)) {
           initialThreads.unshift(String(body.sourceThreadId).trim());
         }
+        const rawTopicId = String(body.topicId || "").trim();
+        const canonicalTopicId = rawTopicId && typeof overviewService.resolveExplicitTopicId === "function"
+          ? await overviewService.resolveExplicitTopicId(rawTopicId)
+          : "";
         const task = await taskStore.create({
           title: body.title,
           goal: body.goal || "",
           criteria: body.criteria ?? [],
           parentId: body.parentId || "",
-          topicId: body.topicId || "",
+          topicId: canonicalTopicId || rawTopicId,
+          topicLocked: Boolean(canonicalTopicId),
           cwd: body.cwd ? normalizeWorkspacePath(expandHomePath(String(body.cwd), env)) : "",
           threadIds: initialThreads,
           actor: "user",
@@ -779,6 +1404,70 @@ export async function createAgentControlServer({
         }
         sendJson(response, 200, { ok: true, task }, { requestId });
         return;
+      }
+
+      if (pathname === "/api/tasks/suggestions/apply" && request.method === "POST") {
+        const body = await readJsonBody(request);
+        const action = String(body.action || "").trim();
+        const bindTasksToTopic = async (taskIds, targetTopicId) => {
+          let updatedCount = 0;
+          for (const rawId of Array.isArray(taskIds) ? taskIds : []) {
+            const tid = String(rawId || "").trim();
+            if (!tid) continue;
+            const existing = await taskStore.get(tid);
+            if (!existing || existing.parentId) continue;
+            await taskStore.update(tid, { topicId: targetTopicId, topicLocked: true, actor: "user" });
+            updatedCount += 1;
+          }
+          return updatedCount;
+        };
+        const parseKeywords = (raw) => (
+          Array.isArray(raw)
+            ? raw.map((k) => String(k || "").trim()).filter(Boolean)
+            : String(raw || "").split(/[,，]/).map((s) => s.trim()).filter(Boolean)
+        );
+        if (action === "promote") {
+          if (!taskStore) throw Object.assign(new Error("任务存储未就绪"), { status: 500 });
+          const name = String(body.name || "").trim();
+          if (!name) throw Object.assign(new Error("项目名称不能为空"), { status: 400 });
+          const primaryCwd = body.primaryCwd ? normalizeWorkspacePath(expandHomePath(String(body.primaryCwd), env)) : "";
+          const keywords = parseKeywords(body.keywords);
+          const res = await overviewService.upsertTopic({
+            name,
+            domainId: String(body.domainId || "indie-lab").trim(),
+            primaryCwd,
+            keywords,
+          });
+          const updatedCount = await bindTasksToTopic(body.taskIds, res.topic.id);
+          overviewService.invalidateCache();
+          const overview = slimOverviewForHttp(await overviewService.getOverview({ trigger: "view", force: false }));
+          sendJson(response, 200, { ok: true, action: "promote", topic: res.topic, updatedCount, overview }, { requestId });
+          return;
+        }
+        if (action === "merge") {
+          if (!taskStore) throw Object.assign(new Error("任务存储未就绪"), { status: 500 });
+          const targetTopicId = String(body.targetTopicId || "").trim();
+          if (!targetTopicId) throw Object.assign(new Error("缺少目标项目"), { status: 400 });
+          const primaryCwd = body.primaryCwd ? normalizeWorkspacePath(expandHomePath(String(body.primaryCwd), env)) : "";
+          const keywords = parseKeywords(body.keywords);
+          const res = await overviewService.enrichTopic(targetTopicId, {
+            keywords,
+            cwdPrefixes: primaryCwd ? [primaryCwd] : [],
+          });
+          const updatedCount = await bindTasksToTopic(body.taskIds, res.topic.id);
+          overviewService.invalidateCache();
+          const overview = slimOverviewForHttp(await overviewService.getOverview({ trigger: "view", force: false }));
+          sendJson(response, 200, { ok: true, action: "merge", topic: res.topic, updatedCount, overview }, { requestId });
+          return;
+        }
+        if (action === "dismiss") {
+          const key = String(body.key || "").trim();
+          if (!key) throw Object.assign(new Error("缺少要忽略的方向标识"), { status: 400 });
+          await overviewService.dismissTaskCluster(key);
+          sendJson(response, 200, { ok: true, action: "dismiss", key }, { requestId });
+          return;
+        }
+        throw Object.assign(new Error("不支持的建议操作"), { status: 400 });
       }
 
       const taskPlanMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/plan$/);
@@ -877,6 +1566,7 @@ export async function createAgentControlServer({
 
       if (pathname === "/api/memory/config" && request.method === "GET") {
         const enabled = hub.getSettings().sharedMemoryEnabled !== false;
+        const memCfg = await readMemoryConfig(dataDir).catch(() => ({}));
         const explicit = await resolveVaultPath({ env, dataDir });
         const effective = await resolveEffectiveVaultPath({ env, dataDir, enabled });
         sendJson(response, 200, {
@@ -886,6 +1576,8 @@ export async function createAgentControlServer({
           effectiveVaultPath: effective,
           defaultVaultPath: defaultVaultPath(dataDir),
           isDefaultVault: !explicit && !env?.AC_MEMORY_VAULT,
+          weeklyCompactEnabled: Boolean(memCfg.weeklyCompactEnabled),
+          lastWeeklyCompactAt: memCfg.lastWeeklyCompactAt || "",
         }, { requestId });
         return;
       }
@@ -895,12 +1587,19 @@ export async function createAgentControlServer({
         if (Object.hasOwn(body || {}, "enabled")) {
           await hub.setSettings({ sharedMemoryEnabled: Boolean(body.enabled) });
         }
+        const cfgPatch = {};
         if (Object.hasOwn(body || {}, "vaultPath")) {
           const rawVault = String(body.vaultPath || "").trim();
-          const expanded = rawVault ? expandHomePath(rawVault, env) : "";
-          await writeMemoryConfig(dataDir, { vaultPath: expanded });
+          cfgPatch.vaultPath = rawVault ? expandHomePath(rawVault, env) : "";
+        }
+        if (Object.hasOwn(body || {}, "weeklyCompactEnabled")) {
+          cfgPatch.weeklyCompactEnabled = Boolean(body.weeklyCompactEnabled);
+        }
+        if (Object.keys(cfgPatch).length) {
+          await writeMemoryConfig(dataDir, cfgPatch);
         }
         const enabled = hub.getSettings().sharedMemoryEnabled !== false;
+        const memCfg = await readMemoryConfig(dataDir).catch(() => ({}));
         const explicit = await resolveVaultPath({ env, dataDir });
         const effective = await resolveEffectiveVaultPath({ env, dataDir, enabled });
         sendJson(response, 200, {
@@ -910,12 +1609,49 @@ export async function createAgentControlServer({
           effectiveVaultPath: effective,
           defaultVaultPath: defaultVaultPath(dataDir),
           isDefaultVault: !explicit && !env?.AC_MEMORY_VAULT,
+          weeklyCompactEnabled: Boolean(memCfg.weeklyCompactEnabled),
+          lastWeeklyCompactAt: memCfg.lastWeeklyCompactAt || "",
         }, { requestId });
         return;
       }
 
+      if (pathname === "/api/memory/compact" && request.method === "POST") {
+        const body = await readJsonBody(request);
+        const scope = String(body?.scope || "").trim();
+        const apply = Boolean(body?.apply);
+        const includeSemantic = body?.includeSemantic !== false;
+        const preferredModel = String(body?.preferredModel || "auto").trim() || "auto";
+        const result = scope
+          ? await overviewService.compactMemoryScope({ scope, apply, includeSemantic, preferredModel })
+          : await overviewService.compactMemoryVault({ apply, includeSemantic, preferredModel });
+        sendJson(response, 200, result, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/memory/rollback" && request.method === "POST") {
+        const body = await readJsonBody(request);
+        const enabled = hub.getSettings().sharedMemoryEnabled !== false;
+        const root = await resolveEffectiveVaultPath({ env, dataDir, enabled });
+        if (!root) {
+          sendJson(response, 400, { error: { code: "MEMORY_DISABLED", message: "未配置或已禁用共享记忆库" } }, { requestId });
+          return;
+        }
+        const vault = new MemoryVault(root);
+        const result = await vault.rollbackSnapshot(String(body?.snapshotId || "").trim());
+        sendJson(response, 200, result, { requestId });
+        return;
+      }
+
       if (pathname === "/api/skills/status" && request.method === "GET") {
-        sendJson(response, 200, await getSkillSyncStatus(), { requestId });
+        const [memoryStatus, allSkills] = await Promise.all([
+          getSkillSyncStatus(),
+          getAllSkillsSyncStatus(),
+        ]);
+        sendJson(response, 200, {
+          ...memoryStatus,
+          skills: allSkills.skills,
+          computerUseRuntime: inspectComputerUseRuntime({ env }),
+        }, { requestId });
         return;
       }
 
@@ -923,10 +1659,39 @@ export async function createAgentControlServer({
         const body = await readJsonBody(request);
         const action = String(body?.action || "install").trim();
         const clients = Array.isArray(body?.clients) ? body.clients : undefined;
-        const result = action === "uninstall"
-          ? await uninstallSkill({ ...(clients ? { clients } : {}) })
-          : await installSkill({ ...(clients ? { clients } : {}), force: Boolean(body?.force) });
-        sendJson(response, 200, { ok: true, ...result }, { requestId });
+        const skillName = String(body?.skillName || "all").trim();
+        let syncRes;
+        if (skillName === "all") {
+          syncRes = action === "uninstall"
+            ? await uninstallAllSkills({ ...(clients ? { clients } : {}) })
+            : await installAllSkills({ ...(clients ? { clients } : {}), force: Boolean(body?.force) });
+        } else {
+          if (!BUILTIN_SKILLS.includes(skillName)) {
+            sendJson(response, 400, { error: { code: "BAD_REQUEST", message: `未知技能：${skillName}` } }, { requestId });
+            return;
+          }
+          syncRes = action === "uninstall"
+            ? await uninstallSkill({ ...(clients ? { clients } : {}), skillName })
+            : await installSkill({ ...(clients ? { clients } : {}), skillName, force: Boolean(body?.force) });
+        }
+        const [memoryStatus, allSkills] = await Promise.all([
+          getSkillSyncStatus(),
+          getAllSkillsSyncStatus(),
+        ]);
+        sendJson(response, 200, {
+          ok: true,
+          ...syncRes,
+          status: memoryStatus,
+          skills: allSkills.skills,
+          computerUseRuntime: inspectComputerUseRuntime({ env }),
+        }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/skills/install-runtime" && request.method === "POST") {
+        await readJsonBody(request).catch(() => ({}));
+        const result = await installComputerUseRuntime({ env });
+        sendJson(response, result.ok ? 200 : 500, result, { requestId });
         return;
       }
       const assistantCardAction = pathname.match(/^\/api\/assistant\/cards\/([^/]+)\/action$/);
@@ -1342,6 +2107,12 @@ export async function createAgentControlServer({
         }
       }
 
+      const slimOverviewResult = (res) => (
+        res && typeof res === "object" && res.overview
+          ? { ...res, overview: slimOverviewForHttp(res.overview) }
+          : res
+      );
+
       if (pathname === "/api/overview/refresh" && request.method === "POST") {
         const body = await readJsonBody(request);
         await overviewService.triggerRefresh({
@@ -1350,7 +2121,7 @@ export async function createAgentControlServer({
           cooldownMinutes: Number(body.cooldownMinutes) || 0,
         });
         const result = await overviewService.getOverview({ trigger: "view", force: false });
-        sendJson(response, 200, result, { requestId });
+        sendJson(response, 200, slimOverviewForHttp(result), { requestId });
         return;
       }
 
@@ -1361,14 +2132,14 @@ export async function createAgentControlServer({
           body.topicId || "",
           body.stageTag || "",
         );
-        sendJson(response, 200, result, { requestId });
+        sendJson(response, 200, slimOverviewResult(result), { requestId });
         return;
       }
 
       if (pathname === "/api/overview/topic" && request.method === "POST") {
         const body = await readJsonBody(request);
         const result = await overviewService.upsertTopic(body);
-        sendJson(response, 200, result, { requestId });
+        sendJson(response, 200, slimOverviewResult(result), { requestId });
         return;
       }
 
@@ -1378,28 +2149,28 @@ export async function createAgentControlServer({
           clearExisting: Boolean(body.clearExisting),
           locale: extractOverviewLocale(request, url, body),
         });
-        sendJson(response, 200, result, { requestId });
+        sendJson(response, 200, slimOverviewResult(result), { requestId });
         return;
       }
 
       if (pathname === "/api/overview/spark" && request.method === "POST") {
         const body = await readJsonBody(request);
         const result = await overviewService.handleSparkAction(body);
-        sendJson(response, 200, result, { requestId });
+        sendJson(response, 200, slimOverviewResult(result), { requestId });
         return;
       }
 
       if (pathname === "/api/overview/focus" && request.method === "POST") {
         const body = await readJsonBody(request);
         const result = await overviewService.toggleBossFocus(body.topicId || "");
-        sendJson(response, 200, result, { requestId });
+        sendJson(response, 200, slimOverviewResult(result), { requestId });
         return;
       }
 
       if (pathname === "/api/overview/metrics" && request.method === "POST") {
         const body = await readJsonBody(request);
         const result = await overviewService.upsertTopicMetrics(body);
-        sendJson(response, 200, result, { requestId });
+        sendJson(response, 200, slimOverviewResult(result), { requestId });
         return;
       }
 
@@ -1410,7 +2181,7 @@ export async function createAgentControlServer({
           providerOrder: Array.isArray(body.providerOrder) ? body.providerOrder : null,
           excludedAgentKeys: Array.isArray(body.excludedAgentKeys) ? body.excludedAgentKeys : null,
         });
-        sendJson(response, 200, result, { requestId });
+        sendJson(response, 200, slimOverviewResult(result), { requestId });
         return;
       }
 
@@ -1436,7 +2207,7 @@ export async function createAgentControlServer({
           ...(body.allowChat === false ? { allowChat: false } : {}),
           approvedRoutes: Array.isArray(body.approvedRoutes) ? body.approvedRoutes : null,
         });
-        sendJson(response, 200, result, { requestId });
+        sendJson(response, 200, slimOverviewResult(result), { requestId });
         return;
       }
 
@@ -1449,7 +2220,7 @@ export async function createAgentControlServer({
           threadIds: Array.isArray(body.threadIds) ? body.threadIds : null,
           preferredModel: body.preferredModel || "auto",
         });
-        sendJson(response, 200, result, { requestId });
+        sendJson(response, 200, slimOverviewResult(result), { requestId });
         return;
       }
 
@@ -1460,7 +2231,7 @@ export async function createAgentControlServer({
           summary: body.summary || "",
           clear: Boolean(body.clear),
         });
-        sendJson(response, 200, result, { requestId });
+        sendJson(response, 200, slimOverviewResult(result), { requestId });
         return;
       }
 
@@ -1473,6 +2244,180 @@ export async function createAgentControlServer({
           preferredModel: body.preferredModel || "auto",
           locale: extractOverviewLocale(request, url, body),
         });
+        sendJson(response, 200, slimOverviewResult(result), { requestId });
+        return;
+      }
+
+      if (pathname === "/api/iq-bench/catalog" && request.method === "GET") {
+        const result = await iqBenchService.getCatalog();
+        sendJson(response, 200, result, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/iq-bench/runs" && request.method === "GET") {
+        const limit = Number(url.searchParams.get("limit") || 25);
+        const runs = await iqBenchService.listRuns({ limit });
+        sendJson(response, 200, { ok: true, runs }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/iq-bench/runs" && request.method === "POST") {
+        const body = await readJsonBody(request);
+        const result = await iqBenchService.startRun(body);
+        sendJson(response, 201, result, { requestId });
+        return;
+      }
+
+      const iqBenchRunActionMatch = pathname.match(/^\/api\/iq-bench\/runs\/([^/]+)\/(cancel|retry|rate|reveal|add-targets|replace-item)$/);
+      if (iqBenchRunActionMatch && request.method === "POST") {
+        const runId = decodeURIComponent(iqBenchRunActionMatch[1]);
+        const action = iqBenchRunActionMatch[2];
+        const body = await readJsonBody(request);
+        let result;
+        if (action === "cancel") {
+          result = await iqBenchService.cancelRun(runId, body);
+        } else if (action === "retry") {
+          result = await iqBenchService.retryItem(runId, body.itemId || "");
+        } else if (action === "rate") {
+          result = await iqBenchService.rateItem(runId, body.itemId || "", body);
+        } else if (action === "add-targets") {
+          result = await iqBenchService.addTargets(runId, body);
+        } else if (action === "replace-item") {
+          result = await iqBenchService.replaceItemTarget(runId, body.itemId || "", body.target || body);
+        } else {
+          result = await iqBenchService.revealRun(runId);
+        }
+        sendJson(response, 200, result, { requestId });
+        return;
+      }
+
+      const iqBenchExportMatch = pathname.match(/^\/api\/iq-bench\/runs\/([^/]+)\/export\.html$/);
+      if (iqBenchExportMatch && (request.method === "GET" || request.method === "HEAD")) {
+        const runId = decodeURIComponent(iqBenchExportMatch[1]);
+        const run = await iqBenchService.getRun(runId);
+        const backdrop = String(url.searchParams.get("backdrop") || run.share?.backdrop || "dark").trim() || "dark";
+        const hideParam = url.searchParams.get("hideProfiles");
+        const hideProfileLabels = hideParam === null ? (run.share?.hideProfileLabels !== false) : hideParam !== "0";
+        const html = renderIqBenchShareHtml(run, { hideProfileLabels, backdrop });
+        const buf = Buffer.from(html, "utf8");
+        const asciiName = `svg-iq-${String(run.promptId || "result").replace(/[^a-zA-Z0-9._-]+/g, "-")}.html`;
+        const rawTitle = String(run.promptTitle || run.promptId || "svg-iq-share").replace(/[\r\n"\\/;]+/g, "-").slice(0, 60);
+        const utf8Name = encodeURIComponent(`${rawTitle || "svg-iq-share"}.html`);
+        response.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Length": String(buf.length),
+          "Content-Disposition": `attachment; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        response.end(request.method === "HEAD" ? undefined : buf);
+        return;
+      }
+
+      const iqBenchShareMatch = pathname.match(/^\/api\/iq-bench\/runs\/([^/]+)\/share$/);
+      if (iqBenchShareMatch && request.method === "POST") {
+        const runId = decodeURIComponent(iqBenchShareMatch[1]);
+        const body = await readJsonBody(request);
+        const run = await iqBenchService.getRun(runId);
+        const hideProfileLabels = body.hideProfileLabels !== false;
+        const backdrop = ["dark", "light", "grid"].includes(body.backdrop) ? body.backdrop : "dark";
+        const prevShare = run.share || null;
+        const runToken = String(prevShare?.runToken || randomBytes(18).toString("base64url")).trim();
+        const existingStaticId = prevShare?.mode === "relay-static" ? String(prevShare.relayShareId || "").trim() : "";
+
+        const html = renderIqBenchShareHtml({ ...run, share: undefined }, { hideProfileLabels, backdrop });
+        let relayPublished = null;
+        try {
+          relayPublished = await bridge.publishIqShare({
+            html,
+            title: run.promptTitle || "SVG 测智结果对比",
+            shareId: existingStaticId,
+            runToken,
+          });
+        } catch {
+          relayPublished = null;
+        }
+
+        if (
+          prevShare?.relayShareId
+          && prevShare.relayShareId !== relayPublished?.relayShareId
+          && prevShare.mode === "relay-app-share"
+        ) {
+          void bridge.revokeIqShare({ relayShareId: prevShare.relayShareId, mode: prevShare.mode }).catch(() => {});
+        }
+
+        let shareRecord;
+        if (relayPublished?.url) {
+          shareRecord = {
+            runToken,
+            url: relayPublished.url,
+            mode: relayPublished.mode,
+            relayShareId: relayPublished.relayShareId,
+            appShareToken: relayPublished.appShareToken || "",
+            hideProfileLabels,
+            backdrop,
+          };
+        } else {
+          const tunnelSnap = quickTunnel.statusSnapshot?.({ includeSecrets: false }) || {};
+          const tunnelBase = tunnelAuth.fixedPublicUrl || tunnelSnap.publicUrl || "";
+          const lanPrimary = listLanUrls({ port: actualPort, host }).primaryUrl || "";
+          const directBase = tunnelBase
+            ? String(tunnelBase).replace(/\/+$/, "")
+            : lanPrimary
+              ? String(lanPrimary).replace(/\/+$/, "")
+              : `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${actualPort}`;
+          const mode = tunnelBase ? "tunnel-direct" : "lan-direct";
+          shareRecord = {
+            runToken,
+            url: `${directBase}/iq-share/${encodeURIComponent(runToken)}`,
+            mode,
+            relayShareId: "",
+            appShareToken: "",
+            hideProfileLabels,
+            backdrop,
+          };
+        }
+
+        const share = await iqBenchService.setRunShare(runId, shareRecord);
+        sendJson(response, 200, {
+          ok: true,
+          share,
+          localPath: `/iq-share/${encodeURIComponent(runToken)}`,
+        }, { requestId });
+        return;
+      }
+
+      if (iqBenchShareMatch && request.method === "DELETE") {
+        const runId = decodeURIComponent(iqBenchShareMatch[1]);
+        const cleared = await iqBenchService.clearRunShare(runId);
+        if (cleared.previous?.relayShareId) {
+          void bridge.revokeIqShare({
+            relayShareId: cleared.previous.relayShareId,
+            mode: cleared.previous.mode,
+          }).catch(() => {});
+        }
+        sendJson(response, 200, { ok: true }, { requestId });
+        return;
+      }
+
+      const iqBenchRunMatch = pathname.match(/^\/api\/iq-bench\/runs\/([^/]+)$/);
+      if (iqBenchRunMatch && request.method === "GET") {
+        const runId = decodeURIComponent(iqBenchRunMatch[1]);
+        const run = await iqBenchService.getRun(runId);
+        sendJson(response, 200, { ok: true, run }, { requestId });
+        return;
+      }
+
+      if (iqBenchRunMatch && request.method === "DELETE") {
+        const runId = decodeURIComponent(iqBenchRunMatch[1]);
+        const existing = await iqBenchService.getRun(runId).catch(() => null);
+        const result = await iqBenchService.deleteRun(runId);
+        if (existing?.share?.relayShareId) {
+          void bridge.revokeIqShare({
+            relayShareId: existing.share.relayShareId,
+            mode: existing.share.mode,
+          }).catch(() => {});
+        }
         sendJson(response, 200, result, { requestId });
         return;
       }
@@ -1522,16 +2467,159 @@ export async function createAgentControlServer({
         return;
       }
 
+      if (pathname === "/api/profile/auth-inbox" && request.method === "GET") {
+        const result = await hub.listProfileAuthInbox({
+          provider: url.searchParams.get("provider") || "codex",
+          profileId: url.searchParams.get("profileId") || "default",
+        });
+        sendJson(response, 200, result, { requestId });
+        return;
+      }
+
       if (pathname === "/api/profile/login" && request.method === "POST") {
         const body = await readJsonBody(request);
         const result = await hub.startProfileLogin({
           provider: body.provider || "",
           profileId: body.profileId || "",
           mode: body.mode || "",
+          subMode: body.subMode || "",
+          apiKey: body.apiKey || "",
+          baseUrl: body.baseUrl || "",
+          model: body.model || "",
+          authJson: body.authJson || "",
+          archiveId: body.archiveId || "",
           openOnHost: body.openOnHost !== false,
         });
         sendJson(response, 200, result, { requestId });
         return;
+      }
+
+      if (pathname === "/api/terminals" && request.method === "GET") {
+        sendJson(response, 200, {
+          sessions: terminalService.listSessions(),
+          presets: detectInstalledCliPresets({ env }),
+        }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/terminals" && request.method === "POST") {
+        if (isCrossSiteBrowserRequest(request, { isViaRelay: viaRelay })) {
+          sendJson(response, 403, { error: { code: "forbidden", message: "禁止跨站请求终端控制接口" } }, { requestId });
+          return;
+        }
+        const contentType = String(request.headers["content-type"] || "").toLowerCase();
+        if (!contentType.includes("application/json")) {
+          sendJson(response, 415, { error: { code: "unsupported_media_type", message: "Content-Type 必须为 application/json" } }, { requestId });
+          return;
+        }
+        const body = await readJsonBody(request, 64 * 1024);
+        const preset = body?.presetId ? buildTerminalPresetConfig(body.presetId, { env }) : null;
+        const session = terminalService.createSession({
+          cwd: body?.cwd || "",
+          title: body?.title || (preset ? preset.label : ""),
+          cols: body?.cols,
+          rows: body?.rows,
+          command: preset ? preset.command : "",
+          args: preset ? preset.args : [],
+          kind: "shell",
+        });
+        sendJson(response, 201, { ok: true, session }, { requestId });
+        return;
+      }
+
+      const termMatch = pathname.match(/^\/api\/terminals\/([^/]+)(?:\/(stream|input|resize|tail))?$/);
+      if (termMatch) {
+        const termId = decodeURIComponent(termMatch[1]);
+        const termAction = termMatch[2] || "";
+        if (request.method === "POST" || request.method === "DELETE") {
+          if (isCrossSiteBrowserRequest(request, { isViaRelay: viaRelay })) {
+            sendJson(response, 403, { error: { code: "forbidden", message: "禁止跨站请求终端控制接口" } }, { requestId });
+            return;
+          }
+          if (request.method === "POST") {
+            const contentType = String(request.headers["content-type"] || "").toLowerCase();
+            if (!contentType.includes("application/json")) {
+              sendJson(response, 415, { error: { code: "unsupported_media_type", message: "Content-Type 必须为 application/json" } }, { requestId });
+              return;
+            }
+          }
+        }
+        if (termAction === "stream" && request.method === "GET") {
+          const session = terminalService.getSession(termId);
+          if (!session) {
+            sendJson(response, 404, { error: { code: "terminal_not_found", message: "终端会话不存在或已关闭" } }, { requestId });
+            return;
+          }
+          let clientClosed = false;
+          let unsubscribe = null;
+          let keepalive = null;
+          const cleanupStream = () => {
+            if (clientClosed) return;
+            clientClosed = true;
+            if (keepalive) {
+              clearInterval(keepalive);
+              keepalive = null;
+            }
+            try { unsubscribe?.(); } catch {}
+            unsubscribe = null;
+          };
+          request.once("close", cleanupStream);
+          response.once("close", cleanupStream);
+          response.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-store",
+            Connection: "keep-alive",
+            "X-Accel-Buffering": "no",
+            "X-Content-Type-Options": "nosniff",
+          });
+          response.write(`retry: 2000\n\nevent: ready\ndata: ${JSON.stringify({ session })}\n\n`);
+          unsubscribe = terminalService.subscribe(termId, (evt) => {
+            if (clientClosed || response.writableEnded || response.destroyed) return;
+            if (evt.type === "replay") {
+              response.write(`event: replay\ndata: ${JSON.stringify({ data: evt.data })}\n\n`);
+            } else if (evt.type === "data") {
+              response.write(`event: data\ndata: ${JSON.stringify({ data: evt.data })}\n\n`);
+            } else if (evt.type === "auth_url") {
+              response.write(`event: auth_url\ndata: ${JSON.stringify({ url: evt.url })}\n\n`);
+            } else if (evt.type === "exit") {
+              response.write(`event: exit\ndata: ${JSON.stringify({ code: evt.code, signal: evt.signal })}\n\n`);
+            } else if (evt.type === "closed") {
+              cleanupStream();
+              if (!response.writableEnded && !response.destroyed) {
+                response.end();
+              }
+            }
+          });
+          keepalive = setInterval(() => {
+            if (!clientClosed && !response.writableEnded && !response.destroyed) {
+              response.write(": ping\n\n");
+            }
+          }, 15_000);
+          keepalive.unref?.();
+          return;
+        }
+        if (termAction === "input" && request.method === "POST") {
+          const body = await readJsonBody(request, 64 * 1024);
+          sendJson(response, 200, terminalService.writeInput(termId, body?.data ?? "", {
+            encoding: body?.encoding || "utf8",
+          }), { requestId });
+          return;
+        }
+        if (termAction === "resize" && request.method === "POST") {
+          const body = await readJsonBody(request, 16 * 1024);
+          sendJson(response, 200, terminalService.resize(termId, body?.cols, body?.rows), { requestId });
+          return;
+        }
+        if (termAction === "tail" && request.method === "GET") {
+          const maxChars = Number(url.searchParams.get("maxChars") || 6000);
+          sendJson(response, 200, { ok: true, text: terminalService.getRecentText(termId, maxChars) }, { requestId });
+          return;
+        }
+        if (!termAction && request.method === "DELETE") {
+          const res = await terminalService.closeSession(termId);
+          sendJson(response, 200, res, { requestId });
+          return;
+        }
       }
 
       if (pathname === "/api/thread" && request.method === "GET") {
@@ -1541,6 +2629,15 @@ export async function createAgentControlServer({
         const detail = url.searchParams.get("detail") || "auto";
         const limit = Number(url.searchParams.get("limit") || 20);
         const result = await hub.readThread(threadId, { cursor, detail, limit });
+        sendJson(response, 200, result, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/thread/turn" && request.method === "GET") {
+        const threadId = url.searchParams.get("id") || "";
+        const turnId = url.searchParams.get("turnId") || "";
+        context.threadId = threadId;
+        const result = await hub.readThreadTurnDetail(threadId, turnId);
         sendJson(response, 200, result, { requestId });
         return;
       }
@@ -1613,11 +2710,14 @@ export async function createAgentControlServer({
         const mode = url.searchParams.get("mode") || "meta";
         const download = url.searchParams.get("download") === "1" || url.searchParams.get("download") === "true";
         context.threadId = threadId;
-        const resolved = await hub.resolveThreadOutputFile(threadId, rawPath);
+        const resolved = await hub.resolveThreadOutputFile(threadId, rawPath, { allowDirectory: mode !== "raw" });
         if (mode !== "raw") {
-          const meta = await readPreviewableFileMeta(resolved.filePath, { size: resolved.size });
+          const meta = resolved.isDirectory
+            ? await readPreviewableDirectoryMeta(resolved.filePath)
+            : await readPreviewableFileMeta(resolved.filePath, { size: resolved.size });
           sendJson(response, 200, {
             ...meta,
+            isDirectory: Boolean(resolved.isDirectory),
             threadId,
             displayPath: resolved.displayPath,
             startLine: resolved.startLine,
@@ -1724,19 +2824,21 @@ export async function createAgentControlServer({
         const threadId = String(body?.threadId || "").trim();
         const rawPath = String(body?.path || "").trim();
         context.threadId = threadId;
-        const resolved = await hub.resolveThreadOutputFile(threadId, rawPath);
+        const resolved = await hub.resolveThreadRevealTarget(threadId, rawPath);
+        const isDirectory = Boolean(resolved.isDirectory);
         if (revealFileImpl) {
-          await revealFileImpl(resolved.filePath);
+          await revealFileImpl(resolved.filePath, { isDirectory });
         } else if (process.platform === "darwin") {
-          await execFileCrossPlatform("open", ["-R", resolved.filePath], { timeout: 5000 });
+          await execFileCrossPlatform("open", isDirectory ? [resolved.filePath] : ["-R", resolved.filePath], { timeout: 5000 });
         } else if (process.platform === "win32") {
-          await execFileCrossPlatform("explorer.exe", [`/select,${resolved.filePath}`], { timeout: 5000 }).catch((err) => {
+          const args = isDirectory ? [resolved.filePath] : [`/select,${resolved.filePath}`];
+          await execFileCrossPlatform("explorer.exe", args, { timeout: 5000 }).catch((err) => {
             if (Number(err?.code) !== 1) throw err;
           });
         } else {
-          await execFileCrossPlatform("xdg-open", [dirname(resolved.filePath)], { timeout: 5000 });
+          await execFileCrossPlatform("xdg-open", [isDirectory ? resolved.filePath : dirname(resolved.filePath)], { timeout: 5000 });
         }
-        sendJson(response, 200, { ok: true, path: resolved.filePath }, { requestId });
+        sendJson(response, 200, { ok: true, path: resolved.filePath, isDirectory }, { requestId });
         return;
       }
 
@@ -1989,6 +3091,38 @@ export async function createAgentControlServer({
         return;
       }
 
+      if (pathname === "/api/thread/followup" && request.method === "POST") {
+        const body = await readJsonBody(request);
+        context.threadId = body.threadId || "";
+        const nextFollowUp = body.followUp !== false;
+        const hasNote = Object.hasOwn(body, "note") && body.note !== undefined && body.note !== null;
+        const autoSummarize = nextFollowUp && !hasNote && body.autoSummarize !== false;
+        const summarizeImpl = autoSummarize
+          ? async ({ thread, signal }) => {
+              const ctx = buildFollowUpContextFromThread(thread);
+              if (typeof followUpSummarizeImpl === "function") {
+                const custom = await followUpSummarizeImpl({ thread, context: ctx, signal });
+                if (custom) return custom;
+              }
+              const llmSummary = await overviewService?.assistant?.llm?.summarizeFollowUp?.({
+                ...ctx,
+                background: true,
+                signal,
+              }).catch(() => null);
+              if (llmSummary) return llmSummary;
+              return extractHeuristicFollowUpNote(ctx);
+            }
+          : null;
+        const result = await hub.setFollowUp(body.threadId, {
+          followUp: nextFollowUp,
+          ...(hasNote ? { note: body.note } : {}),
+          autoSummarize,
+          summarizeImpl,
+        });
+        sendJson(response, 200, result, { requestId });
+        return;
+      }
+
       if (pathname === "/api/thread/archive" && request.method === "POST") {
         const body = await readJsonBody(request);
         context.threadId = body.threadId || "";
@@ -2077,7 +3211,7 @@ export async function createAgentControlServer({
           telemetry: await hub.getTelemetry().catch(() => null),
           remote: canManageRemote ? remoteSnap : { ...remoteSnap, pairUrl: "" },
           tunnel: quickTunnel.statusSnapshot({ includeSecrets: canManageRemote }),
-          lan: getLanStatusSnapshot(),
+          lan: getLanStatusSnapshot({ sameLan }),
           update: updateService.statusSnapshot(),
         };
         if (clientClosed || response.writableEnded) return;
@@ -2183,7 +3317,7 @@ export async function createAgentControlServer({
           canManage: canManageRemote,
           tunnel: { ...tunnel, canManage: canManageRemote },
           fixedTunnel: { ...fixedTunnel, canManage: canManageRemote },
-          lan: getLanStatusSnapshot(),
+          lan: getLanStatusSnapshot({ sameLan }),
         }, { requestId });
         return;
       }
@@ -2194,7 +3328,7 @@ export async function createAgentControlServer({
         if (normalizedFallback) {
           lastKnownRemoteFallbackUrl = normalizedFallback;
         }
-        const lan = getLanStatusSnapshot();
+        const lan = getLanStatusSnapshot({ sameLan });
         if (!lan.enabled || !lan.primaryUrl) {
           sendJson(response, 409, {
             error: {
@@ -2235,13 +3369,98 @@ export async function createAgentControlServer({
           return;
         }
         const status = await bridge.unpair();
+        await rotateLanAppEpoch();
         sendJson(response, 200, { ...status, canManage: true }, { requestId });
         return;
       }
 
       if (pathname === "/api/apps" && request.method === "GET") {
-        const apps = await listLocalApps(appsDir, { instanceId: identity.instanceId });
+        const rawApps = await listLocalApps(appsDir, { instanceId: identity.instanceId });
+        const apps = await Promise.all(rawApps.map(async (app) => {
+          let nativeAppAvailable = false;
+          if (canManageRemote && app.desktopApp) {
+            const detected = detectLocalAppImpl
+              ? await detectLocalAppImpl(app)
+              : await detectInstalledDesktopApp(app.desktopApp, { env });
+            nativeAppAvailable = Boolean(typeof detected === "boolean" ? detected : detected?.installed);
+          }
+          return serializeLocalAppForClient(app, { nativeAppAvailable });
+        }));
         sendJson(response, 200, { apps }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/apps/open" && request.method === "POST") {
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "LOCAL_ONLY", message: "仅支持在本机控制台打开桌面应用" } }, { requestId });
+          return;
+        }
+        const body = await readJsonBody(request);
+        const appId = String(body?.appId || "").trim();
+        const apps = await listLocalApps(appsDir, { instanceId: identity.instanceId });
+        const app = apps.find((item) => item.id === appId);
+        if (!app) {
+          sendJson(response, 404, { error: { code: "not_found", message: "未找到对应的本机扩展" } }, { requestId });
+          return;
+        }
+        if (!app.desktopApp) {
+          sendJson(response, 200, { ok: true, launched: false, mode: "web", reason: "not_configured", appId: app.id }, { requestId });
+          return;
+        }
+        const result = openLocalAppImpl
+          ? await openLocalAppImpl(app)
+          : await launchLocalDesktopApp(app, { env });
+        const launched = Boolean(result === true || result?.launched);
+        sendJson(response, 200, {
+          ok: true,
+          launched,
+          mode: launched ? "native" : "web",
+          reason: launched ? "" : String(result?.reason || "not_installed"),
+          appId: app.id,
+        }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/remote/app-shares" && request.method === "GET") {
+        if (!canManageRemote) {
+          sendJson(response, 200, { ok: true, canManage: false, shares: [] }, { requestId });
+          return;
+        }
+        const shares = await bridge.listAppShares({ includeSecrets: true });
+        sendJson(response, 200, { ok: true, canManage: true, shares }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/remote/app-shares" && request.method === "POST") {
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "forbidden", message: "仅限在本机控制台管理扩展分享链接" } }, { requestId });
+          return;
+        }
+        const body = await readJsonBody(request);
+        const appId = String(body?.appId || "").trim();
+        const apps = await listLocalApps(appsDir, { instanceId: identity.instanceId });
+        if (!apps.some((item) => item.id === appId)) {
+          sendJson(response, 404, { error: { code: "not_found", message: "未找到对应的本机扩展" } }, { requestId });
+          return;
+        }
+        const share = await bridge.createAppShare({
+          appId,
+          label: body?.label,
+          readOnly: Boolean(body?.readOnly),
+        });
+        sendJson(response, 201, { ok: true, share }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/remote/app-shares/revoke" && request.method === "POST") {
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "forbidden", message: "仅限在本机控制台管理扩展分享链接" } }, { requestId });
+          return;
+        }
+        const body = await readJsonBody(request);
+        const result = await bridge.revokeAppShare({ shareId: body?.shareId });
+        await rotateLanAppEpoch(result?.appId || "");
+        sendJson(response, 200, result, { requestId });
         return;
       }
 
@@ -2431,8 +3650,46 @@ export async function createAgentControlServer({
     disabled: disableTelemetry,
   });
 
+  const isTestEnv = Boolean(
+    env?.NODE_ENV === "test"
+    || env?.NODE_TEST_CONTEXT
+    || process.env?.NODE_TEST_CONTEXT
+    || process.execArgv?.some((arg) => arg.includes("--test")),
+  );
+  let weeklyMemoryTimer = null;
+  let weeklyMemoryStartupTimer = null;
+  let weeklyCompactRunning = false;
+  const runWeeklyMemoryMaintenance = async () => {
+    if (weeklyCompactRunning || env.AGENT_CONTROL_DISABLE_AUTOMATIONS || isTestEnv) return;
+    if (hub.getSettings().sharedMemoryEnabled === false) return;
+    const memCfg = await readMemoryConfig(dataDir).catch(() => ({}));
+    if (!memCfg.weeklyCompactEnabled) return;
+    const lastMs = memCfg.lastWeeklyCompactAt ? Date.parse(memCfg.lastWeeklyCompactAt) : 0;
+    if (Number.isFinite(lastMs) && lastMs > 0 && (Date.now() - lastMs) < 7 * 86400 * 1000) return;
+    weeklyCompactRunning = true;
+    try {
+      const res = await overviewService.compactMemoryVault({ apply: true, includeSemantic: true });
+      const attempted = Array.isArray(res?.semantic) ? res.semantic.length : 0;
+      const errCount = Number(res?.semanticErrors) || 0;
+      const allSemanticFailed = attempted > 0 && errCount >= attempted;
+      if (res?.ok && !allSemanticFailed) {
+        await writeMemoryConfig(dataDir, { lastWeeklyCompactAt: new Date().toISOString() }).catch(() => {});
+      }
+    } finally {
+      weeklyCompactRunning = false;
+    }
+  };
+
   const closeResources = async () => {
     clearInterval(heartbeat);
+    if (weeklyMemoryStartupTimer) {
+      clearTimeout(weeklyMemoryStartupTimer);
+      weeklyMemoryStartupTimer = null;
+    }
+    if (weeklyMemoryTimer) {
+      clearInterval(weeklyMemoryTimer);
+      weeklyMemoryTimer = null;
+    }
     humanVerify.close();
     automationScheduler.close();
     updateService.close();
@@ -2443,29 +3700,37 @@ export async function createAgentControlServer({
     }
     sseClients.clear();
     await Promise.allSettled([
+      terminalService.closeAll(),
       quickTunnel.close(),
       bridge.close(),
       voiceService.close(),
+      iqBenchService.close(),
       spritePhoneArchive.close(),
       hub.close(),
       taskStore?.flush?.(),
     ]);
     await leaseHandle?.release().catch(() => {});
     server.closeIdleConnections?.();
-    await new Promise((resolveClose) => server.close(() => resolveClose()));
+    await new Promise((resolveClose) => {
+      server.close(() => resolveClose());
+      server.closeAllConnections?.();
+    });
   };
   closeServerResources = closeResources;
 
   return {
     server,
     hub,
+    terminalService,
     taskStore,
     bridge,
     quickTunnel,
     tunnelAuth,
     updateService,
     overviewService,
+    iqBenchService,
     humanVerify,
+    usageAnalytics,
     identity,
     get port() {
       return actualPort;
@@ -2483,7 +3748,8 @@ export async function createAgentControlServer({
           resolveStart();
         });
       });
-      const localOrigin = `http://${host}:${actualPort}`;
+      const loopbackHost = (host === "0.0.0.0" || host === "::" || host === "[::]") ? "127.0.0.1" : host;
+      const localOrigin = `http://${loopbackHost}:${actualPort}`;
       quickTunnel.setTargetOrigin(localOrigin);
       tailscaleFunnel.setTargetOrigin(localOrigin);
       bridge.setTargetOrigin(localOrigin);
@@ -2495,6 +3761,17 @@ export async function createAgentControlServer({
       usagePing.start();
       if (!env.AGENT_CONTROL_DISABLE_AUTOMATIONS) {
         automationScheduler.start();
+        if (!isTestEnv) {
+          weeklyMemoryStartupTimer = setTimeout(() => {
+            weeklyMemoryStartupTimer = null;
+            void runWeeklyMemoryMaintenance().catch(() => {});
+          }, 5 * 60 * 1000);
+          weeklyMemoryStartupTimer.unref?.();
+          weeklyMemoryTimer = setInterval(() => {
+            void runWeeklyMemoryMaintenance().catch(() => {});
+          }, 6 * 3600 * 1000);
+          weeklyMemoryTimer.unref?.();
+        }
       }
       hub.startSearchIndex?.();
       leaseHandle = await acquireRuntimeLease({

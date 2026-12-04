@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 
 import {
+  LANDMARK_BADGE_LABELS,
+  ROOM_BLUEPRINTS,
   computePerspectiveRigPose,
   estimateWorkstationLabelSize,
   formatRoomBannerHtml,
@@ -332,16 +334,38 @@ test("resolveWorkstationLodMode keeps resting stations micro on compact viewport
 });
 
 test("formatRoomBannerHtml and shouldShowRoomBanner strip hotkeys, coerce counts, and enforce boundary thresholds", () => {
-  const bannerHtml = formatRoomBannerHtml({ hotkey: "4", shortTitle: "海外发行部", title: "海外发行与基建部", topicCount: 2 });
-  assert.equal(bannerHtml, "海外发行部 · 2");
+  const bannerHtml = formatRoomBannerHtml({ hotkey: "4", shortTitle: "发布增长部", title: "发布与增长部", topicCount: 2 });
+  assert.equal(bannerHtml, "发布增长部 · 2");
   assert.doesNotMatch(bannerHtml, /\[4\]/);
-  assert.equal(formatRoomBannerHtml({ shortTitle: "海外发行部", topicCount: 0 }), "海外发行部");
+  assert.equal(formatRoomBannerHtml({ shortTitle: "发布增长部", topicCount: 0 }), "发布增长部");
 
   assert.equal(shouldShowRoomBanner({ viewportWidth: 779, zoom: 0.92, selectedRoomId: "all" }), false);
   assert.equal(shouldShowRoomBanner({ viewportWidth: 780, zoom: 0.92, selectedRoomId: "all" }), true);
   assert.equal(shouldShowRoomBanner({ viewportWidth: 1280, zoom: 0.92, selectedRoomId: "bounty-guild" }), false);
   assert.equal(shouldShowRoomBanner({ viewportWidth: 1280, zoom: 1.18, selectedRoomId: "all" }), false);
   assert.equal(shouldShowRoomBanner({ viewportWidth: 1280, zoom: 1.17, selectedRoomId: "all" }), true);
+});
+
+test("ROOM_BLUEPRINTS, LANDMARK_BADGE_LABELS, and camera HUD use generic domain labels without personal leaks", () => {
+  const forbiddenRe = /漫剧|海外发行|赏金委托|漫译塔|反重力碑|猫耳书阁|温馨小屋|投研K线台/;
+  const serialized = JSON.stringify({ ROOM_BLUEPRINTS, LANDMARK_BADGE_LABELS });
+  assert.doesNotMatch(serialized, forbiddenRe);
+
+  const hudHtml = renderTycoonHudHtml({
+    domains: [
+      { id: "indie-lab", shortName: "研发中心", topics: [] },
+      { id: "drama-studio", shortName: "自定义工坊", topics: [] },
+      { id: "global-pub", shortName: "增长部门", topics: [] },
+      { id: "bounty-guild", shortName: "运维中心", topics: [] },
+    ],
+    topics: [],
+    bossFocus: [],
+    incubator: { eggs: [], chilled: [], totalActive: 0, chilledCount: 0 },
+  });
+  assert.match(hudHtml, /data-tycoon-cam-room="drama-studio"[\s\S]*自定义工坊/);
+  assert.match(hudHtml, /data-tycoon-cam-room="global-pub"[\s\S]*增长部门/);
+  assert.match(hudHtml, /data-tycoon-cam-room="bounty-guild"[\s\S]*运维中心/);
+  assert.doesNotMatch(hudHtml, forbiddenRe);
 });
 
 test("CSS removes resting zZ, preserves selected/micro cascade, expands signal hit target, and hides empty HUD wrapper", () => {

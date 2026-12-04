@@ -1,6 +1,12 @@
 import { iconSvg, providerIconSvg } from "./icons.js";
 import { compactModelBadgeLabel, permissionVisualMeta } from "./instance-switcher.js";
 
+const FIELD_SELECT_IDS = new Set([
+  "continueAgentSelect",
+  "continueModelSelect",
+  "continueEffortSelect",
+]);
+
 function compactTriggerLabel(id, value, label) {
   if (id === "permissionSelect") {
     return ({ turbo: "Turbo", workspace: "工作区", full: "Auto", safe: "只读", plan: "规划" })[value] || label;
@@ -26,6 +32,12 @@ function resolveLeadingGlyphHtml(selectId, value) {
   if (selectId === "composerProviderSelect" && value) {
     return `<span class="ac-select-leading is-provider-${escapeSelectHtml(value)}" aria-hidden="true">${providerIconSvg(value, { size: 12 })}</span>`;
   }
+  if (selectId === "continueAgentSelect" && value) {
+    const provider = String(value).split(":")[0];
+    if (provider) {
+      return `<span class="ac-select-leading is-provider-${escapeSelectHtml(provider)}" aria-hidden="true">${providerIconSvg(provider, { size: 13 })}</span>`;
+    }
+  }
   if (selectId === "runningSubmitMode") {
     const iconName = value === "steer" ? "steer" : "list";
     return `<span class="ac-select-leading" aria-hidden="true">${iconSvg(iconName, { size: 11 })}</span>`;
@@ -46,6 +58,8 @@ function resolveVariantAndTone(selectId, value) {
     toneClass = `is-tone-${meta.tone}`;
   } else if (selectId === "runningSubmitMode") {
     variant = "submit-mode";
+  } else if (FIELD_SELECT_IDS.has(selectId)) {
+    variant = "field";
   }
   return { variant, toneClass };
 }
@@ -136,10 +150,11 @@ export function renderCustomSelectMenuHtml(descriptor) {
 }
 
 const registry = new Map();
+const boundDialogs = new WeakSet();
 let activeOpenId = "";
 let globalBound = false;
 
-function ensurePopoverEl() {
+function ensurePopoverEl(mountParent = null) {
   if (typeof document === "undefined") return null;
   let pop = document.getElementById("acCustomSelectPopover");
   if (!pop) {
@@ -148,24 +163,31 @@ function ensurePopoverEl() {
     pop.className = "ac-select-popover";
     pop.setAttribute("role", "listbox");
     pop.hidden = true;
-    document.body.appendChild(pop);
+  }
+  const host = mountParent || document.body;
+  if (host && pop.parentElement !== host) {
+    host.appendChild(pop);
   }
   return pop;
 }
 
-function positionPopover(pop, trigger) {
+function positionPopover(pop, trigger, descriptor = null) {
   if (!pop || !trigger || typeof window === "undefined") return;
   const rect = trigger.getBoundingClientRect();
   const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
   const vh = window.innerHeight || document.documentElement.clientHeight || 768;
+  const preferBelow = descriptor?.variant === "field";
 
-  pop.style.minWidth = `${Math.max(120, Math.round(rect.width))}px`;
-  pop.style.maxWidth = `${Math.min(340, vw - 16)}px`;
+  const triggerWidth = Math.round(rect.width);
+  const maxW = Math.min(Math.max(340, triggerWidth), vw - 16);
+  const minW = Math.min(Math.max(120, triggerWidth), maxW);
+  pop.style.minWidth = `${minW}px`;
+  pop.style.maxWidth = `${maxW}px`;
   pop.style.left = "0px";
   pop.style.top = "0px";
 
   const popRect = pop.getBoundingClientRect();
-  const menuW = popRect.width || Math.max(120, rect.width);
+  const menuW = popRect.width || minW;
   const menuH = Math.min(popRect.height || 220, 280);
 
   let left = Math.round(rect.left);
@@ -174,7 +196,11 @@ function positionPopover(pop, trigger) {
   }
   left = Math.max(8, Math.min(left, vw - menuW - 8));
 
-  const openBelow = rect.top < menuH + 16 && (vh - rect.bottom) > rect.top;
+  const spaceBelow = vh - rect.bottom;
+  const spaceAbove = rect.top;
+  const openBelow = preferBelow
+    ? (spaceBelow >= menuH + 12 || spaceBelow >= spaceAbove)
+    : (spaceAbove < menuH + 16 && spaceBelow > spaceAbove);
   let top = openBelow
     ? Math.round(rect.bottom + 6)
     : Math.round(rect.top - menuH - 6);
@@ -195,6 +221,10 @@ export function closeCustomSelectMenu() {
     pop.hidden = true;
     pop.innerHTML = "";
     delete pop.dataset.forSelectId;
+    delete pop.dataset.variant;
+    if (document.body && pop.parentElement !== document.body) {
+      document.body.appendChild(pop);
+    }
   }
   if (activeOpenId && registry.has(activeOpenId)) {
     const entry = registry.get(activeOpenId);
@@ -217,16 +247,18 @@ function openCustomSelectMenu(selectId) {
   }
   closeCustomSelectMenu();
 
-  const pop = ensurePopoverEl();
+  const mountParent = trigger.closest?.("dialog[open]") || document.body;
+  const pop = ensurePopoverEl(mountParent);
   if (!pop) return;
   pop.innerHTML = renderCustomSelectMenuHtml(descriptor);
   pop.dataset.forSelectId = selectId;
+  pop.dataset.variant = descriptor.variant;
   pop.hidden = false;
 
   activeOpenId = selectId;
   trigger.setAttribute("aria-expanded", "true");
   trigger.classList.add("is-open");
-  positionPopover(pop, trigger);
+  positionPopover(pop, trigger, descriptor);
 
   const selectedBtn = pop.querySelector('.ac-select-option.is-selected') || pop.querySelector('.ac-select-option:not(:disabled)');
   selectedBtn?.scrollIntoView?.({ block: "nearest" });
@@ -307,6 +339,8 @@ function bindGlobalListeners() {
     if (!activeOpenId) return;
     const pop = document.getElementById("acCustomSelectPopover");
     if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
       const trigger = registry.get(activeOpenId)?.trigger;
       closeCustomSelectMenu();
       trigger?.focus?.();
@@ -326,7 +360,7 @@ function bindGlobalListeners() {
       e.preventDefault();
       document.activeElement.click?.();
     }
-  });
+  }, true);
 
   window.addEventListener("resize", () => {
     if (activeOpenId) closeCustomSelectMenu();
@@ -369,6 +403,24 @@ export function initComposerCustomSelects(selectIds = []) {
 
     selectEl.addEventListener("change", () => syncCustomSelect(id));
     registry.set(id, { selectEl, trigger, observer });
+    const hostDialog = selectEl.closest?.("dialog");
+    if (hostDialog && !boundDialogs.has(hostDialog)) {
+      boundDialogs.add(hostDialog);
+      hostDialog.addEventListener("cancel", (e) => {
+        if (!activeOpenId) return;
+        const activeEntry = registry.get(activeOpenId);
+        if (!activeEntry || !hostDialog.contains(activeEntry.selectEl)) return;
+        e.preventDefault();
+        closeCustomSelectMenu();
+        activeEntry.trigger?.focus?.();
+      });
+      hostDialog.addEventListener("close", () => {
+        if (!activeOpenId) return;
+        const activeEntry = registry.get(activeOpenId);
+        if (!activeEntry || !hostDialog.contains(activeEntry.selectEl)) return;
+        closeCustomSelectMenu();
+      });
+    }
     syncCustomSelect(id);
   }
 }

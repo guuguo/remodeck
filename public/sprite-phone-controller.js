@@ -1,5 +1,5 @@
-import { apiGet, apiUrl, isDemoMode } from "./api-client.js?v=20261118demo";
-import { appendSpriteTurn, parseSpriteNdjson } from "./sprite-assistant.js?v=20261126modal2";
+import { apiGet, apiUrl, isDemoMode } from "./api-client.js?v=20261203v";
+import { appendSpriteTurn, parseSpriteNdjson } from "./sprite-assistant.js?v=20261201b";
 import { encodePcm16SamplesToWav, mergeQueuedVoiceTurns, uint8ArrayToBase64 } from "./voice-copilot.js?v=20261124drive";
 
 const VALID_PHONE_PHASES = new Set(["idle", "listening", "thinking", "speaking"]);

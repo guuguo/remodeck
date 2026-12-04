@@ -5,6 +5,7 @@ import { AssistantStore } from "./assistant-store.mjs";
 import { TaskStore, buildTaskTree, cleanTaskCriteria } from "./task-store.mjs";
 import { createHash } from "node:crypto";
 import { normalizeWorkspacePath } from "./platform.mjs";
+import { annotateTaskPlacements, suggestProjectsFromTasks } from "./task-placement.mjs";
 import { computeTopicSignals, cardSubject, SIGNAL_TYPES, shortText, timestamp, isoTime, threadTail, threadSource, judgeInputOf, automationFailureCard } from "./assistant-signals.mjs";
 import { AssistantNoticeTracker } from "./assistant-notices.mjs";
 import { ACTION_RISK_TIERS, AssistantProposalManager, resolveActionRisk } from "./assistant-proposals.mjs";
@@ -29,6 +30,19 @@ const threadsOfTopic = (topic) => [...(topic.activeThreads || []), ...(topic.arc
 const criteriaKey = (criteria = []) => criteria.length ? `#${createHash("sha256").update(criteria.join("\n")).digest("hex").slice(0, 12)}` : "";
 function cleanCriteria(value) {
   return cleanTaskCriteria(value);
+}
+// Factory → project placement for every task, shared by the task tree and the
+// park so both always agree. Session hints come from the overview membership.
+function placeTasks(tasks, overview) {
+  const membership = new Map();
+  for (const topic of topicsOf(overview || {})) {
+    for (const th of threadsOfTopic(topic)) if (th?.id && !membership.has(th.id)) membership.set(th.id, { topicId: topic.id, cwd: th.cwd || "" });
+  }
+  for (const th of overview?.unassignedActive || []) if (th?.id && !membership.has(th.id)) membership.set(th.id, { topicId: "", cwd: th.cwd || "" });
+  return annotateTaskPlacements(tasks, {
+    domains: overview?.domains || [],
+    threadHintsFor: (task) => (task.threadIds || []).map((tid) => membership.get(tid)).filter(Boolean),
+  });
 }
 const underPath = (cwd, root) => Boolean(cwd && root && (cwd === root || cwd.startsWith(`${root.replace(/\/+$/, "")}/`)));
 
@@ -68,6 +82,8 @@ function ticketView(ticket, threads, now) {
     state,
     line: shortText(line, 60),
     cwd: ticket.cwd || "",
+    ...(ticket.topicLocked ? { topicLocked: true } : {}),
+    ...(ticket.placement ? { placement: ticket.placement } : {}),
     planRef: ticket.planRef || null,
     threadIds: ticket.threadIds,
     ...(latest ? { threadId: latest.id } : {}),
@@ -110,7 +126,7 @@ export class AssistantService {
   #notices;
   #proposals;
   // `automations` ({ list, run }) is attached by the host once the scheduler exists.
-  constructor({ hub, getOverview, dataDir, env = process.env, now = () => Date.now(), vault = null, taskStore = null, llm = null, llmOptions = {}, evidenceBudgetMs = 1500, proposalTtlMs = 60_000, onJudged = null, automations = null, dispatchImpl = null } = {}) {
+  constructor({ hub, getOverview, dataDir, env = process.env, now = () => Date.now(), vault = null, taskStore = null, llm = null, llmOptions = {}, evidenceBudgetMs = 1500, proposalTtlMs = 60_000, onJudged = null, onCacheInvalidate = null, automations = null, dispatchImpl = null } = {}) {
     this.hub = hub;
     this.getOverview = getOverview;
     this.dataDir = dataDir;
@@ -120,6 +136,7 @@ export class AssistantService {
     this.taskStore = taskStore || hub?.taskStore || (dataDir ? new TaskStore({ dataDir, now }) : null);
     this.evidenceBudgetMs = evidenceBudgetMs;
     this.onJudged = onJudged;
+    this.onCacheInvalidate = typeof onCacheInvalidate === "function" ? onCacheInvalidate : null;
     this.automations = automations;
     this.dispatchImpl = typeof dispatchImpl === "function" ? dispatchImpl : null;
     this.store = new AssistantStore(dataDir);
@@ -211,7 +228,7 @@ export class AssistantService {
         while (next < pending.length) {
           const t = pending[next++];
           try {
-            const result = await this.hub.readThread(t.id, { limit: 1, detail: "auto" });
+            const result = await this.hub.readThread(t.id, { limit: 1, detail: "auto", passive: true });
             this.#tails.set(t.id, { fingerprint: fingerprintOf(t), tail: threadTail(result?.thread || {}), judgeInput: judgeInputOf(result?.thread || {}), lastError: result?.thread?.lastError || "" });
           } catch { /* unreadable transcript: no evidence */ } finally { this.#reading.delete(t.id); }
         }
@@ -371,12 +388,33 @@ export class AssistantService {
   }
 
   async listTickets({ status = "open" } = {}) {
-    const all = this.taskStore ? await this.taskStore.list({ status }) : [];
-    const overview = await this.getOverview();
+    const everything = this.taskStore ? await this.taskStore.list({ status: "all" }) : [];
+    const overview = await this.getOverview({ allowCached: true });
+    const domains = (overview?.domains || []).map((d) => ({
+      id: d.id,
+      name: d.shortName || d.name || d.id,
+    }));
+    if (!everything.length) {
+      return { tickets: [], tasks: [], tree: [], suggestions: [], domains };
+    }
+    const all = status === "all" ? everything : everything.filter((t) => t.status === status);
     const views = new Map((overview.assistantTickets || []).map((v) => [v.id, v]));
-    const mapped = all.sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt)).map((t) => views.get(t.id) || t);
+    // Placement needs every ancestor, even closed ones, to follow the main task.
+    const placedEverything = placeTasks(everything, overview);
+    const placementById = new Map(placedEverything.map((t) => [t.id, t.placement]));
+    const suggestions = suggestProjectsFromTasks(placedEverything, {
+      dismissedKeys: overview.dismissedTaskClusters || [],
+      domains: overview?.domains || [],
+    });
+    if (!all.length) {
+      return { tickets: [], tasks: [], tree: [], suggestions, domains };
+    }
+    const mapped = all.sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt)).map((t) => {
+      const view = views.get(t.id) || t;
+      return { ...view, topicId: t.topicId || "", ...(t.topicLocked ? { topicLocked: true } : {}), placement: placementById.get(t.id) || view.placement };
+    });
     const { enriched, tree } = annotateSubtreeViews(mapped);
-    return { tickets: enriched, tasks: enriched, tree };
+    return { tickets: enriched, tasks: enriched, tree, suggestions, domains };
   }
 
   async createTicket({ threadId, title, goal, criteria, parentId = "" } = {}) {
@@ -391,7 +429,7 @@ export class AssistantService {
     const thread = (topic ? threadsOfTopic(topic) : overview.unassignedActive || []).find((th) => th.id === threadId) || {};
     let input = this.#tails.get(threadId)?.judgeInput;
     if (!input && typeof this.hub?.readThread === "function") {
-      input = judgeInputOf((await this.hub.readThread(threadId, { limit: 1, detail: "auto" }).catch(() => null))?.thread || {});
+      input = judgeInputOf((await this.hub.readThread(threadId, { limit: 1, detail: "auto", passive: true }).catch(() => null))?.thread || {});
     }
     input ||= { title: shortText(thread.title, 80), ask: shortText(thread.preview, 600), reply: "" };
     // The model drafts what the user did not write; the user can edit it later.
@@ -408,18 +446,25 @@ export class AssistantService {
       actor: "user",
     });
     await this.hub?.setThreadTask?.(threadId, ticket.id).catch(() => {});
+    this.onCacheInvalidate?.();
     this.#notifyJudged();
     return { ok: true, ticket };
   }
 
-  async updateTicket(id, { title, goal, criteria, status, parentId, addThreadId, removeThreadId, planRef } = {}) {
+  async updateTicket(id, { title, goal, criteria, status, parentId, topicId, addThreadId, removeThreadId, planRef } = {}) {
     if (!this.taskStore) throw error("任务存储未就绪", 500);
+    const cleanTopicId = topicId === undefined ? undefined : String(topicId || "").trim();
+    if (cleanTopicId && !topicsOf(await this.getOverview({ allowCached: true })).some((t) => t.id === cleanTopicId)) {
+      throw error("项目不存在", 404);
+    }
     const next = await this.taskStore.update(id, {
       ...(title !== undefined ? { title } : {}),
       ...(goal !== undefined ? { goal } : {}),
       ...(criteria !== undefined ? { criteria } : {}),
       ...(status !== undefined ? { status } : {}),
       ...(parentId !== undefined ? { parentId } : {}),
+      // Choosing a project pins it (topicLocked); "" hands it back to the rules.
+      ...(cleanTopicId !== undefined ? { topicId: cleanTopicId } : {}),
       ...(addThreadId !== undefined ? { addThreadId } : {}),
       ...(removeThreadId !== undefined ? { removeThreadId } : {}),
       ...(planRef !== undefined ? { planRef } : {}),
@@ -427,6 +472,7 @@ export class AssistantService {
     });
     if (addThreadId) await this.hub?.setThreadTask?.(addThreadId, next.id).catch(() => {});
     if (removeThreadId) await this.hub?.setThreadTask?.(removeThreadId, "").catch(() => {});
+    this.onCacheInvalidate?.();
     return { ok: true, ticket: next };
   }
 
@@ -443,14 +489,12 @@ export class AssistantService {
 
   async decorateOverview(overview) {
     const topics = topicsOf(overview), now = this.now();
-    const [cardState, idleWip, tickets, tasks] = await Promise.all([this.store.read("card-state"), this.idleWip(topics), this.openTickets(), this.#automationTasks()]);
+    const [cardState, idleWip, allTasks, tasks] = await Promise.all([this.store.read("card-state"), this.idleWip(topics), this.taskStore ? this.taskStore.list({ status: "all" }) : [], this.#automationTasks()]);
+    const tickets = placeTasks(allTasks, overview).filter((t) => t.status === "open");
     const automationByThread = new Map(tasks.filter((t) => t.lastThreadId).map((t) => [t.lastThreadId, t.name || t.taskKey]));
     const failedTasks = tasks.filter((t) => t.lastStatus === "error" && t.status !== "PAUSED" && t.taskKey);
     const ticketTopic = new Map(), failureTopic = new Map();
-    for (const ticket of tickets) {
-      const topic = topics.find((t) => threadsOfTopic(t).some((th) => ticket.threadIds.includes(th.id))) || topics.find((t) => t.id === ticket.topicId);
-      ticketTopic.set(ticket.id, topic?.id || "");
-    }
+    for (const ticket of tickets) ticketTopic.set(ticket.id, ticket.placement?.projectId || "");
     for (const task of failedTasks) {
       const cwds = (task.cwds || []).map((c) => normalizeWorkspacePath(c));
       const topic = topics.find((t) => { const root = normalizeWorkspacePath(t.primaryCwd || ""); return root && cwds.some((c) => underPath(c, root)); });
@@ -472,7 +516,7 @@ export class AssistantService {
     overview.assistantInbox = signalsFor(inboxTopic);
     for (const type of SIGNAL_TYPES) badges[type] += overview.assistantInbox.counts[type];
     const rawTickets = [...topics.flatMap((t) => (t.assistantTickets || []).map((v) => ({ ...v, topicId: t.id, topicName: t.name }))),
-      ...tickets.filter((tk) => !ticketTopic.get(tk.id)).map((tk) => ({ ...ticketView(tk, overview.unassignedActive || [], now), topicId: tk.topicId || "", topicName: "" }))];
+      ...tickets.filter((tk) => !ticketTopic.get(tk.id)).map((tk) => ({ ...ticketView(tk, overview.unassignedActive || [], now), topicId: tk.topicId || "", topicName: tk.placement?.projectName || "" }))];
     const { enriched: annotatedTickets, tree: taskTree } = annotateSubtreeViews(rawTickets);
     const annotatedById = new Map(annotatedTickets.map((tk) => [tk.id, tk]));
     for (const topic of topics) {
@@ -1136,6 +1180,7 @@ export class AssistantService {
     if (ticket?.status === "open" && ["harvest", "done", "dismiss"].includes(type)) await this.updateTicket(ticket.id, { status: type === "dismiss" ? "dropped" : "done" });
     await this.store.update("card-state", (states) => ({ ...states, [subject]: { type, at: new Date(this.now()).toISOString(),
       ...(type === "snooze" ? { until: new Date(timestamp(until)).toISOString() } : {}), ...(reason ? { reason: String(reason).slice(0, 500) } : {}) } }));
+    this.onCacheInvalidate?.();
     return { ok: true, card, ...(card.threadId ? { threadId: card.threadId } : {}), ...(queued ? { queued: true } : {}) };
   }
 
@@ -1155,8 +1200,13 @@ export class AssistantService {
       const mark = SIGNAL_TYPES.find((type) => inbox.some((c) => c.type === type));
       stops.push({ topicId: "", topicTitle: "定时任务", mark, bubble: tourBubble("定时任务", mark === "alert" ? "有任务没跑成" : mark === "harvest" ? "有结果待验收" : "有任务久未推进"), cards: inbox });
     }
+    const stopSortTime = (stop) => {
+      const times = stop.cards.filter((c) => c.type === stop.mark).map((c) => timestamp(c.since)).filter(Boolean);
+      if (!times.length) return 0;
+      return stop.mark === "harvest" ? Math.max(...times) : Math.min(...times);
+    };
     stops.sort((a, b) => SIGNAL_TYPES.indexOf(a.mark) - SIGNAL_TYPES.indexOf(b.mark)
-      || Math.min(...a.cards.filter((c) => c.type === a.mark).map((c) => timestamp(c.since))) - Math.min(...b.cards.filter((c) => c.type === b.mark).map((c) => timestamp(c.since))));
+      || (a.mark === "harvest" ? stopSortTime(b) - stopSortTime(a) : stopSortTime(a) - stopSortTime(b)));
     return { generatedAt: new Date(this.now()).toISOString(), badges: overview.assistantBadges, stops: stops.slice(0, 5), more: Math.max(0, stops.length - 5) };
   }
 }

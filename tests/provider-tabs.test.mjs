@@ -72,7 +72,23 @@ test("未保存偏好时按登录态默认隐藏无账号智能体", () => {
     { provider: "antigravity", account: { signedIn: true } },
     { provider: "grok", authenticated: true },
   ]);
-  assert.deepEqual(hidden, ["claude", "qoder"]);
+  assert.deepEqual(hidden, ["claude", "qoder", "zcode"]);
   saveHiddenProviderTabs(hidden, storage);
   assert.equal(hasSavedProviderTabsPref(storage), true);
+});
+
+test("传入动态发现的 ACP 智能体列表时自动展示标签并纳入筛选偏好", () => {
+  const activeProviders = [
+    { id: "codex", label: "Codex" },
+    { id: "gemini", label: "Gemini CLI", autoDiscovered: true },
+  ];
+  const hidden = computeDefaultHiddenProviderTabs([
+    { provider: "codex", account: { signedIn: true } },
+    { provider: "gemini", installed: true, online: true, autoDiscovered: true },
+  ], activeProviders);
+  assert.equal(hidden.includes("gemini"), false);
+  const tabsHtml = renderProviderTabsHtml(hidden, "all", activeProviders);
+  assert.match(tabsHtml, /data-provider="gemini"/);
+  const settingsHtml = renderProviderTabsSettingsHtml(hidden, activeProviders);
+  assert.match(settingsHtml, /data-provider-tab-visible="gemini"/);
 });

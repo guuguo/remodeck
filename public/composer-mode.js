@@ -8,11 +8,12 @@ export function resolveComposerSubmission({
   mode = "auto",
   text = "",
   imageCount = 0,
+  fileCount = 0,
 } = {}) {
   if (isSubmitting) {
     return { action: "busy", canSubmit: false, buttonLabel: "发送中…" };
   }
-  const hasPayload = Boolean(String(text || "").trim() || imageCount > 0);
+  const hasPayload = Boolean(String(text || "").trim() || imageCount > 0 || fileCount > 0);
   if (!hasPayload) {
     return {
       action: "noop",

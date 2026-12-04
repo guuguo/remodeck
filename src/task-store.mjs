@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { normalizeTaskTitleKey, taskProjectKey } from "./task-placement.mjs";
 
 export const TASK_STATUSES = Object.freeze(["open", "done", "dropped"]);
 export const TASK_LOG_KINDS = Object.freeze([
@@ -12,6 +13,7 @@ export const TASK_LOG_KINDS = Object.freeze([
   "agent_log",
   "status_changed",
   "updated",
+  "merged",
 ]);
 
 function shortText(value, size) {
@@ -94,6 +96,7 @@ function normalizeTaskRecord(raw = {}, fallbackIso = "") {
     goal: shortText(raw.goal || "", 240),
     criteria,
     topicId: String(raw.topicId || "").trim(),
+    ...(raw.topicLocked && String(raw.topicId || "").trim() ? { topicLocked: true } : {}),
     cwd: String(raw.cwd || "").trim(),
     status,
     threadIds,
@@ -210,7 +213,10 @@ export class TaskStore {
   #projectQueue = Promise.resolve();
   #logWriteQueue = Promise.resolve();
 
-  constructor({ dataDir, now = () => Date.now(), onChange = null, projectToVault = null } = {}) {
+  #resolveTopic = null;
+  #loadPromise = null;
+
+  constructor({ dataDir, now = () => Date.now(), onChange = null, projectToVault = null, resolveTopic = null } = {}) {
     if (!dataDir) throw new Error("TaskStore requires dataDir");
     this.dataDir = resolve(dataDir);
     this.filePath = resolve(this.dataDir, "tasks.json");
@@ -219,6 +225,36 @@ export class TaskStore {
     this.now = now;
     this.onChange = typeof onChange === "function" ? onChange : null;
     this.projectToVault = typeof projectToVault === "function" ? projectToVault : null;
+    this.setTopicResolver(resolveTopic);
+  }
+
+  /**
+   * Hook that maps a new main task to its project (see task-placement.mjs).
+   * Receives `{ topicId, cwd, threadIds }` and returns a topicId (or
+   * `{ topicId }`); "" leaves the task unplaced. Errors fall back to the
+   * caller-provided topicId so task creation never fails on classification.
+   */
+  setTopicResolver(fn) {
+    this.#resolveTopic = typeof fn === "function" ? fn : null;
+  }
+
+  async #resolveRootTopic({ topicId, cwd, threadIds, title = "", goal = "" }) {
+    const fallback = String(topicId || "").trim();
+    if (!this.#resolveTopic) return fallback;
+    try {
+      const out = await this.#resolveTopic({
+        topicId: fallback,
+        cwd: String(cwd || "").trim(),
+        threadIds: [...threadIds],
+        title: String(title || "").trim(),
+        goal: String(goal || "").trim(),
+      });
+      const resolved = typeof out === "string" ? out : out?.topicId;
+      const cleanResolved = typeof resolved === "string" ? resolved.trim() : "";
+      return cleanResolved || fallback;
+    } catch {
+      return fallback;
+    }
   }
 
   #isoNow() {
@@ -232,6 +268,17 @@ export class TaskStore {
   }
 
   async #load() {
+    if (this.#tasks) return this.#tasks;
+    if (!this.#loadPromise) {
+      this.#loadPromise = this.#loadImpl().catch((err) => {
+        this.#loadPromise = null;
+        throw err;
+      });
+    }
+    return this.#loadPromise;
+  }
+
+  async #loadImpl() {
     if (this.#tasks) return this.#tasks;
     let parsed = null;
     let needsInitialSave = false;
@@ -422,6 +469,8 @@ export class TaskStore {
     planRef = null,
     draftedBy = "",
     actor = "user",
+    dedupe = true,
+    topicLocked = false,
   } = {}) {
     const cleanTitle = shortText(title || "", 60);
     if (!cleanTitle) throw Object.assign(new Error("任务标题不能为空"), { status: 400 });
@@ -429,12 +478,68 @@ export class TaskStore {
     const cleanCriteria = cleanTaskCriteria(criteria);
     const cleanThreads = cleanThreadIds(threadIds);
     const nowIso = this.#isoNow();
+    const cleanGoal = shortText(goal || "", 240);
+    const lockTopic = !cleanParentId && Boolean(topicLocked) && Boolean(String(topicId || "").trim());
+    const rootTopicId = cleanParentId
+      ? ""
+      : lockTopic
+        ? String(topicId).trim()
+        : await this.#resolveRootTopic({ topicId, cwd, threadIds: cleanThreads, title: cleanTitle, goal: cleanGoal });
+    const titleKey = normalizeTaskTitleKey(cleanTitle);
+    let merged = null;
 
     const created = await this.#mutate(async (all) => {
       let parent = null;
       if (cleanParentId) {
         parent = all[cleanParentId];
         if (!parent) throw Object.assign(new Error("父任务不存在"), { status: 404 });
+      }
+      const nextTopicId = cleanParentId ? String(topicId || parent?.topicId || "").trim() : rootTopicId;
+      const nextCwd = String(cwd || parent?.cwd || "").trim();
+      if (dedupe && titleKey) {
+        // Same work → same chain: an open main task with the same title key
+        // in the same project, or an open sibling with the same title key
+        // under the same parent, absorbs the request instead of forking.
+        const projectKey = taskProjectKey({ topicId: nextTopicId, cwd: nextCwd });
+        const isRoot = (t) => !t.parentId || !all[t.parentId];
+        const titleMatches = Object.values(all)
+          .filter((t) => t.status === "open" && normalizeTaskTitleKey(t.title) === titleKey)
+          .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.id).localeCompare(String(b.id)));
+        let existing = null;
+        for (const t of titleMatches) {
+          if (cleanParentId) {
+            if (t.parentId === cleanParentId) {
+              existing = t;
+              break;
+            }
+          } else if (isRoot(t)) {
+            const candidateTopicId = t.topicId || (this.#resolveTopic
+              ? await this.#resolveRootTopic({ topicId: t.topicId, cwd: t.cwd, threadIds: t.threadIds, title: t.title, goal: t.goal })
+              : "");
+            if (taskProjectKey({ topicId: candidateTopicId, cwd: t.cwd }) === projectKey) {
+              existing = t;
+              break;
+            }
+          }
+        }
+        if (existing) {
+          const addedThreads = cleanThreads.filter((tid) => !existing.threadIds.includes(tid));
+          const resolvedMergedTopic = existing.topicId || nextTopicId;
+          const next = {
+            ...existing,
+            topicId: resolvedMergedTopic,
+            ...(existing.topicLocked || (lockTopic && resolvedMergedTopic) ? { topicLocked: true } : {}),
+            cwd: existing.cwd || nextCwd,
+            goal: existing.goal || shortText(goal || "", 240),
+            criteria: existing.criteria.length ? existing.criteria : cleanCriteria,
+            threadIds: [...existing.threadIds, ...addedThreads],
+            planRef: existing.planRef || normalizePlanRef(planRef, nowIso),
+            updatedAt: nowIso,
+          };
+          all[existing.id] = next;
+          merged = { addedThreads };
+          return next;
+        }
       }
       const id = `tk_${randomUUID().slice(0, 8)}`;
       const task = {
@@ -443,8 +548,9 @@ export class TaskStore {
         title: cleanTitle,
         goal: shortText(goal || "", 240),
         criteria: cleanCriteria,
-        topicId: String(topicId || parent?.topicId || "").trim(),
-        cwd: String(cwd || parent?.cwd || "").trim(),
+        topicId: nextTopicId,
+        ...(lockTopic ? { topicLocked: true } : {}),
+        cwd: nextCwd,
         status: "open",
         threadIds: cleanThreads,
         planRef: normalizePlanRef(planRef, nowIso),
@@ -455,6 +561,17 @@ export class TaskStore {
       all[id] = task;
       return task;
     });
+
+    if (merged) {
+      await this.#appendLogEntry(created.id, {
+        kind: "merged",
+        actor,
+        threadId: merged.addedThreads[0] || "",
+        text: `同名任务请求已合并到「${created.title}」`,
+      });
+      this.#emitChange("updated", created);
+      return { ...created, threadIds: [...created.threadIds], criteria: [...created.criteria], reused: true };
+    }
 
     await this.#appendLogEntry(created.id, {
       kind: "created",
@@ -473,6 +590,7 @@ export class TaskStore {
     status,
     parentId,
     topicId,
+    topicLocked,
     cwd,
     addThreadId,
     removeThreadId,
@@ -572,6 +690,14 @@ export class TaskStore {
         ...(nextStatus === "open" ? {} : { closedAt: status !== undefined ? at : (prev.closedAt || at) }),
       };
       if (nextStatus === "open") delete next.closedAt;
+      // An explicit topic choice pins the project so later rule runs keep it;
+      // clearing the topic (or topicLocked:false) hands it back to the rules.
+      const lock = topicLocked !== undefined ? Boolean(topicLocked) : topicId !== undefined ? Boolean(next.topicId) : Boolean(prev.topicLocked);
+      if (lock && next.topicId) next.topicLocked = true;
+      else delete next.topicLocked;
+      if (topicId !== undefined && next.topicId !== prev.topicId) {
+        logsToAppend.push({ kind: "updated", actor, text: next.topicId ? `归属项目改为 ${next.topicId}` : "归属项目交回规则判定" });
+      }
       all[cleanId] = next;
       return next;
     });

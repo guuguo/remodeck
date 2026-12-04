@@ -1,6 +1,6 @@
 import { t } from "./i18n.js";
-import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261118demo";
-import { renderMarkdown } from "./markdown.js?v=20261125err1";
+import { apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261203v";
+import { renderMarkdown } from "./markdown.js?v=20261204c";
 import { replaceHtmlPreservingUiState } from "./dom-preserve.js?v=20261119preserve";
 import {
   buildSpriteOpeningBriefing,
@@ -13,22 +13,32 @@ import {
   askSpriteAssistant,
   appendSpriteTurn,
   buildSpriteContext,
+  resolveTopicSignalNavigation,
   spriteTomorrowAtEight,
   renderSpriteAssistantHtml,
   renderSpriteFullscreenHtml,
   renderSpritePhoneCallHtml,
   saveSpritePrefs,
-} from "./sprite-assistant.js?v=20261126modal2";
+} from "./sprite-assistant.js?v=20261201b";
+export { resolveTopicSignalNavigation };
 import { createSpriteAudioPipeline } from "./sprite-audio-pipeline.js?v=20261127split1";
-import { createSpritePhoneController } from "./sprite-phone-controller.js?v=20261127split1";
+import { createSpritePhoneController } from "./sprite-phone-controller.js?v=20261203p";
 
-const SPRITE_LAST_SEEN_KEY = "agentControl.sprite.lastSeenAt";
+const SPRITE_LAST_BRIEF_KEY = "agentControl.sprite.lastOpeningBrief.v1";
 
 function formatSpriteTimerText(sec = 0) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
   const m = String(Math.floor(s / 60)).padStart(2, "0");
   const r = String(s % 60).padStart(2, "0");
   return `${m}:${r}`;
+}
+
+export function shouldPreserveSpriteAudioOutsidePark(spriteState = {}) {
+  return Boolean(
+    spriteState?.phoneCallActive
+    || spriteState?.viewMode === "phone"
+    || spriteState?.viewMode === "fullscreen",
+  );
 }
 
 export function createInitialSpriteState() {
@@ -93,9 +103,6 @@ export function createInitialSpriteState() {
     draft: "",
     turns: [],
     focusStack: [],
-    cards: [],
-    tour: null,
-    continueDrafts: {},
     badgeCursor: {},
     profile: null,
     greetedSession: false,
@@ -141,9 +148,11 @@ export function createSpriteController({
   deps = {},
   fetchImpl = null,
   doc = null,
+  storage = null,
 } = {}) {
   const $ = getEl;
   const getDoc = () => doc || (typeof document !== "undefined" ? document : null);
+  const getStorage = () => storage || (typeof localStorage !== "undefined" ? localStorage : null);
   const raf = (fn) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(fn) : setTimeout(fn, 0));
 
   const {
@@ -164,8 +173,6 @@ export function createSpriteController({
     playVoiceEarcon = () => {},
   } = deps;
 
-  let spriteTourPending = false;
-  let spriteParkVisible = false;
   let phone = null;
 
   async function postAssistantJson(path, body) {
@@ -328,10 +335,6 @@ export function createSpriteController({
       state.sprite.draft = liveInput.value;
     }
 
-    for (const input of mount.querySelectorAll("[data-sprite-continue-message]")) {
-      state.sprite.continueDrafts ||= {};
-      state.sprite.continueDrafts[input.dataset.spriteContinueMessage] = input.value;
-    }
     const wasOpen = Boolean(mount._acSpriteWasOpen);
     const prevToastText = mount._acPrevToastText || "";
     const curToastText = !state.sprite.open && state.sprite.toastBubble?.text ? String(state.sprite.toastBubble.text) : "";
@@ -448,14 +451,21 @@ export function createSpriteController({
       state.sprite.greetedSession = true;
       state.sprite.prevSnapshot = nextSnap;
       const brief = buildSpriteOpeningBriefing(overview, state.threads);
-      pushSpriteMessage({
-        role: "sprite",
-        tone: brief.tone,
-        text: brief.text,
-        spokenText: brief.spokenText,
-        chips: brief.chips,
-        popToast: true,
-      });
+      const store = getStorage();
+      let prevKey = "";
+      try { prevKey = store?.getItem?.(SPRITE_LAST_BRIEF_KEY) || ""; } catch {}
+      if (brief.briefKey && brief.tone !== "idle" && !state.sprite.phoneCallActive && brief.briefKey !== prevKey) {
+        try { store?.setItem?.(SPRITE_LAST_BRIEF_KEY, brief.briefKey); } catch {}
+        pushSpriteMessage({
+          role: "sprite",
+          tone: brief.tone,
+          text: brief.text,
+          spokenText: brief.spokenText,
+          chips: brief.chips,
+          popToast: true,
+          ttsPayload: { skipAutoSpeak: true },
+        });
+      }
       return;
     }
 
@@ -511,7 +521,7 @@ export function createSpriteController({
       pushSpriteMessage({
         role: "sprite",
         tone: "idle",
-        text: "请先点开要整理的产线召唤小精灵，或在指令中说出产线名称（例如：「把国内漫剧过去很久的对话归档总结」）。",
+        text: "请先点开要整理的产线召唤小精灵，或在指令中说出产线名称（例如：「把示例商城过去很久的对话归档总结」）。",
       });
       return;
     }
@@ -714,10 +724,6 @@ export function createSpriteController({
         state.sprite.profile = sAct === "clear-memory" ? { aliases: {} } : profile;
         renderSpriteAssistantMount();
       }).catch((error) => pushSpriteMessage({ text: formatActionError(error), tone: "worry" }));
-    } else if (sAct === "tour-next" || sAct === "tour-skip") {
-      if (state.sprite.tour) { state.sprite.tour.index += 1; void showSpriteTourStop(); }
-    } else if (sAct === "tour-end") {
-      endSpriteTour();
     } else if (sAct === "toggle") {
       toggleSpriteAssistant();
     } else if (sAct === "open") {
@@ -817,8 +823,6 @@ export function createSpriteController({
       });
       return true;
     }
-    const cardAction = e.target.closest("[data-sprite-card-action]");
-    if (cardAction) { void actOnSpriteCard(cardAction.dataset.spriteCardId, cardAction.dataset.spriteCardAction); return true; }
     const answerAction = e.target.closest("[data-sprite-answer-action], [data-sprite-clarify-topic]");
     if (answerAction && !state.sprite.busy) {
       const message = state.sprite.messages.find((entry) => entry.id === (answerAction.dataset.spriteAnswerId || answerAction.dataset.spriteClarifyId));
@@ -1287,47 +1291,6 @@ export function createSpriteController({
     }
   }
 
-  function openSpriteCards(topicId, type) {
-    const topic = findOverviewTopicById(topicId);
-    state.sprite.cards = (topic?.assistantSignals?.cards || []).filter((card) => !type || card.type === type);
-    state.sprite.continueDrafts = {};
-    state.sprite.scopedTopicId = topicId || "";
-    state.sprite.scopedTopicName = topic?.name || "";
-    toggleSpriteAssistant({ open: true });
-  }
-
-  async function actOnSpriteCard(cardId, type) {
-    if (state.sprite.busy) return;
-    const card = state.sprite.cards.find((entry) => entry.id === cardId)
-      || [...(state.missionOverview?.domains?.flatMap((d) => d.topics || []).flatMap((tp) => tp.assistantSignals?.cards || []) || []),
-        ...(state.missionOverview?.assistantInbox?.cards || [])].find((entry) => entry.id === cardId);
-    if (!card) return;
-    if (type === "pin") { await pinThreadAsTicket(card.threadId); return; }
-    if (type === "continue") {
-      if (!state.sprite.cards.some((entry) => entry.id === cardId)) state.sprite.cards = [card];
-      renderSpriteAssistantMount();
-      return;
-    }
-    const input = [...(getDoc()?.querySelectorAll?.("[data-sprite-continue-message]") || [])].find((entry) => entry.dataset.spriteContinueMessage === cardId);
-    const message = type === "send_continue" ? (input?.value ?? state.sprite.continueDrafts?.[cardId] ?? "").trim() : undefined;
-    if (type === "send_continue" && !message) return;
-    state.sprite.busy = true;
-    renderSpriteAssistantMount();
-    try {
-      const result = await apiPost(`/api/assistant/cards/${encodeURIComponent(cardId)}/action`, {
-        type: type === "send_continue" ? "continue" : type,
-        ...(type === "snooze" ? { until: spriteTomorrowAtEight() } : {}), ...(message ? { message } : {}),
-      });
-      state.sprite.cards = state.sprite.cards.filter((entry) => entry.id !== cardId);
-      const ack = { done: "好，记为完成", park: "先搁着，有新动静再说", snooze: "明早 8 点再提醒你", dismiss: card.ticketId ? "工单已放弃" : "这条以后不再提醒",
-        send_continue: "已发回原工位接着做", retry: "已重新唤起定时任务" }[type];
-      if (ack) getTycoon3d?.()?.spriteSay?.(t(ack), { proactive: false });
-      if (type === "harvest" && result.threadId) await selectThread(result.threadId);
-      void loadMissionOverview({ trigger: "assistant-action" });
-    } catch (error) { pushSpriteMessage({ text: formatActionError(error), tone: "worry" }); }
-    finally { state.sprite.busy = false; renderSpriteAssistantMount(); }
-  }
-
   async function pinThreadAsTicket(threadId) {
     if (!threadId || state.sprite.busy) return;
     state.sprite.busy = true;
@@ -1337,7 +1300,6 @@ export function createSpriteController({
       const criteria = ticket.criteria?.length ? `\n${ticket.criteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}` : "";
       pushSpriteMessage({ text: `${t("已钉成任务：{title}", { title: ticket.title })}${ticket.goal ? `\n${t("目标")}：${ticket.goal}` : ""}${criteria}`,
         actions: [{ label: t("改验收：{title}", { title: ticket.title.slice(0, 6) }), type: "ticket_edit", payload: { ticketId: ticket.id } }] });
-      state.sprite.cards = state.sprite.cards.map((c) => c.threadId === threadId ? { ...c, ticketId: ticket.id, goal: ticket.goal, criteria: ticket.criteria } : c);
       showToastBanner(t("已钉成任务：{title}", { title: ticket.title }));
       await refreshTasks();
       void loadMissionOverview({ trigger: "assistant-action" });
@@ -1357,54 +1319,7 @@ export function createSpriteController({
     void loadMissionOverview({ trigger: "assistant-action" });
   }
 
-  async function maybeStartSpriteTour() {
-    if (!state.missionOverview || spriteTourPending || spriteParkVisible || getDoc()?.hidden) return;
-    spriteParkVisible = true;
-    const now = new Date();
-    let previous = null;
-    try { previous = localStorage.getItem(SPRITE_LAST_SEEN_KEY); localStorage.setItem(SPRITE_LAST_SEEN_KEY, now.toISOString()); } catch {}
-    const previousAt = new Date(previous || 0);
-    const firstToday = previousAt.toDateString() !== now.toDateString();
-    if (!firstToday && now - previousAt < 2 * 3600_000) return;
-    spriteTourPending = true;
-    try {
-      const tour = await apiGet(`/api/assistant/tour${previous && now - previousAt >= 2 * 3600_000 ? `?since=${encodeURIComponent(previous)}` : ""}`);
-      if (!spriteParkVisible) return;
-      if (!tour.stops?.length) {
-        const brief = buildSpriteOpeningBriefing(state.missionOverview, state.threads);
-        getTycoon3d?.()?.spriteSay?.(brief.text, { proactive: true });
-        return;
-      }
-      state.sprite.tour = { stops: tour.stops, index: 0 };
-      await showSpriteTourStop();
-    } catch (error) {
-      if (!isDemoMode()) pushSpriteMessage({ text: t("巡园暂时不可用：{error}", { error: formatActionError(error) }) });
-    } finally { spriteTourPending = false; }
-  }
-
-  async function showSpriteTourStop() {
-    const tour = state.sprite.tour;
-    const stop = tour?.stops[tour.index];
-    if (!stop) { endSpriteTour(); return; }
-    openSpriteCards(stop.topicId);
-    state.sprite.cards = stop.cards || [];
-    if (!stop.topicId) state.sprite.scopedTopicName = stop.topicTitle || "";
-    renderSpriteAssistantMount();
-    const t3d = getTycoon3d?.();
-    if (stop.topicId) void t3d?.spriteVisit?.(stop.topicId, { bubble: stop.bubble });
-    else t3d?.spriteSay?.(stop.bubble, { proactive: true });
-  }
-
-  function endSpriteTour() {
-    state.sprite.tour = null;
-    state.sprite.cards = [];
-    renderSpriteAssistantMount();
-  }
-
   function noteSpriteParkLeave() {
-    if (!spriteParkVisible) return;
-    spriteParkVisible = false;
-    try { localStorage.setItem(SPRITE_LAST_SEEN_KEY, new Date().toISOString()); } catch {}
     getTycoon3d?.()?.setUserBusy?.(false);
   }
 
@@ -1412,7 +1327,31 @@ export function createSpriteController({
     const payload = action.payload || {};
     if (action.type === "focus") { focusSpriteTopic(payload.topicId); return; }
     if (action.type === "open_thread") { await selectThread(payload.threadId); return; }
-    if (action.type === "card_action") { await actOnSpriteCard(payload.cardId, payload.action); return; }
+    if (action.type === "card_action") {
+      const allCards = [
+        ...(state.missionOverview?.domains?.flatMap((d) => d.topics || []).flatMap((tp) => tp.assistantSignals?.cards || []) || []),
+        ...(state.missionOverview?.assistantInbox?.cards || []),
+      ];
+      const card = allCards.find((entry) => entry.id === payload.cardId);
+      if (payload.action === "continue" && card?.threadId) {
+        phone.exitSpriteOverlayForNavigation();
+        await selectThread(card.threadId, { focusSidebar: true });
+        return;
+      }
+      const result = await apiPost(`/api/assistant/cards/${encodeURIComponent(payload.cardId)}/action`, {
+        type: payload.action,
+        ...(payload.action === "snooze" ? { until: spriteTomorrowAtEight() } : {}),
+      });
+      if (payload.action === "harvest") {
+        const targetThreadId = result?.threadId || card?.threadId;
+        if (targetThreadId) {
+          phone.exitSpriteOverlayForNavigation();
+          await selectThread(targetThreadId, { focusSidebar: true });
+        }
+      }
+      void loadMissionOverview({ trigger: "assistant-action" });
+      return;
+    }
     if (action.type === "ticket_edit") { await editSpriteTicketCriteria(payload.ticketId); return; }
     if (action.type === "clarify_pick") {
       await apiPost("/api/assistant/profile/aliases", { alias: payload.alias, topicId: payload.topicId });
@@ -1514,11 +1453,21 @@ export function createSpriteController({
     await requestSpriteAnswer(text);
   }
 
+  function stopSpriteParkPopoverAudio() {
+    if (shouldPreserveSpriteAudioOutsidePark(state.sprite)) return false;
+    if (state.sprite.recording || state.sprite.handsFree) {
+      void audio.stopSpriteMic({ submit: false, stopHandsFree: true });
+    }
+    audio.stopSpriteSpeech();
+    return true;
+  }
+
   return {
     transitionPhonePhase: phone.transitionPhonePhase,
     setSpriteViewMode: phone.setSpriteViewMode,
     bindFullscreenEvents: phone.bindFullscreenEvents,
     stopSpriteSpeech: audio.stopSpriteSpeech,
+    stopSpriteParkPopoverAudio,
     enterSpriteFullscreen: phone.enterSpriteFullscreen,
     exitSpriteFullscreen: phone.exitSpriteFullscreen,
     exitSpriteOverlayForNavigation: phone.exitSpriteOverlayForNavigation,
@@ -1530,9 +1479,7 @@ export function createSpriteController({
     handleSpriteDelegatedClick,
     handleSpriteDelegatedChange,
     toggleSpriteAssistant,
-    openSpriteCards,
     pinThreadAsTicket,
-    maybeStartSpriteTour,
     noteSpriteParkLeave,
     sendSpritePhoneTurn: phone.sendSpritePhoneTurn,
     handleSpriteCommand,

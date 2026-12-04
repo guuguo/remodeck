@@ -17,6 +17,8 @@ const SEVEN_DAYS_MS = 7 * 24 * 3600 * 1000;
 const CLAUDE_LOOKBACK_MS = SEVEN_DAYS_MS;
 const CLAUDE_PLAN_WEEKLY_MAX_AGE_MS = 24 * 3600 * 1000;
 const CLAUDE_PLAN_STALE_DETAIL_AGE_MS = 2 * 3600 * 1000;
+const ANTIGRAVITY_CACHE_STALE_AGE_SEC = 2 * 3600;
+const ANTIGRAVITY_DAEMON_TIMEOUT_MS = 8_000;
 
 const MONTH_NAMES = Object.freeze({
   jan: 1,
@@ -218,6 +220,8 @@ function formatPlanLabel(rawPlan) {
     grokpro: "Grok Pro",
     supergrok: "SuperGrok",
     gateway: "API Gateway",
+    "google ai ultra": "AI Ultra",
+    "google ai pro": "AI Pro",
   };
   return map[clean.toLowerCase()] || clean;
 }
@@ -409,6 +413,7 @@ export class QuotaService {
   #grokAppDir;
   #codexQuotaReader;
   #claudeQuotaReader;
+  #antigravityDaemonReader;
   #ttlMs;
   #nowFn;
   #cache = null;
@@ -421,6 +426,7 @@ export class QuotaService {
     grokAppDir = "",
     codexQuotaReader = null,
     claudeQuotaReader = null,
+    antigravityDaemonReader = null,
     ttlMs = 30_000,
     nowFn = () => Date.now(),
   } = {}) {
@@ -430,6 +436,7 @@ export class QuotaService {
     this.#grokAppDir = resolve(grokAppDir || join(this.#homeDir, "Library", "Application Support", "com.grokapp.grok-app"));
     this.#codexQuotaReader = codexQuotaReader;
     this.#claudeQuotaReader = claudeQuotaReader;
+    this.#antigravityDaemonReader = antigravityDaemonReader;
     this.#ttlMs = Math.max(0, Number(ttlMs) || 30_000);
     this.#nowFn = nowFn;
   }
@@ -505,6 +512,7 @@ export class QuotaService {
       claudeMetaByKey,
       desktopClaimedByCliDir,
       antigravityCache: undefined,
+      antigravityDaemon: undefined,
       grokBillingCache: undefined,
     };
 
@@ -578,12 +586,179 @@ export class QuotaService {
     return null;
   }
 
-  async #collectAntigravity(profile, base, ctx) {
-    if (ctx.antigravityCache === undefined) {
-      ctx.antigravityCache = await this.#loadAntigravityQuotaCache();
+  async #callAntigravityHubRpc(port, csrfToken, method) {
+    try {
+      const res = await fetch(
+        `http://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/${method}`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-codeium-csrf-token": csrfToken,
+          },
+          body: JSON.stringify({ metadata: { ideName: "antigravity", extensionName: "antigravity", locale: "en" } }),
+          signal: AbortSignal.timeout(ANTIGRAVITY_DAEMON_TIMEOUT_MS),
+        },
+      );
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
     }
-    const cache = ctx.antigravityCache;
-    if (!cache) {
+  }
+
+  async #loadAntigravityDaemonStatus() {
+    if (typeof this.#antigravityDaemonReader === "function") {
+      return this.#antigravityDaemonReader();
+    }
+    const daemonDir = join(this.#homeDir, ".gemini", "antigravity", "daemon");
+    const files = await readdir(daemonDir).catch(() => []);
+    const candidates = [];
+    for (const name of files) {
+      if (!name.startsWith("hub_") || !name.endsWith(".json")) continue;
+      const full = join(daemonDir, name);
+      const st = await stat(full).catch(() => null);
+      if (st?.isFile()) candidates.push({ path: full, mtimeMs: st.mtimeMs });
+    }
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const cand of candidates.slice(0, 3)) {
+      const hub = await readJsonSafe(cand.path);
+      const port = Number(hub?.httpPort);
+      const csrfToken = String(hub?.csrfToken || "").trim();
+      if (!Number.isInteger(port) || port <= 0 || !csrfToken) continue;
+      const [quotaData, statusData] = await Promise.all([
+        this.#callAntigravityHubRpc(port, csrfToken, "RetrieveUserQuotaSummary"),
+        this.#callAntigravityHubRpc(port, csrfToken, "GetUserStatus"),
+      ]);
+      const quotaSummary = quotaData?.response?.groups ? quotaData.response : null;
+      const userStatus = statusData?.userStatus?.cascadeModelConfigData?.clientModelConfigs
+        ? statusData.userStatus
+        : null;
+      if (quotaSummary || userStatus) {
+        return {
+          quotaSummary,
+          userStatus,
+          observedAtSec: Math.floor(this.#nowFn() / 1000),
+        };
+      }
+    }
+    return null;
+  }
+
+  #parseQuotaSummaryGroups(groups, nowSec, { staleDetail = "" } = {}) {
+    const out = [];
+    for (const group of Array.isArray(groups) ? groups : []) {
+      for (const b of Array.isArray(group?.buckets) ? group.buckets : []) {
+        const id = String(b.bucketId || b.displayName || "").trim();
+        const resetsAt = toTimestampSec(b.resetTime, null);
+        const expired = resetsAt !== null && resetsAt <= nowSec;
+        const remainingPercent = expired ? 100 : clampPercent(Number(b.remainingFraction) * 100);
+        const usedPercent = remainingPercent !== null ? Math.max(0, 100 - remainingPercent) : null;
+        out.push({
+          id,
+          windowKind: formatAntigravityWindowKind(b),
+          label: formatAntigravityBucketLabel(b),
+          remainingPercent,
+          usedPercent,
+          resetsAt: expired ? null : resetsAt,
+          detail: expired ? "周期已重置" : staleDetail,
+        });
+      }
+    }
+    return out;
+  }
+
+  #extractAntigravityDaemonBuckets(userStatus, nowSec) {
+    const configs = Array.isArray(userStatus?.cascadeModelConfigData?.clientModelConfigs)
+      ? userStatus.cascadeModelConfigData.clientModelConfigs
+      : [];
+    const pickGroupMin = (predicate) => {
+      let picked = null;
+      for (const cfg of configs) {
+        const q = cfg?.quotaInfo;
+        if (!q || q.remainingFraction === undefined || q.remainingFraction === null) continue;
+        const frac = Number(q.remainingFraction);
+        if (!Number.isFinite(frac)) continue;
+        if (!predicate(cfg)) continue;
+        if (!picked || frac < picked.frac) {
+          picked = { frac, resetTime: q.resetTime };
+        }
+      }
+      return picked;
+    };
+
+    const geminiPick = pickGroupMin((cfg) => {
+      const label = String(cfg?.label || "");
+      return /gemini|orchestrator/i.test(label) && !/claude|gpt/i.test(label);
+    });
+    const thirdPartyPick = pickGroupMin((cfg) => {
+      const label = String(cfg?.label || "");
+      return /claude|gpt|opus|sonnet/i.test(label);
+    });
+
+    const buckets = [];
+    for (const [prefix, pick] of [["gemini", geminiPick], ["3p", thirdPartyPick]]) {
+      if (!pick) continue;
+      const resetsAt = toTimestampSec(pick.resetTime, null);
+      const expired = resetsAt !== null && resetsAt <= nowSec;
+      const isWeekly = !expired && resetsAt !== null && (resetsAt - nowSec) > 24 * 3600;
+      const id = `${prefix}-${isWeekly ? "weekly" : "5h"}`;
+      const remainingPercent = expired ? 100 : clampPercent(pick.frac * 100);
+      const usedPercent = remainingPercent !== null ? Math.max(0, 100 - remainingPercent) : null;
+      buckets.push({
+        id,
+        windowKind: formatAntigravityWindowKind({ bucketId: id }),
+        label: formatAntigravityBucketLabel({ bucketId: id }),
+        remainingPercent,
+        usedPercent,
+        resetsAt: expired ? null : resetsAt,
+        detail: expired ? "周期已重置" : "",
+      });
+    }
+    return buckets;
+  }
+
+  async #collectAntigravity(profile, base, ctx) {
+    const daemon = ctx.antigravityDaemon === undefined
+      ? (ctx.antigravityDaemon = await this.#loadAntigravityDaemonStatus())
+      : ctx.antigravityDaemon;
+
+    const daemonUser = daemon?.userStatus || null;
+    const daemonSummaryGroups = Array.isArray(daemon?.quotaSummary?.groups) ? daemon.quotaSummary.groups : null;
+
+    // Prefer live Antigravity daemon data directly without touching Cockpit cache.
+    if (daemonSummaryGroups) {
+      const buckets = this.#parseQuotaSummaryGroups(daemonSummaryGroups, ctx.nowSec);
+      const email = String(daemonUser?.email || ctx.agyAccounts[0]?.email || "").trim();
+      const matchedAcct = ctx.agyAccounts.find((a) => String(a.email || "").toLowerCase() === email.toLowerCase()) || ctx.agyAccounts[0];
+      const geminiBuckets = buckets.filter((b) => b.id.startsWith("gemini-"));
+      const primary = pickLowestRemainingBucket(geminiBuckets.length ? geminiBuckets : buckets);
+      const statusTone = statusToneFromPercent(primary?.remainingPercent);
+      const summaryText = primary?.remainingPercent !== null && primary?.remainingPercent !== undefined
+        ? (primary.remainingPercent <= 0 ? "耗尽" : `余 ${primary.remainingPercent}%`)
+        : "";
+      const daemonPlan = daemonUser?.userTier?.name || daemonUser?.planStatus?.planInfo?.planName || "";
+
+      return {
+        ...base,
+        planLabel: formatPlanLabel(matchedAcct?.plan_type || daemonPlan) || (profile.profileType === "cli" ? "CLI" : "桌面端"),
+        accountLabel: email || base.accountLabel,
+        statusTone,
+        primary,
+        buckets,
+        windows: buildQuotaWindows(buckets),
+        summaryText,
+        updatedAt: daemon.observedAtSec || ctx.nowSec,
+        source: "daemon",
+      };
+    }
+
+    const cache = ctx.antigravityCache === undefined
+      ? (ctx.antigravityCache = await this.#loadAntigravityQuotaCache())
+      : ctx.antigravityCache;
+
+    if (!cache && !daemon) {
       const acct = ctx.agyAccounts[0];
       return {
         ...base,
@@ -592,30 +767,40 @@ export class QuotaService {
       };
     }
 
-    const { parsed, mtimeSec } = cache;
-    const email = String(parsed.email || ctx.agyAccounts[0]?.email || "").trim();
+    const daemonEmail = String(daemonUser?.email || "").trim();
+    const cacheParsed = cache?.parsed || null;
+    const cacheEmail = String(cacheParsed?.email || "").trim();
+    const canMergeCache = Boolean(
+      cacheParsed
+      && (!daemonEmail || !cacheEmail || daemonEmail.toLowerCase() === cacheEmail.toLowerCase()),
+    );
+
+    const email = daemonEmail || cacheEmail || String(ctx.agyAccounts[0]?.email || "").trim();
     const matchedAcct = ctx.agyAccounts.find((a) => String(a.email || "").toLowerCase() === email.toLowerCase()) || ctx.agyAccounts[0];
-    const groups = Array.isArray(parsed.payload?.quota_summary?.groups) ? parsed.payload.quota_summary.groups : [];
-    const buckets = [];
-    for (const group of groups) {
-      for (const b of Array.isArray(group?.buckets) ? group.buckets : []) {
-        const id = String(b.bucketId || b.displayName || "").trim();
-        const resetsAt = toTimestampSec(b.resetTime, null);
-        const expired = resetsAt !== null && resetsAt <= ctx.nowSec;
-        const remainingPercent = expired ? 100 : clampPercent(Number(b.remainingFraction) * 100);
-        const usedPercent = remainingPercent !== null ? Math.max(0, 100 - remainingPercent) : null;
-        buckets.push({
-          id,
-          windowKind: formatAntigravityWindowKind(b),
-          label: formatAntigravityBucketLabel(b),
-          remainingPercent,
-          usedPercent,
-          resetsAt: expired ? null : resetsAt,
-          detail: expired ? "周期已重置" : "",
-        });
+
+    const cacheUpdatedAt = cache
+      ? (toTimestampSec(cacheParsed?.updatedAt, cache.mtimeSec) || cache.mtimeSec)
+      : null;
+    const cacheStale = cacheUpdatedAt !== null && (ctx.nowSec - cacheUpdatedAt) >= ANTIGRAVITY_CACHE_STALE_AGE_SEC;
+
+    const bucketMap = new Map();
+    if (canMergeCache) {
+      const cacheBuckets = this.#parseQuotaSummaryGroups(
+        cacheParsed.payload?.quota_summary?.groups,
+        ctx.nowSec,
+        { staleDetail: cacheStale ? "Cockpit 缓存旧" : "" },
+      );
+      for (const b of cacheBuckets) {
+        bucketMap.set(b.id, b);
       }
     }
 
+    const daemonBuckets = daemonUser ? this.#extractAntigravityDaemonBuckets(daemonUser, ctx.nowSec) : [];
+    for (const db of daemonBuckets) {
+      bucketMap.set(db.id, db);
+    }
+
+    const buckets = Array.from(bucketMap.values());
     const geminiBuckets = buckets.filter((b) => b.id.startsWith("gemini-"));
     const primary = pickLowestRemainingBucket(geminiBuckets.length ? geminiBuckets : buckets);
     const statusTone = statusToneFromPercent(primary?.remainingPercent);
@@ -623,17 +808,24 @@ export class QuotaService {
       ? (primary.remainingPercent <= 0 ? "耗尽" : `余 ${primary.remainingPercent}%`)
       : "";
 
+    const daemonPlan = daemonUser?.userTier?.name || daemonUser?.planStatus?.planInfo?.planName || "";
+    const source = daemonBuckets.length && canMergeCache
+      ? "daemon+cockpit-cache"
+      : (daemonBuckets.length ? "daemon" : "cockpit-cache");
+
     return {
       ...base,
-      planLabel: formatPlanLabel(matchedAcct?.plan_type) || (profile.profileType === "cli" ? "CLI" : "桌面端"),
+      planLabel: formatPlanLabel(matchedAcct?.plan_type || daemonPlan) || (profile.profileType === "cli" ? "CLI" : "桌面端"),
       accountLabel: email || base.accountLabel,
       statusTone,
       primary,
       buckets,
       windows: buildQuotaWindows(buckets),
       summaryText,
-      updatedAt: toTimestampSec(parsed.updatedAt, mtimeSec) || mtimeSec,
-      source: "cockpit-cache",
+      updatedAt: daemonBuckets.length
+        ? (daemon.observedAtSec || ctx.nowSec)
+        : (cacheUpdatedAt || ctx.nowSec),
+      source,
     };
   }
 
