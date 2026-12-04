@@ -3,8 +3,8 @@
 <h1 align="center">RemoDeck</h1>
 
 <p align="center">
-  <strong>把 Codex、Claude Code、Antigravity、Grok、Qoder 和 ZCode 收进一个桌面 + 手机遥控台</strong>（原 Agent Control）<br />
-  出门扫码实时看进度、批权限、打断纠偏、排队派活，不改动原工具的任何配置与数据库。
+  <strong>用一个超省内存的轻量桌面端，取代一堆重型 AI 客户端</strong>（原 Agent Control）<br />
+  轻松多开 Codex / Claude Code / Antigravity / Grok / Qoder / ZCode · 随时换 Agent 接力续跑 · 自动记忆与树状任务整理 · 手机扫码远程控制
 </p>
 
 <p align="center">
@@ -20,8 +20,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/tutorial/00-demo-overview.gif" alt="Agent Control 14 秒功能总览动图：3D 梦工厂、多账号控制台、5 秒扫码手机远程与免提语音审批" width="760" /><br />
-  <sub>14 秒总览：3D 梦工厂 · 多账号只读看板 · 5 秒扫码手机操控 · 开车免提语音审批</sub>
+  <img src="docs/tutorial/00-demo-overview.gif" alt="RemoDeck 15 秒痛点总览动图：取代多开重型 App 更省内存、轻松多开并行、随意换 Agent 接力续跑、自动记忆与树状任务整理" width="760" /><br />
+  <sub>15 秒总览：取代多开重型 App 更省内存 · 轻松多开 Agent · 随意换 Agent 接力续跑 · 自动记忆与树状任务整理</sub>
 </p>
 
 > [!IMPORTANT]
@@ -34,11 +34,11 @@
 
 ## 🔄 为什么用 RemoDeck？
 
-| 日常方案 | 多引擎支持 | 多账号 Codex 额度 | 手机远程与语音控制 | 上手与桌面体验 |
-| --- | :---: | :---: | :---: | --- |
-| 多开 IDE / 终端窗口 | ❌ 各自独立窗口 | ❌ 靠终端盲猜 | ❌ 人离开电脑就断联 | 内存占用高 |
-| 单引擎 Bot / 网页桥接 | ❌ 通常仅单一模型 | ❌ | ⚠️ 需手动配 Bot / Tailscale | ❌ 仅网页或无头服务 |
-| **RemoDeck** | ✅ **Codex + Claude + Antigravity + Grok + Qoder + ZCode** | ✅ **自动识别并标注账号归属** | ✅ **5 秒扫码手机端 + 开车免提语音审批** | ✅ **3D 梦工厂 + macOS / Linux / Windows 客户端** |
+| 日常方案 | 内存与多开体验 | 跨 Agent 接力与记忆 | 多账号额度 | 手机远程 |
+| --- | --- | --- | :---: | :---: |
+| 多开 IDE / 终端窗口 | ❌ 内存爆表，窗口乱切 | ❌ 上下文各顾各，换工具重头来 | ❌ 靠终端盲猜 | ❌ 离开电脑就断联 |
+| 单引擎 Bot / 网页桥接 | ❌ 通常仅单一模型 | ❌ 无跨引擎共享记忆与任务树 | ❌ | ⚠️ 需手动配 Bot / Tailscale |
+| **RemoDeck** | ✅ **一个轻量面板取代多个 App，重度多开极省内存** | ✅ **随意换 Agent 接力续跑 + 自动记忆与树状任务整理** | ✅ **Codex 等多账号自动识别** | ✅ **5 秒扫码手机控制** |
 
 ---
 
@@ -71,19 +71,20 @@ npm start
 
 ---
 
-## 📸 核心界面与场景
+## 📸 核心能力与界面
 
-### 1. 3D 梦工厂总控台（全局实时看板 + 自然语言重排）
-<p align="center">
-  <img src="docs/tutorial/10-dream-factory-3d.png" alt="Agent Control 3D 梦工厂总控台" width="760" />
-</p>
+### 1. 一个桌面取代多个重型 App · 轻松多开，超级省内存
+不用同时开着三四个 Electron IDE 和一堆终端吃光内存。RemoDeck 用一个轻量原生客户端（macOS / Linux / Windows）接管 **Codex、Claude Code、Antigravity、Grok、Qoder、ZCode**，按项目聚合所有并发会话，多个 Agent 同时开工也清晰不卡。
 
-### 2. 桌面端主控制台（多引擎、多账号额度与实时监控）
-<p align="center">
-  <img src="docs/tutorial/01-desktop-console.png" alt="Agent Control 桌面端主控制台" width="760" />
-</p>
+### 2. 随意换 Agent 接力续跑 · 额度不够或想换模型随时切
+一个任务做到一半某个模型额度耗尽、或卡住想换另一种思路？直接在当前任务里切换到另一个 Agent / 账号继续推进，不需要重新铺垫长上下文。配合**多账号 Codex 额度自动识别**，哪个号还剩多少额度一眼看清。
 
-### 3. 手机端远程监控、代码 Diff 与排队派活
+### 3. 自动记忆与树状任务整理（Cross-Engine Memory & Task Tree）
+- **自动共享记忆**：已验证结论、方案决策、发布台账自动沉淀到本地记忆库，跨 Codex / Claude Code / Antigravity 互通。
+- **树状任务拆解**：长任务自动按父子任务树跟踪进度、日志与完结状态，隔天或换 Agent 也能无缝接上。
+
+### 4. 手机端远程监控、代码 Diff 与排队派活
+出门扫码即可看实时输出、代码 Diff、批复权限、打断跑偏任务或排队发下一条指令。
 <table>
   <tr>
     <td align="center" width="50%"><strong>手机端 · 项目总控与多端实时监控</strong></td>
@@ -96,24 +97,23 @@ npm start
 </table>
 
 <details>
-<summary><strong>更多界面与深度能力（免提语音总控 · 手机扫码隧道 · 执行统计与自动更新）</strong></summary>
+<summary><strong>更多扩展功能与可选实验视图（手机隧道 · 执行统计 · 3D 看板 · 免提语音）</strong></summary>
 
 <table>
   <tr>
-    <td align="center" width="33%"><strong>🚗 开车 / 免提语音总控</strong></td>
     <td align="center" width="33%"><strong>📱 一键免费隧道与固定链接</strong></td>
     <td align="center" width="33%"><strong>🔄 一键更新与桌面 App 同步</strong></td>
+    <td align="center" width="33%"><strong>🏭 3D 工位看板（可选视图）</strong></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/tutorial/08-voice-copilot-modal.png" alt="开车免提语音通话总控弹窗" width="260" /></td>
     <td align="center"><img src="docs/tutorial/03-tunnel-qr-ready.png" alt="手机远程配对与隧道方案弹窗" width="260" /></td>
     <td align="center"><img src="docs/tutorial/09-update-modal.png" alt="版本与自动更新及桌面 App 壳子同步" width="260" /></td>
+    <td align="center"><img src="docs/tutorial/10-dream-factory-3d.png" alt="3D 梦工厂可选视图" width="260" /></td>
   </tr>
 </table>
 
-- **可选低延迟语音路由模型**：不是所有人都有 Gemini / Antigravity，语音弹窗顶部支持直接切换后端模型——自动优选或手动选用 **Claude Sonnet（低思考）**、**GPT-6.1 Terra（低思考）**、**Antigravity Hydrogen / Flash**、**Grok**。所有非空语音内容均交由所选模型理解意图、定位目标并决定操作；模型不可用时明确报错，不回退到关键词规则。
-- **跨平台语音收发**：macOS 优先使用本地 `mlx-whisper` 离线识别与 `edge-tts` / `say` 播报；未装本地 Whisper 时可回退为浏览器语音识别。播放只使用服务端生成的音频，不再调用手机或浏览器本机 TTS；没有可播放音频时保留文字并标记未播报（也可随时点击键盘图标打字调度）。
 - **Agent 实时监控与执行统计（`execution-stats.json`）**：展开 **Agent 实时监控** 可按 Agent、模型、思考强度汇总成功轮次的中位/P90耗时、首输出、协议 Token 均值和工具次数，并查看最近 30 轮明细。支持 24 小时、7 天、30 天及全部记录筛选。数据从启用后的新轮次开始记录，最多保留 5000 轮，独立保存在数据目录的 `execution-stats.json`，不保存指令或回复正文。耗时含工具和审批等待，不含排队；`/goal` 续跑按轮记录。估算、部分上报、未上报分别标注，不混入协议 Token 均值；跨服务重启未收到终态的轮次标为“结束状态未记录”，不计入成功耗时。
+- **可选实验功能（3D 看板 & 语音总控）**：内置 Three.js 3D 实时工位看板及开车/免提语音通话弹窗（VAD 断句 + `mlx-whisper` / `edge-tts`，支持切换 Claude / GPT / Antigravity / Grok 路由），作为日常桌面控制台之外的可选辅助视图。
 
 </details>
 
@@ -121,10 +121,10 @@ npm start
 
 ## ✨ 装完怎么用？
 
-1. **打开即用**：安装完成后自动打开控制台（macOS 会在「应用程序」生成 **Agent Control** 独立桌面应用，也可浏览器访问 `http://127.0.0.1:43310`）。
-2. **电脑端统一管理**：左侧按项目查看所有运行中或历史会话，点进去即可续发消息、切换模型、设置 `/goal` 自动推进或批量归档；多账号（如多个 Codex 账号）自动标注归属与额度。
-3. **5 秒手机扫码远程看**：点页面右上角 **「手机远程」** 生成二维码，手机扫码即可随时看输出、批权限、打断或排队派活。👉 [查看手机扫码图文教程](教程.md) · [固定链接与容器部署全指南](docs/remote-deploy.md)
-4. **🚗 开车 / 免提语音总控**：点击顶部 **「通话」** 按钮开启免提语音（支持屏幕常亮、VAD 自动断句、说话打断、后台任务完成/待审批自动语音提醒与口头批准/拒绝）。
+1. **一个桌面代替多个客户端**：安装完成后自动打开控制台（macOS 会在「应用程序」生成独立桌面应用，也可浏览器访问 `http://127.0.0.1:43310`），不用再开一堆吃内存的 IDE/终端。
+2. **轻松多开 + 随意换 Agent 续跑**：左侧按项目一键同时启动多路会话（Codex / Claude Code / Antigravity / Grok / Qoder / ZCode），额度满或想换模型时直接切 Agent 接力续跑，多账号自动标注归属与余量。
+3. **自动记忆与树状任务整理**：支持跨引擎共享记忆与树状任务拆解追踪，长任务自动沉淀结论和进度，重启或换人/换 Agent 接着干不断线。
+4. **5 秒手机扫码远程看**：点页面右上角 **「手机远程」** 生成二维码，手机扫码即可随时看输出、批权限、打断或排队派活。👉 [查看手机扫码图文教程](教程.md) · [固定链接与容器部署全指南](docs/remote-deploy.md)
 5. **🔄 自动检测与跨端一键更新**：支持定期检查远端提交、闲时自动平滑重启，并在更新时按源码指纹联动更新 **macOS / Windows / Linux** 桌面 App 壳子（也可执行 `npm run version:bump` 统一维护服务与 UI 版本）。
 
 ### 手机远程方案怎么选？（装完随时可换）

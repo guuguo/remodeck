@@ -3,8 +3,8 @@
 <h1 align="center">RemoDeck</h1>
 
 <p align="center">
-  <strong>Self-hosted desktop &amp; mobile remote control console for Codex, Claude Code, Antigravity, Grok, Qoder, and ZCode</strong> <em>(formerly Agent Control)</em>.<br />
-  Monitor live progress in a 2D board or 3D Dream Factory view, approve tool permissions by tap or voice, track multi-account quotas, and queue follow-ups from any browser.
+  <strong>Replace multiple heavy AI clients with one ultra-lightweight desktop console</strong> <em>(formerly Agent Control)</em>.<br />
+  Spin up parallel Codex, Claude Code, Antigravity, Grok, Qoder, and ZCode agents effortlessly · Switch agents mid-task without losing context · Built-in shared memory &amp; task tree · 5s QR mobile control.
 </p>
 
 <p align="center">
@@ -21,8 +21,8 @@
 > **Remote Access**: `$0` Cloudflare Quick Tunnel (default) · `$0` Tailscale Funnel · `$0` Named Tunnel · Self-hosted Docker / Sealos Relay
 
 <p align="center">
-  <img src="docs/tutorial/00-demo-overview-en.gif" alt="Agent Control 14s animated overview: 3D Dream Factory, Multi-Account Console, 5s QR Mobile Control, and Driving Voice Approvals" width="760" /><br />
-  <sub>14s overview: 3D Dream Factory · Multi-Account Console · 5s QR Mobile Control · Hands-Free Driving Voice Approvals</sub>
+  <img src="docs/tutorial/00-demo-overview-en.gif" alt="RemoDeck 15s overview: Replace heavy apps & save RAM, spin up parallel agents, switch agents mid-task, auto memory & task tree" width="760" /><br />
+  <sub>15s overview: Replace heavy apps &amp; save RAM · Parallel agents &amp; quotas · Switch agents mid-task · Auto memory &amp; task tree</sub>
 </p>
 
 > [!IMPORTANT]
@@ -35,29 +35,28 @@
 
 ## 🔄 Why RemoDeck?
 
-| Workflow | Multi-Engine Support | Multi-Account Codex Quotas | Remote & Voice Control | Setup & Desktop Experience |
-| --- | :---: | :---: | :---: | :---: |
-| Multiple IDE / Terminal Windows | ❌ Separate apps | ❌ Guess by terminal | ❌ Stuck at desk | High memory usage |
-| Single-Engine Bot / Web Bridges | ❌ Usually Codex or Claude only | ❌ | ⚠️ Manual bot / Tailscale setup | ❌ Web-only or headless |
-| **RemoDeck** | ✅ **Codex + Claude + Antigravity + Grok + Qoder + ZCode** | ✅ **Auto-detected & labeled** | ✅ **5s QR mobile UI + driving voice approvals** | ✅ **3D Dream Factory + macOS / Linux / Windows apps** |
+| Workflow | Memory &amp; Parallel Agents | Cross-Agent Handoff &amp; Memory | Multi-Account Quotas | Mobile Access |
+| --- | --- | --- | :---: | :---: |
+| Multiple IDE / Terminal Windows | ❌ Eats RAM fast, messy window switching | ❌ Siloed context when switching tools | ❌ Guess by terminal | ❌ Stuck at desk |
+| Single-Engine Bot / Web Bridges | ❌ Usually single engine only | ❌ No shared memory or task tree | ❌ | ⚠️ Manual bot / Tailscale setup |
+| **RemoDeck** | ✅ **One lightweight app for all parallel agents, huge RAM savings** | ✅ **Switch agents mid-task + auto memory &amp; task tree** | ✅ **Auto-detected &amp; labeled** | ✅ **5s QR mobile UI** |
 
 ---
 
-## 📸 Screenshots & Core Capabilities
+## 📸 Core Workflows &amp; Screenshots
 
-### 1. 3D Dream Factory · Live Workspace Overview & Natural-Language Reorg
-Watch every project and running coding agent on a real-time 3D isometric floor plan—see who is actively coding, idle, or waiting on permission at a glance, click any station to inspect or send follow-ups, and reorganize the room layout with natural language.
+### 1. Replace Multiple Heavy Apps · Spin Up Parallel Agents With Minimal RAM
+Stop burning gigabytes of memory running 4–5 Electron IDEs and terminal windows at once. RemoDeck consolidates **Codex, Claude Code, Antigravity, Grok, Qoder, and ZCode** into one native lightweight console (`macOS / Linux / Windows`), grouped by project so running multiple agents in parallel stays fast and effortless.
 <p align="center">
-  <img src="docs/tutorial/10-dream-factory-3d.png" alt="Agent Control 3D Dream Factory Control Room" width="760" />
+  <img src="docs/tutorial/01-desktop-console-en.png" alt="RemoDeck Desktop Console" width="760" />
 </p>
 
-### 2. Desktop Console · Multi-Engine, Multi-Account & Execution Stats
-Consolidate active and historical sessions by project workspace, pin key threads, switch models or reasoning effort (or hand off a thread to another agent), track per-account Codex quotas, and view real-time median / P90 latency, TTFT, and protocol token speed under **Agent Live Monitor**.
-<p align="center">
-  <img src="docs/tutorial/01-desktop-console-en.png" alt="Agent Control Desktop Console" width="760" />
-</p>
+### 2. Switch Agents Mid-Task + Built-In Memory &amp; Task Tree
+- **Seamless Agent Handoff**: Hit a quota limit on Codex or want a fresh angle from Claude Code / Antigravity? Switch engines or accounts right inside the same task without re-explaining everything from scratch.
+- **Auto Memory &amp; Hierarchical Task Tracking**: Verified facts, decisions, and parent/child task trees persist locally across sessions and engines—so heavy multi-day work never loses context.
+- **Per-Account Quota Clarity**: Multiple Codex and agent profiles are auto-discovered and labeled side by side with live execution stats under **Agent Live Monitor**.
 
-### 3. Mobile Browser · Live Monitor, Approvals & Queued Follow-Ups
+### 3. Mobile Browser · Live Monitor, Approvals &amp; Queued Follow-Ups
 Leave your desk without losing control—inspect code diffs, approve or deny tool calls, interrupt runaway turns, manage `/goal` auto-continue runs, and queue your next prompt from your phone.
 <table>
   <tr>
@@ -70,25 +69,25 @@ Leave your desk without losing control—inspect code diffs, approve or deny too
   </tr>
 </table>
 
-<details open>
-<summary><strong>More Core Features (Hands-Free Driving Voice Copilot · QR Remote Tunnel · Cross-Platform Auto-Update)</strong></summary>
+<details>
+<summary><strong>Additional Tools &amp; Optional Experimental Views (QR Tunnel · Auto-Update · 3D View · Voice)</strong></summary>
 
 <table>
   <tr>
-    <td align="center" width="33%"><strong>🚗 Hands-Free Driving Voice Copilot</strong></td>
     <td align="center" width="33%"><strong>📱 5-Second Zero-Config QR Tunnel</strong></td>
     <td align="center" width="33%"><strong>🔄 One-Click &amp; Idle Auto-Update</strong></td>
+    <td align="center" width="33%"><strong>🏭 3D Station View (Optional)</strong></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/tutorial/08-voice-copilot-modal.png" alt="Hands-Free Voice Copilot Modal" width="260" /></td>
     <td align="center"><img src="docs/tutorial/03-tunnel-qr-ready.png" alt="Mobile Remote Pairing and Tunnel Modal" width="260" /></td>
     <td align="center"><img src="docs/tutorial/09-update-modal.png" alt="Version Check and Auto-Update Modal" width="260" /></td>
+    <td align="center"><img src="docs/tutorial/10-dream-factory-3d.png" alt="Optional 3D Station View" width="260" /></td>
   </tr>
 </table>
 
-- **Hands-Free Voice Copilot (`Call`)**: Keeps the screen awake, detects speech boundaries with VAD + barge-in interruption, alerts you aloud when a background task finishes or needs permission, and lets you verbally approve or reject tool calls. Uses selectable low-latency routing models (**Claude Sonnet (low)**, **GPT-6.1 Terra (low)**, **Antigravity Hydrogen / Flash**, **Grok**)—no Gemini lock-in—with local `mlx-whisper` + `edge-tts` / `say` on macOS (plus browser STT fallback and server-generated audio playback).
-- **Execution Statistics (`execution-stats.json`)**: Summarizes successful turns over `24h`, `7d`, `30d`, or `All` by agent, model, and reasoning effort (median & P90 duration, first-token latency, protocol token averages, and tool counts, up to 5,000 turns). Prompt and response contents are never logged into stats.
-- **Desktop App Sync & Restart**: Checks upstream commits automatically or on demand, performs smooth idle restarts when nothing is running, and rebuilds/syncs native desktop wrappers on **macOS, Windows, and Linux** by source fingerprint.
+- **Execution Statistics (`execution-stats.json`)**: Summarizes successful turns over `24h`, `7d`, `30d`, or `All` by agent, model, and reasoning effort (median &amp; P90 duration, first-token latency, protocol token averages, and tool counts, up to 5,000 turns). Prompt and response contents are never logged into stats.
+- **Desktop App Sync &amp; Restart**: Checks upstream commits automatically or on demand, performs smooth idle restarts when nothing is running, and rebuilds/syncs native desktop wrappers on **macOS, Windows, and Linux** by source fingerprint.
+- **Optional Experimental Views (3D View &amp; Voice Copilot)**: Includes an optional Three.js 3D workstation map and hands-free VAD voice modal (`mlx-whisper` + `edge-tts` on macOS) alongside the primary lightweight desktop console.
 
 </details>
 
