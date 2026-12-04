@@ -294,6 +294,55 @@ test("CliMaintenanceManager reports honest failure when upgrade leaves active ve
   assert.match(after.codex.lastError, /多份安装路径遮蔽/);
 });
 
+for (const siblingNpm of [true, false]) {
+  test(`CliMaintenanceManager upgrades active npm prefix with ${siblingNpm ? "sibling" : "PATH"} npm`, async () => {
+    let version = "2.88.0";
+    const calls = [];
+    const prefix = "/custom/node prefix";
+    const executable = `${prefix}/bin/codebuddy`;
+    const npmBin = siblingNpm ? `${prefix}/bin/npm` : "/other/node/bin/npm";
+    const manager = new CliMaintenanceManager({
+      platform: "darwin",
+      env: { npm_config_prefix: "/other/node" },
+      dynamicSpecs: [{
+        provider: "codebuddy",
+        label: "CodeBuddy",
+        binaryName: "codebuddy",
+        npmPackage: "@tencent-ai/codebuddy-code",
+      }],
+      resolveExecutableImpl: ({ binaryName }) => ({
+        codebuddy: executable,
+        npm: "/other/node/bin/npm",
+      })[binaryName] || null,
+      realpathImpl: (p) => p === executable
+        ? `${prefix}/lib/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy`
+        : p,
+      existsSyncImpl: (p) => siblingNpm && p === `${prefix}/bin/npm`,
+      execImpl: async (bin, args) => {
+        calls.push({ bin, args });
+        if (bin === executable && args[0] === "--version") return { stdout: version };
+        if (bin === npmBin && args[0] === "view") return { stdout: "2.188.1" };
+        if (bin === npmBin && args[0] === "install") {
+          // npm only changes the active package when the target prefix is explicit.
+          if (args[args.indexOf("--prefix") + 1] === prefix) version = "2.188.1";
+          return { stdout: "updated 1 package" };
+        }
+        throw new Error(`Unexpected command: ${bin} ${args.join(" ")}`);
+      },
+    });
+    await manager.checkUpdates([], { force: true });
+    const result = await manager.upgradeCli("codebuddy", { force: true });
+    assert.equal(result.ok, true);
+    assert.equal(result.upgraded, true);
+    assert.equal(result.version, "2.188.1");
+    assert.deepEqual(calls.find((c) => c.args[0] === "install"), {
+      bin: npmBin,
+      args: ["install", "-g", "@tencent-ai/codebuddy-code@latest", "--no-audit", "--no-fund", "--prefix", prefix],
+    });
+    assert.equal(manager.inspect([]).codebuddy.updateAvailable, false);
+  });
+}
+
 test("CliMaintenanceManager supports Grok JSON self-update and Qoder standalone vs npm updates", async () => {
   let grokVersion = "1.0.77";
   let qoderStandaloneVer = "1.1.90";

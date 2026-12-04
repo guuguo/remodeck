@@ -586,19 +586,20 @@ export class QuotaService {
     return null;
   }
 
-  async #callAntigravityHubRpc(port, csrfToken, method) {
+  async #callAntigravityHubRpc(port, csrfToken, method, timeoutMs = ANTIGRAVITY_DAEMON_TIMEOUT_MS) {
     try {
+      const headers = {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+      };
+      if (csrfToken) headers["x-codeium-csrf-token"] = csrfToken;
       const res = await fetch(
         `http://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/${method}`,
         {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Connect-Protocol-Version": "1",
-            "x-codeium-csrf-token": csrfToken,
-          },
+          headers,
           body: JSON.stringify({ metadata: { ideName: "antigravity", extensionName: "antigravity", locale: "en" } }),
-          signal: AbortSignal.timeout(ANTIGRAVITY_DAEMON_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         },
       );
       if (!res.ok) return null;
@@ -606,6 +607,50 @@ export class QuotaService {
     } catch {
       return null;
     }
+  }
+
+  async #discoverAntigravityListeningPorts() {
+    if (process.platform === "win32") return [];
+    if (this.#homeDir !== resolve(resolveUserHome(this.#env))) return [];
+    try {
+      const { stdout = "" } = await execFileCrossPlatform(
+        "lsof",
+        ["-iTCP", "-sTCP:LISTEN", "-P", "-n"],
+        { timeout: 2_000, maxBuffer: 512 * 1024 },
+      );
+      const ports = [];
+      const seen = new Set();
+      for (const line of stdout.split("\n")) {
+        if (!/^(agy|antigravity|language_server)\b/i.test(line.trim())) continue;
+        const m = line.match(/\b127\.0\.0\.1:(\d+)\s+\(LISTEN\)/);
+        if (!m) continue;
+        const port = Number(m[1]);
+        if (Number.isInteger(port) && port > 0 && !seen.has(port)) {
+          seen.add(port);
+          ports.push(port);
+        }
+      }
+      return ports.slice(0, 8);
+    } catch {
+      return [];
+    }
+  }
+
+  async #probeAntigravityPort(port, csrfToken = "", timeoutMs = ANTIGRAVITY_DAEMON_TIMEOUT_MS) {
+    const [quotaData, statusData] = await Promise.all([
+      this.#callAntigravityHubRpc(port, csrfToken, "RetrieveUserQuotaSummary", timeoutMs),
+      this.#callAntigravityHubRpc(port, csrfToken, "GetUserStatus", timeoutMs),
+    ]);
+    const quotaSummary = quotaData?.response?.groups ? quotaData.response : null;
+    const userStatus = statusData?.userStatus?.cascadeModelConfigData?.clientModelConfigs
+      ? statusData.userStatus
+      : null;
+    if (!quotaSummary && !userStatus) return null;
+    return {
+      quotaSummary,
+      userStatus,
+      observedAtSec: Math.floor(this.#nowFn() / 1000),
+    };
   }
 
   async #loadAntigravityDaemonStatus() {
@@ -627,21 +672,20 @@ export class QuotaService {
       const port = Number(hub?.httpPort);
       const csrfToken = String(hub?.csrfToken || "").trim();
       if (!Number.isInteger(port) || port <= 0 || !csrfToken) continue;
-      const [quotaData, statusData] = await Promise.all([
-        this.#callAntigravityHubRpc(port, csrfToken, "RetrieveUserQuotaSummary"),
-        this.#callAntigravityHubRpc(port, csrfToken, "GetUserStatus"),
-      ]);
-      const quotaSummary = quotaData?.response?.groups ? quotaData.response : null;
-      const userStatus = statusData?.userStatus?.cascadeModelConfigData?.clientModelConfigs
-        ? statusData.userStatus
-        : null;
-      if (quotaSummary || userStatus) {
-        return {
-          quotaSummary,
-          userStatus,
-          observedAtSec: Math.floor(this.#nowFn() / 1000),
-        };
-      }
+      const probed = await this.#probeAntigravityPort(port, csrfToken);
+      if (probed) return probed;
+    }
+
+    // Fallback: discover live local `agy` / `language_server` HTTP ports when hub_*.json is absent.
+    const listeningPorts = await this.#discoverAntigravityListeningPorts();
+    if (listeningPorts.length) {
+      const results = await Promise.all(
+        listeningPorts.map((port) => this.#probeAntigravityPort(port, "", 2_500)),
+      );
+      const withSummary = results.find((r) => r?.quotaSummary);
+      if (withSummary) return withSummary;
+      const withStatus = results.find((r) => r?.userStatus);
+      if (withStatus) return withStatus;
     }
     return null;
   }
@@ -782,6 +826,16 @@ export class QuotaService {
       ? (toTimestampSec(cacheParsed?.updatedAt, cache.mtimeSec) || cache.mtimeSec)
       : null;
     const cacheStale = cacheUpdatedAt !== null && (ctx.nowSec - cacheUpdatedAt) >= ANTIGRAVITY_CACHE_STALE_AGE_SEC;
+
+    // Do not surface stale Cockpit cache alone when live daemon data is unavailable.
+    if (!daemon && cacheStale) {
+      return {
+        ...base,
+        planLabel: formatPlanLabel(matchedAcct?.plan_type) || (profile.profileType === "cli" ? "CLI" : "桌面端"),
+        accountLabel: email || base.accountLabel,
+        summaryText: "待连接",
+      };
+    }
 
     const bucketMap = new Map();
     if (canMergeCache) {

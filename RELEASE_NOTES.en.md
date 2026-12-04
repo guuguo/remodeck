@@ -33,6 +33,10 @@
 - **3D Factory & Sprite simplification with WebGL context recovery**: Streamlined the 3D inspector and Sprite cards for clarity and added automatic WebGL context-lost recovery so the 3D view bounces back cleanly.
 - **Directory preview, multi-select & skippable multi-question cards**: File previews now browse directory listings safely (hiding sensitive files and escaping symlinks), bulk thread selection is smoother, and multi-question approval cards support skipping individual prompts cleanly.
 
+### Fixed
+
+- **CLI upgrades targeting another installation**: Fixed npm-installed CLIs such as CodeBuddy on macOS / Linux reporting a successful update command while the active version stayed unchanged when multiple Node installations coexist. Upgrades now explicitly target the active CLI's installation directory.
+
 ## v0.2.7 (2026-11-27) — Sprite Upgrade: Real AI Assistant, Fullscreen Chat, and Live Voice Call
 
 Summary: The sprite is no longer limited to rigid progress templates—chat freely, brainstorm plans with full awareness of your park, tickets, and memories, open fullscreen from any screen, or switch to a live full-screen voice call that can execute approvals, continuations, and dispatches.

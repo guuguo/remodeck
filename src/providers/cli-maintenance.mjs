@@ -902,6 +902,11 @@ export class CliMaintenanceManager {
       } else {
         upgradeCmd = this.#resolveMatchingNpmBin(existing);
         upgradeArgs = ["install", "-g", `${strategy.npmPackage}@latest`, "--no-audit", "--no-fund"];
+        // A sibling npm can still inherit another Node installation's global prefix.
+        const prefix = normalizePlatform(this.#platform) !== "win32"
+          ? installInfo.realPath.match(/^(.+)\/lib\/node_modules\//)?.[1]
+          : "";
+        if (prefix) upgradeArgs.push("--prefix", prefix);
       }
 
       const beforeVersion = await this.readInstalledVersion(provider);

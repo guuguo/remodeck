@@ -98,3 +98,37 @@ export function renderProviderTabsSettingsHtml(hidden = [], activeProviders = nu
 export function visibleProviderFilter(selected, hidden = []) {
   return hidden.includes(selected) ? "all" : selected;
 }
+
+export function isComposerProfileUsable(profile) {
+  if (!profile) return false;
+  if (profile.installed === false) return false;
+  if (profile.online === false) return false;
+  if (profile.health?.disabled) return false;
+  if (profile.health?.status === "unavailable") return false;
+  if (profile.quota?.status === "unavailable") return false;
+  if (profile.authenticated === false) return false;
+  if (profile.account?.signedIn === false) return false;
+  return true;
+}
+
+export function filterComposerProviders(
+  visibleProviders = [],
+  profiles = [],
+  hiddenProviderTabs = [],
+) {
+  const providers = Array.isArray(visibleProviders) ? visibleProviders : [];
+  const hidden = new Set(Array.isArray(hiddenProviderTabs) ? hiddenProviderTabs : []);
+  const safeProfiles = Array.isArray(profiles) ? profiles : [];
+  const usableProviders = new Set(
+    safeProfiles.filter((p) => isComposerProfileUsable(p)).map((p) => p.provider),
+  );
+  const displayed = providers.filter((id) => !hidden.has(id));
+  if (!safeProfiles.length) {
+    return displayed.length ? displayed : providers;
+  }
+  const filtered = displayed.filter((id) => usableProviders.has(id));
+  if (filtered.length) return filtered;
+  const anyUsable = providers.filter((id) => usableProviders.has(id));
+  if (anyUsable.length) return anyUsable;
+  return displayed.length ? displayed : providers;
+}

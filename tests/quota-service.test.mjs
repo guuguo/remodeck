@@ -705,3 +705,47 @@ test("QuotaService uses RetrieveUserQuotaSummary from Antigravity daemon without
   assert.equal(q.windows.thirdPartyWeekly.remainingPercent, 100);
   assert.equal(q.summaryText, "余 32%");
 });
+
+test("QuotaService ignores stale Cockpit cache when Antigravity daemon is unavailable", async (t) => {
+  const root = await mkdtemp(join(os.tmpdir(), "ac-quota-agy-stale-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const cockpitDir = join(root, "cockpit");
+  const agyCacheDir = join(cockpitDir, "cache", "quota_api_v1_desktop", "authorized");
+  await mkdir(agyCacheDir, { recursive: true });
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const staleSec = nowSec - 10 * 3600;
+  await writeFile(join(agyCacheDir, "acc.json"), JSON.stringify({
+    email: "alice@example.com",
+    updatedAt: staleSec,
+    payload: {
+      quota_summary: {
+        groups: [
+          {
+            buckets: [
+              { bucketId: "gemini-weekly", remainingFraction: 0.61, resetTime: nowSec + 3 * 86400 },
+              { bucketId: "gemini-5h", remainingFraction: 0.8, resetTime: staleSec + 3600 },
+            ],
+          },
+        ],
+      },
+    },
+  }));
+
+  const svc = new QuotaService({
+    homeDir: root,
+    cockpitDir,
+    nowFn: () => nowSec * 1000,
+    antigravityDaemonReader: async () => null,
+  });
+
+  const res = await svc.collectAll([
+    { id: "desktop", provider: "antigravity", profileType: "desktop", installed: true, home: root },
+  ], { refresh: true });
+
+  const q = res.byKey["antigravity:desktop"];
+  assert.equal(q.source, "none");
+  assert.equal(q.summaryText, "待连接");
+  assert.equal(q.buckets.length, 0);
+});

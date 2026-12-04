@@ -17,7 +17,9 @@ import {
 } from "./image-preview-policy.js?v=20261120lan";
 import {
   computeDefaultHiddenProviderTabs,
+  filterComposerProviders,
   hasSavedProviderTabsPref,
+  isComposerProfileUsable,
   loadHiddenProviderTabs,
   saveHiddenProviderTabs,
   renderProviderTabsHtml,
@@ -1216,6 +1218,20 @@ function renderProviderTabs() {
   replaceHtmlPreservingUiState($("providerTabsSettingsMenu"), renderProviderTabsSettingsHtml(state.hiddenProviderTabs, state.providers));
 }
 
+function applySyncedHiddenProviderTabs(nextHidden) {
+  if (!Array.isArray(nextHidden)) return;
+  const normalized = nextHidden.map((id) => String(id || "").trim()).filter((id) => id && id !== "all");
+  const prevKey = (state.hiddenProviderTabs || []).join(",");
+  const nextKey = normalized.join(",");
+  state.hiddenProviderTabs = normalized;
+  saveHiddenProviderTabs(normalized, undefined, state.providers);
+  if (prevKey !== nextKey) {
+    setProviderFilter(state.providerFilter);
+  } else {
+    renderProviderTabs();
+  }
+}
+
 function visibleProfilesForSelection() {
   return filterVisibleProfiles(state.profiles, state.telemetryVisiblePrefs);
 }
@@ -1404,12 +1420,17 @@ function syncProfileSelectors() {
   state.profileFilter = "all";
 
   const visibleProviders = visibleProviderOrderForSelection();
+  const composerProviders = filterComposerProviders(
+    visibleProviders,
+    visibleProfilesForSelection(),
+    state.hiddenProviderTabs,
+  );
   const providerSelect = $("composerProviderSelect");
   const newProviderSelect = $("newProviderSelect");
   const hasActiveThread = Boolean(state.activeThread);
-  const compProviders = hasActiveThread && state.activeThread?.provider && !visibleProviders.includes(state.activeThread.provider)
-    ? [...visibleProviders, state.activeThread.provider]
-    : visibleProviders;
+  const compProviders = hasActiveThread && state.activeThread?.provider && !composerProviders.includes(state.activeThread.provider)
+    ? [...composerProviders, state.activeThread.provider]
+    : composerProviders;
   const prevCompProvider = providerSelect.dataset.initialized ? providerSelect.value : defaultProviderValue();
   const prevNewProvider = newProviderSelect.dataset.initialized ? newProviderSelect.value : defaultProviderValue();
   providerSelect.innerHTML = compProviders.map((id) =>
@@ -2067,7 +2088,8 @@ function syncComposerProfileSelect() {
     ? filterProfilesByProvider(state.profiles, provider).find((p) => p.id === activeProfileId)
     : null;
   const rawList = activeMatch ? [...visibleList, activeMatch] : visibleList;
-  const list = sortProfilesByAvailability(rawList);
+  const usableList = !hasActiveThread ? rawList.filter((p) => isComposerProfileUsable(p)) : [];
+  const list = sortProfilesByAvailability(usableList.length ? usableList : rawList);
   const prev = select.value;
   select.innerHTML = (list.length ? list : [{ id: defaultProfileForProvider(provider), label: "默认" }])
     .map((p) => `<option value="${escapeHtml(p.id)}" data-compact-label="${escapeHtml(resolveDistinctProfileChipText(p, list))}">${escapeHtml(profileOptionLabel(p))}</option>`)
@@ -8722,6 +8744,9 @@ function bindEventSourceListeners(es) {
         const usageToggle = $("localUsageTrackingToggle");
         if (usageToggle) usageToggle.checked = state.localUsageTracking;
       }
+      if (Array.isArray(settings.hiddenProviderTabs)) {
+        applySyncedHiddenProviderTabs(settings.hiddenProviderTabs);
+      }
       const compactTokensEl = $("agyAutoCompactTokensSelect");
       if (compactTokensEl) {
         if (settings.agyAutoCompactTokens) {
@@ -10274,6 +10299,9 @@ async function openUpdateModal() {
         const sharedMemEl = $("sharedMemoryToggle");
         if (sharedMemEl && res?.settings) {
           sharedMemEl.checked = res.settings.sharedMemoryEnabled !== false;
+        }
+        if (Array.isArray(res?.settings?.hiddenProviderTabs)) {
+          applySyncedHiddenProviderTabs(res.settings.hiddenProviderTabs);
         }
         const compactTokensEl = $("agyAutoCompactTokensSelect");
         if (compactTokensEl && res?.settings?.agyAutoCompactTokens) {
@@ -12725,13 +12753,19 @@ function bindEvents() {
     const id = input.dataset.providerTabVisible;
     state.hiddenProviderTabs = state.hiddenProviderTabs.filter((value) => value !== id);
     if (!input.checked) state.hiddenProviderTabs.push(id);
-    saveHiddenProviderTabs(state.hiddenProviderTabs);
+    saveHiddenProviderTabs(state.hiddenProviderTabs, undefined, state.providers);
+    if (typeof apiPost === "function") {
+      void apiPost("api/settings", { hiddenProviderTabs: state.hiddenProviderTabs }).catch(() => {});
+    }
     setProviderFilter(state.providerFilter);
   });
   $("providerTabsSettingsMenu").addEventListener("click", (e) => {
     if (!e.target.closest("[data-provider-tabs-reset]")) return;
     state.hiddenProviderTabs = [];
-    saveHiddenProviderTabs([]);
+    saveHiddenProviderTabs([], undefined, state.providers);
+    if (typeof apiPost === "function") {
+      void apiPost("api/settings", { hiddenProviderTabs: [] }).catch(() => {});
+    }
     setProviderFilter(state.providerFilter);
     const panel = $("providerTabsSettings");
     if (panel) panel.hidden = true;
@@ -17627,6 +17661,11 @@ async function init() {
     void apiGet("api/settings").then((res) => {
       if (res?.settings && Object.hasOwn(res.settings, "localUsageTracking")) {
         state.localUsageTracking = res.settings.localUsageTracking !== false;
+      }
+      if (Array.isArray(res?.settings?.hiddenProviderTabs)) {
+        applySyncedHiddenProviderTabs(res.settings.hiddenProviderTabs);
+      } else if (res?.settings && hasSavedProviderTabsPref()) {
+        void apiPost("api/settings", { hiddenProviderTabs: state.hiddenProviderTabs }).catch(() => {});
       }
     }).catch(() => {});
   }

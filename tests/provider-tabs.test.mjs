@@ -5,7 +5,9 @@ import vm from "node:vm";
 import {
   PROVIDER_TABS_PREF_KEY,
   computeDefaultHiddenProviderTabs,
+  filterComposerProviders,
   hasSavedProviderTabsPref,
+  isComposerProfileUsable,
   loadHiddenProviderTabs,
   saveHiddenProviderTabs,
   renderProviderTabsHtml,
@@ -91,4 +93,75 @@ test("传入动态发现的 ACP 智能体列表时自动展示标签并纳入筛
   assert.match(tabsHtml, /data-provider="gemini"/);
   const settingsHtml = renderProviderTabsSettingsHtml(hidden, activeProviders);
   assert.match(settingsHtml, /data-provider-tab-visible="gemini"/);
+});
+
+test("服务端 settings 支持持久化并规范化 hiddenProviderTabs，且前端勾选同步到 api/settings", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const os = await import("node:os");
+  const { join } = await import("node:path");
+  const { createThreadMetaStore } = await import("../src/thread-meta-store.mjs");
+  const tmpDir = await mkdtemp(join(os.tmpdir(), "ac-provider-tabs-settings-"));
+  try {
+    const store = createThreadMetaStore({ filePath: join(tmpDir, "thread-meta.json") });
+    assert.equal(store.getSettings().hiddenProviderTabs, null);
+    const updated = await store.setSettings({ hiddenProviderTabs: ["grok", "all", "grok", "claude"] });
+    assert.deepEqual(updated.hiddenProviderTabs, ["grok", "claude"]);
+
+    const reloaded = createThreadMetaStore({ filePath: join(tmpDir, "thread-meta.json") });
+    await reloaded.setSettings({});
+    assert.deepEqual(reloaded.getSettings().hiddenProviderTabs, ["grok", "claude"]);
+
+    const cleared = await reloaded.setSettings({ hiddenProviderTabs: [] });
+    assert.deepEqual(cleared.hiddenProviderTabs, []);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+
+  const source = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  const change = source.match(/\$\("providerTabsSettingsMenu"\)\.addEventListener\("change", \(e\) => \{[\s\S]*?\n  \}\);/)[0];
+  const click = source.match(/\$\("providerTabsSettingsMenu"\)\.addEventListener\("click", \(e\) => \{[\s\S]*?\n  \}\);/)[0];
+  const handlers = {};
+  const state = { hiddenProviderTabs: [], providerFilter: "qoder", providers: [] };
+  const posted = [];
+  vm.runInNewContext(change + "\n" + click, {
+    state,
+    $: () => ({ addEventListener: (type, handler) => { handlers[type] = handler; } }),
+    saveHiddenProviderTabs: () => {},
+    setProviderFilter: (selected) => { state.providerFilter = visibleProviderFilter(selected, state.hiddenProviderTabs); },
+    apiPost: async (path, body) => { posted.push({ path, body }); return { ok: true }; },
+  });
+  handlers.change({ target: { closest: () => ({ dataset: { providerTabVisible: "qoder" }, checked: false }) } });
+  handlers.click({ target: { closest: () => ({}) } });
+  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [
+    { path: "api/settings", body: { hiddenProviderTabs: ["qoder"] } },
+    { path: "api/settings", body: { hiddenProviderTabs: [] } },
+  ]);
+});
+
+test("filterComposerProviders 与 isComposerProfileUsable 仅保留已显示且有可用账号的 Agent", () => {
+  const profiles = [
+    { provider: "antigravity", id: "desktop", installed: true, online: true, health: { status: "healthy" }, account: { signedIn: true } },
+    { provider: "codex", id: "codex", installed: true, online: true, health: { status: "healthy" }, account: { signedIn: true } },
+    { provider: "codex", id: "default", installed: true, online: true, health: { status: "unavailable" }, account: { signedIn: true } },
+    { provider: "claude", id: "claude-hotmail", installed: true, online: true, authenticated: true, health: { status: "healthy" } },
+    { provider: "grok", id: "default", installed: true, online: false, authenticated: false, account: { signedIn: false }, health: { status: "unknown" } },
+    { provider: "grok", id: "work", installed: true, online: true, authenticated: true, health: { status: "unavailable" } },
+    { provider: "zcode", id: "default", installed: true, online: true, authenticated: true, health: { status: "unknown" } },
+    { provider: "kimi", id: "default", installed: true, online: true, health: { status: "unknown" } },
+  ];
+
+  assert.equal(isComposerProfileUsable(profiles[0]), true);
+  assert.equal(isComposerProfileUsable(profiles[2]), false);
+  assert.equal(isComposerProfileUsable(profiles[4]), false);
+  assert.equal(isComposerProfileUsable(profiles[5]), false);
+
+  const visibleOrder = ["antigravity", "codex", "claude", "grok", "zcode", "gemini", "kimi", "codebuddy"];
+  assert.deepEqual(
+    filterComposerProviders(visibleOrder, profiles, ["zcode", "gemini", "kimi", "codebuddy"]),
+    ["antigravity", "codex", "claude"],
+  );
+  assert.deepEqual(
+    filterComposerProviders(visibleOrder, profiles, ["gemini", "kimi", "codebuddy"]),
+    ["antigravity", "codex", "claude", "zcode"],
+  );
 });

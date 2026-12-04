@@ -61,6 +61,19 @@ export const DEFAULT_AGY_AUTO_COMPACT_TOKENS = 60_000;
 const AGY_AUTO_COMPACT_TOKENS_MIN = 20_000;
 const AGY_AUTO_COMPACT_TOKENS_MAX = 900_000;
 
+function normalizeHiddenProviderTabsSetting(raw) {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const id = String(item || "").trim();
+    if (!id || id === "all" || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
 function normalizeSettings(raw = {}) {
   const tokens = Math.round(Number(raw?.agyAutoCompactTokens));
   return {
@@ -73,6 +86,7 @@ function normalizeSettings(raw = {}) {
     agyAutoCompactTokens: Number.isFinite(tokens) && tokens > 0
       ? Math.min(AGY_AUTO_COMPACT_TOKENS_MAX, Math.max(AGY_AUTO_COMPACT_TOKENS_MIN, tokens))
       : DEFAULT_AGY_AUTO_COMPACT_TOKENS,
+    hiddenProviderTabs: normalizeHiddenProviderTabsSetting(raw?.hiddenProviderTabs),
   };
 }
 
@@ -614,6 +628,9 @@ export function createThreadMetaStore({
         ...(Object.hasOwn(patch, "agyAutoCompact") ? { agyAutoCompact: Boolean(patch.agyAutoCompact) } : {}),
         ...(Object.hasOwn(patch, "agyAutoRetryAuth401") ? { agyAutoRetryAuth401: Boolean(patch.agyAutoRetryAuth401) } : {}),
         ...(Object.hasOwn(patch, "agyAutoCompactTokens") ? { agyAutoCompactTokens: patch.agyAutoCompactTokens } : {}),
+        ...(Object.hasOwn(patch, "hiddenProviderTabs")
+          ? { hiddenProviderTabs: normalizeHiddenProviderTabsSetting(patch.hiddenProviderTabs) }
+          : {}),
       });
       state.settings = next;
       await persist();
