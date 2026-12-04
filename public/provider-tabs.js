@@ -88,7 +88,7 @@ export function saveHiddenProviderTabs(hidden, storage, activeProviders = null) 
   } catch {}
 }
 
-const PROVIDER_TABS_CONFIG_ICON_SVG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.4M8 12.8v1.4M2.9 4.9l1.2.7M11.9 10.4l1.2.7M13.1 4.9l-1.2.7M4.1 10.4l-1.2.7"/></svg>`;
+const PROVIDER_TABS_CONFIG_ICON_SVG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 4.75h11M2.5 11.25h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="5.75" cy="4.75" r="1.65" fill="var(--bg, #0d121a)" stroke="currentColor" stroke-width="1.5"/><circle cx="10.25" cy="11.25" r="1.65" fill="var(--bg, #0d121a)" stroke="currentColor" stroke-width="1.5"/></svg>`;
 
 export function renderProviderTabsHtml(hidden = [], selected = "all", activeProviders = null) {
   const providers = resolveActiveProviderList(activeProviders);
