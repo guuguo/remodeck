@@ -393,7 +393,7 @@ test("远程非同局域网时徽标仅作不可点击状态展示，仅在同�
     'const LAN_AUTO_SWITCH_AT_KEY = "ac.lanAutoSwitchAt";',
     "const LAN_AUTO_SWITCH_COOLDOWN_MS = 60_000;",
     'const LAN_SWITCH_PENDING_KEY = "ac.lanSwitchPendingAt";',
-    "const LAN_SWITCH_ABORT_TIMEOUT_MS = 4500;",
+    "const LAN_SWITCH_ABORT_TIMEOUT_MS = 10_000;",
     "const LAN_SWITCH_PENDING_TTL_MS = 60_000;",
     "let lanAutoSwitching = false;",
     "let lanSwitchInFlight = false;",
@@ -703,7 +703,7 @@ test("runLanFallbackCheck 在公网中继暂不可达时按退避重新调度探
   assert.equal(locationMock.replaced, "https://relay.example.com/i/demo?thread=codex%3Adefault%3At1");
 });
 
-test("switchNetworkLink 4.5 秒超时自动刹停留在中继、applyLanInfo 不自动强跳、提交前 pagehide 取消看门狗、返回防死循环", async () => {
+test("switchNetworkLink 10 秒超时自动刹停留在中继、applyLanInfo 不自动强跳、提交前 pagehide 取消看门狗、返回防死循环", async () => {
   const [appJs] = await Promise.all([
     readFile(new URL("../public/app.js", import.meta.url), "utf8"),
   ]);
@@ -722,7 +722,7 @@ test("switchNetworkLink 4.5 秒超时自动刹停留在中继、applyLanInfo 不
     'const LAN_AUTO_SWITCH_AT_KEY = "ac.lanAutoSwitchAt";',
     "const LAN_AUTO_SWITCH_COOLDOWN_MS = 60_000;",
     'const LAN_SWITCH_PENDING_KEY = "ac.lanSwitchPendingAt";',
-    "const LAN_SWITCH_ABORT_TIMEOUT_MS = 4500;",
+    "const LAN_SWITCH_ABORT_TIMEOUT_MS = 10_000;",
     "const LAN_SWITCH_PENDING_TTL_MS = 60_000;",
     "let lanAutoSwitching = false;",
     "let lanSwitchInFlight = false;",
@@ -830,7 +830,7 @@ test("switchNetworkLink 4.5 秒超时自动刹停留在中继、applyLanInfo 不
     };
   }
 
-  // 1. applyLanInfo 不主动强跳；手动触发 4.5 秒超时后刹停留在中继、置 stayRemote 并重连 SSE
+  // 1. applyLanInfo 不主动强跳；手动触发 10 秒超时后刹停留在中继、置 stayRemote 并重连 SSE
   {
     const h = createHarness();
     h.ctx.applyLanInfo(h.ctx.state.lanInfo);
@@ -845,7 +845,7 @@ test("switchNetworkLink 4.5 秒超时自动刹停留在中继、applyLanInfo 不
     assert.equal(h.locationMock.replaced, undefined);
     assert.ok(h.sessionStore.has("ac.lanSwitchPendingAt"));
     assert.equal(h.scheduled.length, 1);
-    assert.equal(h.scheduled[0].delay, 4500);
+    assert.equal(h.scheduled[0].delay, 10_000);
 
     h.scheduled[0].fn();
     assert.equal(h.getStopCount(), 1);
