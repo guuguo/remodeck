@@ -2,6 +2,71 @@
 
 > Plain-language English release notes for end users covering key additions, improvements, and fixes in each version. Keep this file in sync with `RELEASE_NOTES.md` whenever user-visible changes ship; the in-app "Version & Updates" modal loads it automatically for non-Chinese UI locales.
 
+## v0.2.9 (2026-12-06) — Smarter LAN Direct Switch
+
+Summary: Disabled unsolicited auto-redirect to LAN on shared WAN IPs in favor of the one-tap manual Direct Switch button, and relaxed the LAN switch timeout from 1.8s to 4.5s for wireless Mesh stability.
+
+### Added
+
+- add config icon to scrollable provider tabs and hide unavailable agents by default
+- add terminal drawer, ZCode & generic ACP CLIs, IQ Bench, usage analytics, and security hardening
+- add pasted file upload, Flash dispatch planner, and unify RemoDeck branding
+- add sprite fullscreen phone call, single-entry orchestration, and park updates
+- add task tree, shared memory vault, skill sync, and hub bindings
+- add cross-platform launchers, icons, and updater improvements
+- pinned tickets with acceptance criteria, automation cards, follow-up context
+- judge harvest and write answers with the model by default
+- conversational assistant panel, park tour, HUD action badges, mobile drawer
+- read-only Q&A, park signals, work-order cards, tour and alias memory
+- butler sprite, sprite brain state machine, building signal badges
+- realign clients after an upstream history rewrite
+- allow auto-compact thresholds up to 900K
+- Mermaid diagrams, unarchive actions, 3D factory and stats polish
+- bilingual user-facing release notes in update panel
+- detect Homebrew cask installs for CLI maintenance
+- AGY auto-compact before send and archived-thread recovery
+- opt-in shared memory vault with one-line session pointer
+- add 14-second animated overview GIF to Chinese and English READMEs
+
+### Improved
+
+- unify sprite dispatch and confirmation flow onto server proposals
+- extract shared NdjsonWorkerClient and harden test runner stability
+- split sprite controller and assistant service by responsibility
+- retire legacy voice call modal and coordinator
+
+### Fixed
+
+- disable unsolicited auto-LAN redirect and relax switch timeout to 4.5s
+- use sliders settings icon for provider tabs config button
+- sync hidden agent tabs, filter composer accounts, and fix npm/quota discovery
+- wait for process exit and port release before restart
+- avoid false launcher bootstrap when server is already running
+- harden antigravity ACP lifecycle, scheduler labels, and relay switcher
+- give the sprite conversation room while typing on mobile
+- keep card actions working when a card changes type; flatten card buttons
+- compact thread tails, evidence time budget, readable card lines
+- keep full utterances, prefer whisper turbo with project hotwords, ask back on unresolved targets
+- hide child console windows for git, sqlite3, codex, and voice spawns
+- use env -u CLAUDE_CONFIG_DIR for default profile CLI login
+- improve mobile layout responsiveness for Dream Factory list mode
+- deduplicate Cockpit desktop dedicated CLI profiles during discovery
+- brace REMOTE_MODE before full-width punctuation for macOS bash 3.2
+
+### Notes
+
+- refresh RemoDeck pain-point intro and 3D overview GIFs
+- upgrade check-syntax with AST no-undef, ESM graph, and HTML invariants
+- Merge branch 'feat/sa-c-panel' into feat/sprite-assistant
+- Merge branch 'feat/sa-b-3d' into feat/sprite-assistant
+- scaffold stylesheets for sprite assistant phase 1
+- strip maintainer-specific data and add no-private-content rule
+- rename project and repository links to RemoDeck
+- switch license from AGPL-3.0-only to MIT
+- revamp landing page, restore README.zh-CN.md, and use raw.githubusercontent install URLs
+- refresh overview GIFs with upgraded 3D Dream Factory and Sprite Assistant UI
+- use raw.githubusercontent.com URLs in English README
+
 ## v0.2.8 (2026-12-05) — Desktop Launcher, Windows Restart & Account Filtering Stability
 
 Summary: Fixed false desktop launcher bootstrap when already running, Windows upgrade/restart port conflicts, composer available-account filtering, and multi-Node CLI upgrades.
