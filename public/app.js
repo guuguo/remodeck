@@ -10610,7 +10610,7 @@ const STAY_REMOTE_SESSION_KEY = "ac.stayRemote";
 const LAN_AUTO_SWITCH_AT_KEY = "ac.lanAutoSwitchAt";
 const LAN_AUTO_SWITCH_COOLDOWN_MS = 60_000;
 const LAN_SWITCH_PENDING_KEY = "ac.lanSwitchPendingAt";
-const LAN_SWITCH_ABORT_TIMEOUT_MS = 1800;
+const LAN_SWITCH_ABORT_TIMEOUT_MS = 4500;
 const LAN_SWITCH_PENDING_TTL_MS = 60_000;
 const LAN_FALLBACK_RETRY_DELAYS_MS = [5000, 8000, 12000];
 let lanFallbackTimer = null;
@@ -10758,27 +10758,6 @@ function applyLanInfo(lan) {
     } catch {}
   }
   syncNetworkSwitchMenuButton();
-
-  if (
-    isCurrentRemoteSession()
-    && lan.sameLan
-    && lan.enabled
-    && lan.primaryUrl
-    && !isStayRemoteFlag()
-    && !lanAutoSwitching
-  ) {
-    let lastAutoAt = 0;
-    try {
-      lastAutoAt = Number(sessionStorage.getItem(LAN_AUTO_SWITCH_AT_KEY) || 0);
-    } catch {}
-    if (!Number.isFinite(lastAutoAt) || (Date.now() - lastAutoAt) >= LAN_AUTO_SWITCH_COOLDOWN_MS) {
-      lanAutoSwitching = true;
-      try {
-        sessionStorage.setItem(LAN_AUTO_SWITCH_AT_KEY, String(Date.now()));
-      } catch {}
-      void switchNetworkLink({ auto: true });
-    }
-  }
 }
 
 function clearLanFallbackTimer() {
