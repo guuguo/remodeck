@@ -2,6 +2,72 @@
 
 > 本文件面向最终用户，用简明中文记录每个版本最核心的功能变化、体验优化与问题修复。每次发布新版本或合入用户可见改进时，请同步更新顶部章节；客户端「版本与自动更新」面板会自动读取并展示这里的说明。
 
+## v0.2.10 (2026-12-07) — 局域网手动切直连超时放宽至 10 秒
+
+一句话总结：将手动点击「切直连」的超时看门狗从 4.5 秒放宽至 10 秒，提升跨 Mesh 节点慢建连时的直连成功率。
+
+### 新增
+
+- add config icon to scrollable provider tabs and hide unavailable agents by default
+- add terminal drawer, ZCode & generic ACP CLIs, IQ Bench, usage analytics, and security hardening
+- add pasted file upload, Flash dispatch planner, and unify RemoDeck branding
+- add sprite fullscreen phone call, single-entry orchestration, and park updates
+- add task tree, shared memory vault, skill sync, and hub bindings
+- add cross-platform launchers, icons, and updater improvements
+- pinned tickets with acceptance criteria, automation cards, follow-up context
+- judge harvest and write answers with the model by default
+- conversational assistant panel, park tour, HUD action badges, mobile drawer
+- read-only Q&A, park signals, work-order cards, tour and alias memory
+- butler sprite, sprite brain state machine, building signal badges
+- realign clients after an upstream history rewrite
+- allow auto-compact thresholds up to 900K
+- Mermaid diagrams, unarchive actions, 3D factory and stats polish
+- bilingual user-facing release notes in update panel
+- detect Homebrew cask installs for CLI maintenance
+- AGY auto-compact before send and archived-thread recovery
+- opt-in shared memory vault with one-line session pointer
+- add 14-second animated overview GIF to Chinese and English READMEs
+
+### 优化
+
+- unify sprite dispatch and confirmation flow onto server proposals
+- extract shared NdjsonWorkerClient and harden test runner stability
+- split sprite controller and assistant service by responsibility
+- retire legacy voice call modal and coordinator
+
+### 修复
+
+- extend manual LAN direct switch timeout to 10s
+- disable unsolicited auto-LAN redirect and relax switch timeout to 4.5s
+- use sliders settings icon for provider tabs config button
+- sync hidden agent tabs, filter composer accounts, and fix npm/quota discovery
+- wait for process exit and port release before restart
+- avoid false launcher bootstrap when server is already running
+- harden antigravity ACP lifecycle, scheduler labels, and relay switcher
+- give the sprite conversation room while typing on mobile
+- keep card actions working when a card changes type; flatten card buttons
+- compact thread tails, evidence time budget, readable card lines
+- keep full utterances, prefer whisper turbo with project hotwords, ask back on unresolved targets
+- hide child console windows for git, sqlite3, codex, and voice spawns
+- use env -u CLAUDE_CONFIG_DIR for default profile CLI login
+- improve mobile layout responsiveness for Dream Factory list mode
+- deduplicate Cockpit desktop dedicated CLI profiles during discovery
+- brace REMOTE_MODE before full-width punctuation for macOS bash 3.2
+
+### 说明
+
+- refresh RemoDeck pain-point intro and 3D overview GIFs
+- upgrade check-syntax with AST no-undef, ESM graph, and HTML invariants
+- Merge branch 'feat/sa-c-panel' into feat/sprite-assistant
+- Merge branch 'feat/sa-b-3d' into feat/sprite-assistant
+- scaffold stylesheets for sprite assistant phase 1
+- strip maintainer-specific data and add no-private-content rule
+- rename project and repository links to RemoDeck
+- switch license from AGPL-3.0-only to MIT
+- revamp landing page, restore README.zh-CN.md, and use raw.githubusercontent install URLs
+- refresh overview GIFs with upgraded 3D Dream Factory and Sprite Assistant UI
+- use raw.githubusercontent.com URLs in English README
+
 ## v0.2.9 (2026-12-06) — 局域网直连切换体验优化
 
 一句话总结：关闭同公网 IP 时的自动强跳局域网直连，改为顶部一键手动切直连，并将直连超时放宽至 4.5 秒以适配无线 Mesh 抖动。
