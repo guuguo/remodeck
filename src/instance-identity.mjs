@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { dirname, resolve } from "node:path";
 import {
@@ -17,7 +17,7 @@ export function defaultDataDir(env = process.env, home = os.homedir()) {
 }
 
 export function instanceIdentityPath(dataDir = defaultDataDir()) {
-  return resolve(dataDir, "instance.json");
+  return resolve(dataDir, "instance-identity.json");
 }
 
 function defaultHostLabel(hostname = os.hostname()) {
@@ -43,19 +43,32 @@ export async function ensureInstanceIdentity({
   } catch {
     current = null;
   }
+  const existed = await access(filePath).then(() => true, () => false);
+  const legacyPath = resolve(dataDir, "instance.json");
+  const legacyExists = await access(legacyPath).then(() => true, () => false);
+  if (!current && legacyExists) current = JSON.parse(await readFile(legacyPath, "utf8"));
+  const hasLegacyData = legacyExists || (await Promise.all(["thread-meta.json", "managed-profiles.json"].map((name) => access(resolve(dataDir, name)).then(() => true, () => false)))).some(Boolean);
+  const freshInstall = existed ? current?.freshInstall === true : !hasLegacyData;
   const desiredLabel = String(label || current?.label || defaultHostLabel(hostname)).trim() || defaultHostLabel(hostname);
-  if (current?.instanceId && current.label === desiredLabel) {
+  if (existed && current?.instanceId && current.label === desiredLabel && current.freshInstall === freshInstall) {
     return {
+      freshInstall,
       instanceId: String(current.instanceId),
       label: String(current.label),
       createdAt: Number(current.createdAt) || Date.now(),
     };
   }
   const next = {
+    freshInstall,
     instanceId: String(current?.instanceId || randomBytes(6).toString("hex")),
     label: desiredLabel,
     createdAt: Number(current?.createdAt) || Date.now(),
   };
   await writeAtomicJson(filePath, next);
   return next;
+}
+
+export async function markInstallSeedHandled(dataDir = defaultDataDir()) {
+  const identity = await ensureInstanceIdentity({ dataDir });
+  await writeAtomicJson(instanceIdentityPath(dataDir), { ...identity, freshInstall: false });
 }

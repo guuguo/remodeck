@@ -22,7 +22,7 @@ test("Codex import accepts auth.json and flat tokens, rejects malformed secrets 
   const nested = parseCodexAuthImport(JSON.stringify({
     tokens: { ...tokens, account_id: "selected-workspace" },
     last_refresh: "2026-11-01T00:00:00Z", OPENAI_API_KEY: "ignored-key",
-  }));
+  }), { importMode: "oauth" });
   assert.equal(nested.tokens.account_id, "selected-workspace");
   assert.equal(nested.last_refresh, "2026-11-01T00:00:00.000Z");
   assert.equal(nested.OPENAI_API_KEY, null);
@@ -118,7 +118,7 @@ test("HTTP Codex token import and native refresh preserve isolation and keep cre
   const login = async (mode, authJson = "", profileId = "default", archiveId = "") => {
     const response = await fetch(`${srv.url}/api/profile/login`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider: "codex", profileId, mode, authJson, archiveId }),
+      body: JSON.stringify({ provider: "codex", profileId, mode, authJson, archiveId, duplicateAction: "import_new" }),
     });
     const text = await response.text();
     assert.doesNotMatch(text, /mock-secret|other-account-secret|header\.|signature|mock-rotated/);

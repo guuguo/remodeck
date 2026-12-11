@@ -1,5 +1,5 @@
-import { escapeHtml } from "./markdown.js";
-import { compactModelBadgeLabel, providerDisplayName } from "./instance-switcher.js";
+import { escapeHtml } from "./markdown.js?v=20261210wave2j";
+import { compactModelBadgeLabel, providerDisplayName } from "./instance-switcher.js?v=20261210wave2j";
 
 export const EXECUTION_HUMAN_SORT_DEFAULTS = {
   name: "asc",

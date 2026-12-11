@@ -360,6 +360,18 @@ test("SpriteController renders fullscreen mount safely and rolls back on DOM ren
 
 test("SpriteController reuses shared audioCtx, feeds VAD to voice-turn, and leaves shared ctx open on hangup", async () => {
   const sharedCtx = createMockAudioCtx({ state: "running", sampleRate: 48000 });
+  const decode = Promise.withResolvers();
+  const decoding = Promise.withResolvers();
+  sharedCtx.decodeAudioData = () => {
+    decoding.resolve();
+    return decode.promise;
+  };
+  sharedCtx.createBufferSource = () => {
+    const node = createMockAudioNode("playback");
+    node.start = () => {};
+    node.stop = () => queueMicrotask(() => node.onended?.());
+    return node;
+  };
   const { stream, track } = createMockMediaStream("Studio Mic");
   const voiceTurnBodies = [];
 
@@ -376,6 +388,7 @@ test("SpriteController reuses shared audioCtx, feeds VAD to voice-turn, and leav
         return ndjsonResponse([
           { type: "heard", heardText: "测试麦克风" },
           { type: "answer", heardText: "测试麦克风", answer: { text: "听到了。", spokenReply: "听到了。", mood: "good" } },
+          { type: "tts_chunk", tts: { audioBase64: "bW9jaw==", provider: "mock-tts" } },
           { type: "done" },
         ]);
       }
@@ -404,14 +417,41 @@ test("SpriteController reuses shared audioCtx, feeds VAD to voice-turn, and leav
   for (let i = 0; i < 8; i += 1) {
     proc.onaudioprocess({ inputBuffer: { getChannelData: () => speechFrame } });
   }
-  for (let i = 0; i < 30; i += 1) {
+  for (let i = 0; i < 12; i += 1) {
     proc.onaudioprocess({ inputBuffer: { getChannelData: () => silenceFrame } });
   }
+  assert.equal(voiceTurnBodies.length, 0, "半秒内的停顿仍应留在当前语句");
+  for (let i = 0; i < 5; i += 1) {
+    proc.onaudioprocess({ inputBuffer: { getChannelData: () => silenceFrame } });
+  }
+  await decoding.promise;
+  assert.ok(state.sprite.messages.some((message) => message.text === "听到了。"));
+  for (let i = 0; i < 3; i += 1) {
+    proc.onaudioprocess({ inputBuffer: { getChannelData: () => speechFrame } });
+  }
+  assert.equal(phoneLogs.some((e) => e.event === "barge_in"), false, "解码期间的麦克风声不能取消首段播报");
+  decode.resolve({ duration: 0.01 });
   await new Promise((r) => setTimeout(r, 30));
 
   assert.equal(voiceTurnBodies.length, 1);
   assert.ok(String(voiceTurnBodies[0].audioBase64 || "").length > 100);
 
+  const firstPlayback = phoneLogs.find((e) => e.event === "playback_start");
+  assert.equal(firstPlayback?.detail?.mode, "webaudio");
+  assert.ok(firstPlayback.detail.silenceMs >= 680 && firstPlayback.detail.silenceMs < 730);
+  assert.ok(firstPlayback.detail.endOfSpeechToPlaybackMs >= firstPlayback.detail.silenceMs);
+
+  for (let i = 0; i < 3; i += 1) {
+    proc.onaudioprocess({ inputBuffer: { getChannelData: () => speechFrame } });
+  }
+  assert.equal(phoneLogs.some((e) => e.event === "barge_in"), false, "刚开口450ms内的回声窗不应误触发打断");
+
+  state.sprite.chunkStartedAt -= 600;
+  const loudUserFrame = new Float32Array(2048).fill(0.20);
+  for (let i = 0; i < 6; i += 1) {
+    proc.onaudioprocess({ inputBuffer: { getChannelData: () => loudUserFrame } });
+  }
+  assert.ok(phoneLogs.some((e) => e.event === "barge_in"), "实际播放后仍可插话打断");
   await controller.hangupSpritePhoneCall();
   assert.equal(track.stopped, true);
   assert.equal(proc.disconnected, true);
@@ -420,6 +460,36 @@ test("SpriteController reuses shared audioCtx, feeds VAD to voice-turn, and leav
   assert.equal(sharedCtx._nodes.source[0].disconnected, true);
   assert.equal(sharedCtx.closeCalls, 0);
   assert.equal(state.sprite.micStatus, "idle");
+});
+
+test("SpriteController plays phone TTS through the mic context when it owns the only AudioContext", async () => {
+  const micCtx = createMockAudioCtx();
+  micCtx.decodeAudioData = async () => ({ duration: 0.01 });
+  micCtx.createBufferSource = () => {
+    const node = createMockAudioNode("playback");
+    node.start = () => queueMicrotask(() => node.onended?.());
+    return node;
+  };
+  const { stream } = createMockMediaStream();
+  const { state, controller, phoneLogs } = createTestHarness({
+    AudioContextCtor: function () { return micCtx; },
+    mediaDevices: { getUserMedia: async () => stream },
+    fetchImpl: async () => ndjsonResponse([
+      { type: "answer", answer: { text: "听到了。" } },
+      { type: "tts_chunk", tts: { audioBase64: "bW9jaw==", provider: "mock-tts" } },
+      { type: "done" },
+    ]),
+  });
+
+  await controller.enterSpritePhoneCall();
+  try {
+    await controller.sendSpritePhoneTurn({ transcriptText: "测试播报" });
+    assert.equal(state.voice.audioCtx, null);
+    assert.equal(state.sprite.mic.audioCtx, micCtx);
+    assert.equal(phoneLogs.find((e) => e.event === "playback_start")?.detail?.mode, "webaudio");
+  } finally {
+    await controller.hangupSpritePhoneCall();
+  }
 });
 
 test("SpriteController never hangs when AudioContext.resume stalls in suspended state", async () => {

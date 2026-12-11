@@ -22,20 +22,88 @@ export function extractPublicEndpointHost(rawUrl) {
   }
 }
 
+export function sanitizePublicEndpointUrl(rawUrl = "") {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return "";
+  }
+}
+
+const KNOWN_ENDPOINT_HOSTS = Object.freeze([
+  [/^(?:api\.)?deepseek\.com$/i, "DeepSeek"],
+  [/^(?:api\.moonshot\.cn|api\.moonshot\.ai|api\.kimi\.com)$/i, "Kimi"],
+  [/^(?:open\.bigmodel\.cn|api\.z\.ai)$/i, "智谱 GLM"],
+  [/^(?:api\.minimaxi\.com|api\.minimax\.io|api\.minimax\.chat)$/i, "MiniMax"],
+  [/(?:^|\.)(?:dashscope\.)?aliyuncs\.com$/i, "阿里百炼"],
+  [/(?:^|\.)volces\.com$/i, "火山方舟"],
+  [/^(?:api\.)?siliconflow\.(?:cn|com)$/i, "硅基流动"],
+  [/^(?:www\.)?openrouter\.ai$/i, "OpenRouter"],
+  [/^generativelanguage\.googleapis\.com$/i, "Gemini API"],
+  [/^api\.anthropic\.com$/i, "Anthropic API"],
+  [/^api\.openai\.com$/i, "OpenAI API"],
+]);
+
+function inferEndpointHostLabel(host = "") {
+  if (!host) return "";
+  for (const [pattern, label] of KNOWN_ENDPOINT_HOSTS) {
+    if (pattern.test(host)) return label;
+  }
+  return host;
+}
+
 export async function readCodexPublicEndpoint(codexHome) {
-  const empty = { modelProvider: "", endpointHost: "", endpointLabel: "" };
+  const empty = {
+    modelProvider: "",
+    baseUrl: "",
+    model: "",
+    wireApi: "",
+    hasApiKey: false,
+    apiConfigured: false,
+    endpointHost: "",
+    endpointLabel: "",
+  };
   if (!codexHome) return empty;
-  const configText = await readFile(resolve(codexHome, "config.toml"), "utf8").catch(() => "");
+  const [configText, authRaw] = await Promise.all([
+    readFile(resolve(codexHome, "config.toml"), "utf8").catch(() => ""),
+    readFile(resolve(codexHome, "auth.json"), "utf8").catch(() => ""),
+  ]);
+  let hasApiKey = false;
+  let hasOauth = false;
+  if (authRaw) {
+    try {
+      const authParsed = JSON.parse(authRaw);
+      hasApiKey = Boolean(String(authParsed?.OPENAI_API_KEY || "").trim());
+      hasOauth = Boolean(authParsed?.tokens?.id_token || authParsed?.tokens?.access_token);
+    } catch {
+      // Ignore malformed auth.json.
+    }
+  }
   if (!configText) {
-    const hasAuth = await pathExists(resolve(codexHome, "auth.json"));
-    return hasAuth ? { modelProvider: "openai", endpointHost: "", endpointLabel: "官方" } : empty;
+    const endpointLabel = hasApiKey ? "OpenAI API" : (hasOauth ? "官方" : "");
+    return {
+      ...empty,
+      modelProvider: (hasApiKey || hasOauth) ? "openai" : "",
+      hasApiKey,
+      apiConfigured: hasApiKey,
+      endpointLabel,
+    };
   }
 
   let currentSection = "";
   let topModelProvider = "";
+  let topModel = "";
   let topBaseUrl = "";
+  let topWireApi = "";
   let anyBaseUrl = "";
+  let anyWireApi = "";
   const sectionBaseUrls = new Map();
+  const sectionWireApis = new Map();
 
   for (const rawLine of configText.split("\n")) {
     const line = rawLine.replace(/#.*$/, "").trim();
@@ -50,6 +118,8 @@ export async function readCodexPublicEndpoint(codexHome) {
     const [, key, val] = kvMatch;
     if (!currentSection && key === "model_provider") {
       topModelProvider = val.trim();
+    } else if (!currentSection && key === "model") {
+      topModel = val.trim();
     } else if (key === "base_url" || key === "openai_base_url") {
       if (!anyBaseUrl) anyBaseUrl = val.trim();
       if (!currentSection) {
@@ -57,46 +127,52 @@ export async function readCodexPublicEndpoint(codexHome) {
       } else {
         sectionBaseUrls.set(currentSection, val.trim());
       }
+    } else if (key === "wire_api") {
+      if (!anyWireApi) anyWireApi = val.trim();
+      if (!currentSection) {
+        topWireApi = val.trim();
+      } else {
+        sectionWireApis.set(currentSection, val.trim());
+      }
     }
   }
 
-  const targetSectionUrl = topModelProvider ? sectionBaseUrls.get(`model_providers.${topModelProvider}`) : "";
-  const chosenUrl = targetSectionUrl || topBaseUrl || anyBaseUrl;
+  const targetSection = topModelProvider ? `model_providers.${topModelProvider}` : "";
+  const chosenUrl = (targetSection && sectionBaseUrls.get(targetSection)) || topBaseUrl || anyBaseUrl;
+  const chosenWireApi = (targetSection && sectionWireApis.get(targetSection)) || topWireApi || anyWireApi;
   const endpointHost = extractPublicEndpointHost(chosenUrl);
-  let endpointLabel = endpointHost;
+  let endpointLabel = inferEndpointHostLabel(endpointHost);
   if (!endpointLabel) {
     if (topModelProvider && topModelProvider.toLowerCase() !== "openai") {
       endpointLabel = topModelProvider;
-    } else if (await pathExists(resolve(codexHome, "auth.json"))) {
+    } else if (hasApiKey) {
+      endpointLabel = "OpenAI API";
+    } else if (hasOauth || await pathExists(resolve(codexHome, "auth.json"))) {
       endpointLabel = "官方";
     }
   }
+  const apiConfigured = Boolean(hasApiKey || endpointHost);
   return {
     modelProvider: topModelProvider,
+    baseUrl: sanitizePublicEndpointUrl(chosenUrl),
+    model: topModel,
+    wireApi: chosenWireApi,
+    hasApiKey,
+    apiConfigured,
     endpointHost,
     endpointLabel,
   };
 }
 
-const CLAUDE_KNOWN_ENDPOINT_HOSTS = Object.freeze([
-  [/^(?:api\.)?deepseek\.com$/i, "DeepSeek"],
-  [/^(?:api\.moonshot\.cn|api\.moonshot\.ai|api\.kimi\.com)$/i, "Kimi"],
-  [/^(?:open\.bigmodel\.cn|api\.z\.ai)$/i, "智谱 GLM"],
-  [/^(?:api\.minimaxi\.com|api\.minimax\.io|api\.minimax\.chat)$/i, "MiniMax"],
-  [/(?:^|\.)(?:dashscope\.)?aliyuncs\.com$/i, "阿里百炼"],
-  [/(?:^|\.)volces\.com$/i, "火山方舟"],
-  [/^(?:api\.)?siliconflow\.(?:cn|com)$/i, "硅基流动"],
-  [/^api\.anthropic\.com$/i, "Anthropic API"],
-]);
+export function inferCodexEndpointLabel(baseUrl = "", hasApiKey = false) {
+  const host = extractPublicEndpointHost(baseUrl);
+  if (host) return inferEndpointHostLabel(host);
+  return hasApiKey ? "OpenAI API" : "";
+}
 
 export function inferClaudeEndpointLabel(baseUrl = "", hasApiKey = false) {
   const host = extractPublicEndpointHost(baseUrl);
-  if (host) {
-    for (const [pattern, label] of CLAUDE_KNOWN_ENDPOINT_HOSTS) {
-      if (pattern.test(host)) return label;
-    }
-    return host;
-  }
+  if (host) return inferEndpointHostLabel(host);
   return hasApiKey ? "Anthropic API" : "";
 }
 
@@ -139,7 +215,7 @@ export async function readClaudePublicEndpoint(configDir) {
   const endpointLabel = inferClaudeEndpointLabel(baseUrl, hasApiKey);
   const apiConfigured = Boolean(hasApiKey || endpointHost);
   return {
-    baseUrl,
+    baseUrl: sanitizePublicEndpointUrl(baseUrl),
     model,
     hasApiKey,
     authMode,
@@ -488,6 +564,7 @@ export async function discoverCodexProfiles({ env = process.env, home = "", data
       ...item,
       provider: "codex",
       label: item.label || `Codex · ${item.id}`,
+      isolated: item.id !== "default" && item.isolated === true,
     }));
   }
 
@@ -532,6 +609,7 @@ export async function discoverCodexProfiles({ env = process.env, home = "", data
       label: resolvedLabel,
       home: resolved,
       exists,
+      isolated: false,
       ...extra,
     });
   };
@@ -541,6 +619,18 @@ export async function discoverCodexProfiles({ env = process.env, home = "", data
     await addProfile("default", "Codex 默认", envHome, false);
   }
   await addProfile(envHome ? "home" : "default", "Codex 默认", resolve(resolvedHome, ".codex"), false);
+
+  // Owned profiles retain their stable identity when automatic scans find the same home.
+  if (dataDir) {
+    const managedList = (await readManagedProfiles(dataDir)).filter((item) => item.provider === "codex");
+    for (const item of managedList) {
+      await addProfile(item.id, `Codex · ${item.name}`, item.home, false, {
+        isolated: item.isolated === true,
+        managed: true,
+        managedName: item.name,
+      });
+    }
+  }
 
   const launchHomes = await scanLaunchAgentEnvVars(["CODEX_HOME"], resolvedHome);
   for (const item of launchHomes) {
@@ -563,16 +653,6 @@ export async function discoverCodexProfiles({ env = process.env, home = "", data
     const instId = inst.name || inst.id?.slice(0, 8) || basename(inst.userDataDir);
     const instLabel = inst.name ? `Codex · ${inst.name}` : `Codex · ${basename(inst.userDataDir)}`;
     await addProfile(instId, instLabel, inst.userDataDir, true);
-  }
-
-  if (dataDir) {
-    const managedList = (await readManagedProfiles(dataDir)).filter((item) => item.provider === "codex");
-    for (const item of managedList) {
-      await addProfile(item.id, `Codex · ${item.name}`, item.home, false, {
-        managed: true,
-        managedName: item.name,
-      });
-    }
   }
 
   return profiles;
@@ -866,7 +946,35 @@ export async function discoverClaudeProfiles({ env = process.env, home = "", dat
   return profiles;
 }
 
-export async function discoverAntigravityProfiles({ env = process.env, home = os.homedir() } = {}) {
+async function nonEmptyFileExists(filePath) {
+  try {
+    const st = await stat(filePath);
+    return st.isFile() && st.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+export async function hasAntigravityAuth(appDataDir) {
+  const cleanDir = String(appDataDir || "").trim();
+  if (!cleanDir) return false;
+  const markerFiles = [
+    "antigravity-oauth-token",
+    "conversation_summaries.db",
+    "antigravity_state.pbtxt",
+    "jetski_state.pbtxt",
+    "user_settings.pb",
+  ];
+  const results = await Promise.all(
+    markerFiles.map((name) => nonEmptyFileExists(resolve(cleanDir, name))),
+  );
+  if (results.some(Boolean)) return true;
+  const convEntries = await readdir(resolve(cleanDir, "conversations")).catch(() => []);
+  return convEntries.some((name) => Boolean(name && !name.startsWith(".")));
+}
+
+export async function discoverAntigravityProfiles({ env = process.env, home = "" } = {}) {
+  const resolvedHome = home || resolveUserHome(env, process.platform, os.homedir());
   const override = await parseProfileOverride(env.AGENT_CONTROL_AGY_APP_DATA_DIRS, "agy");
   if (override) {
     return override.map((item) => ({
@@ -878,8 +986,8 @@ export async function discoverAntigravityProfiles({ env = process.env, home = os
   }
 
   const profiles = [];
-  const desktopDir = resolve(home, ".gemini", "antigravity");
-  const cliDir = resolve(home, ".gemini", "antigravity-cli");
+  const desktopDir = resolve(resolvedHome, ".gemini", "antigravity");
+  const cliDir = resolve(resolvedHome, ".gemini", "antigravity-cli");
   const desktopExists = await pathExists(desktopDir);
   const cliExists = await pathExists(cliDir);
 

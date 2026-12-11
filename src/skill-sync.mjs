@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { cp, lstat, mkdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -14,7 +16,13 @@ import {
 export const SKILL_NAME = "remodeck-memory";
 export const COMPUTER_USE_SKILL_NAME = "remodeck-computer-use";
 export const USAGE_SKILL_NAME = "remodeck-usage";
-export const BUILTIN_SKILLS = Object.freeze([SKILL_NAME, COMPUTER_USE_SKILL_NAME, USAGE_SKILL_NAME]);
+export const MODEL_DISPATCH_SKILL_NAME = "remodeck-model-dispatch";
+export const BUILTIN_SKILLS = Object.freeze([
+  SKILL_NAME,
+  COMPUTER_USE_SKILL_NAME,
+  USAGE_SKILL_NAME,
+  MODEL_DISPATCH_SKILL_NAME,
+]);
 export const MANAGED_MARKER = ".remodeck-managed";
 export const SKILL_CLIENTS = Object.freeze(["claude", "codex", "antigravity"]);
 
@@ -320,10 +328,120 @@ export async function uninstallAllSkills({
   return { results, skills };
 }
 
-function agentDesktopCandidates({ env = process.env, platform = process.platform } = {}) {
+const ALLOWED_CUA_CONNECT_CLIENTS = new Set(["claude", "codex", "cursor", "droid"]);
+
+function cuaDriverCandidates({ env = process.env, platform = process.platform, homeDir = "" } = {}) {
   const norm = normalizePlatform(platform);
   const p = pathModuleForPlatform(norm);
-  const home = resolveUserHome(env, norm);
+  const home = String(homeDir || "").trim() || resolveUserHome(env, norm);
+  const customDir = String(env?.CUA_DRIVER_RS_INSTALL_DIR || env?.CUA_DRIVER_BIN_DIR || "").trim();
+  if (norm === "win32") {
+    const localAppData = String(env?.LOCALAPPDATA || "").trim() || p.join(home, "AppData", "Local");
+    return [
+      ...(customDir ? [p.join(customDir, "cua-driver.exe")] : []),
+      p.join(localAppData, "Programs", "Cua", "cua-driver", "bin", "cua-driver.exe"),
+      p.join(home, ".local", "bin", "cua-driver.exe"),
+      p.join(home, ".cua-driver", "packages", "current", "cua-driver.exe"),
+    ];
+  }
+  return [
+    ...(customDir ? [p.join(customDir, "cua-driver")] : []),
+    p.join(home, ".local", "bin", "cua-driver"),
+    "/opt/homebrew/bin/cua-driver",
+    "/usr/local/bin/cua-driver",
+    p.join(home, ".cua-driver", "packages", "current", "cua-driver"),
+  ];
+}
+
+function cuaDriverInstallCommand(platform = process.platform) {
+  return normalizePlatform(platform) === "win32"
+    ? "irm https://cua.ai/driver/install.ps1 | iex"
+    : '/bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)"';
+}
+
+function readJsonSafe(filePath) {
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function readTextSafe(filePath) {
+  try {
+    return readFileSync(filePath, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+function quoteCommandBin(executable = "") {
+  const clean = String(executable || "").trim();
+  if (!clean) return "cua-driver";
+  if (!/[\s"$`\\]/.test(clean)) return clean;
+  const escaped = clean.replace(/[\\"$`]/g, "\\$&");
+  return `"${escaped}"`;
+}
+
+function tryParseJson(raw = "") {
+  const text = String(raw || "").trim();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+async function runExecCapture(runner, cmd, args, opts) {
+  try {
+    const res = await runner(cmd, args, opts);
+    return {
+      ok: true,
+      code: 0,
+      stdout: String(res?.stdout || ""),
+      stderr: String(res?.stderr || ""),
+      message: "",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: err?.code ?? 1,
+      stdout: String(err?.stdout || ""),
+      stderr: String(err?.stderr || ""),
+      message: String(err?.message || err || ""),
+    };
+  }
+}
+
+export function inspectComputerUseMcpClients({
+  homeDir = "",
+  env = process.env,
+  platform = process.platform,
+} = {}) {
+  const norm = normalizePlatform(platform);
+  const p = pathModuleForPlatform(norm);
+  const home = String(homeDir || "").trim() || resolveUserHome(env, norm, os.homedir());
+  if (!home) {
+    return { claude: false, codex: false, antigravity: false, gemini: false };
+  }
+  const claudeJson = readJsonSafe(p.join(home, ".claude.json"));
+  const codexToml = readTextSafe(p.join(home, ".codex", "config.toml"));
+  const agyJson = readJsonSafe(p.join(home, ".gemini", "antigravity", "mcp_config.json"));
+  const geminiJson = readJsonSafe(p.join(home, ".gemini", "settings.json"));
+
+  return {
+    claude: Boolean(claudeJson?.mcpServers?.["cua-driver"] || claudeJson?.mcpServers?.["cua-computer-use"]),
+    codex: /^\s*\[\s*mcp_servers\.(?:"cua-driver"|'cua-driver'|cua-driver)(?:\.|\s*\])/m.test(codexToml),
+    antigravity: Boolean(agyJson?.mcpServers?.["cua-driver"]),
+    gemini: Boolean(geminiJson?.mcpServers?.["cua-driver"]),
+  };
+}
+
+function agentDesktopCandidates({ env = process.env, platform = process.platform, homeDir = "" } = {}) {
+  const norm = normalizePlatform(platform);
+  const p = pathModuleForPlatform(norm);
+  const home = String(homeDir || "").trim() || resolveUserHome(env, norm);
   if (norm === "win32") {
     const appData = String(env?.APPDATA || "").trim() || p.join(home, "AppData", "Roaming");
     return [
@@ -341,49 +459,158 @@ function agentDesktopCandidates({ env = process.env, platform = process.platform
 export function inspectComputerUseRuntime({
   env = process.env,
   platform = process.platform,
+  homeDir = "",
   resolveExecutableImpl = resolveExecutableCrossPlatform,
 } = {}) {
   const norm = normalizePlatform(platform);
-  const executable = resolveExecutableImpl({
-    envVar: "AGENT_DESKTOP_BIN",
-    binaryName: "agent-desktop",
-    candidates: agentDesktopCandidates({ env, platform: norm }),
+  const cuaExecutable = resolveExecutableImpl({
+    envVar: "CUA_DRIVER_BIN",
+    binaryName: "cua-driver",
+    candidates: cuaDriverCandidates({ env, platform: norm, homeDir }),
     env,
     platform: norm,
+    strictExplicit: true,
   }) || "";
+  const agentDesktopExecutable = resolveExecutableImpl({
+    envVar: "AGENT_DESKTOP_BIN",
+    binaryName: "agent-desktop",
+    candidates: agentDesktopCandidates({ env, platform: norm, homeDir }),
+    env,
+    platform: norm,
+    strictExplicit: true,
+  }) || "";
+
+  const activeTool = cuaExecutable ? "cua-driver" : (agentDesktopExecutable ? "agent-desktop" : "cua-driver");
+  const activeExecutable = cuaExecutable || agentDesktopExecutable || "";
+  const mcpConfigured = inspectComputerUseMcpClients({ homeDir, env, platform: norm });
+  const cmdBin = quoteCommandBin(cuaExecutable);
+  const cuaInstallCmd = cuaDriverInstallCommand(norm);
+
   return {
-    tool: "agent-desktop",
-    installed: Boolean(executable),
-    executable,
-    installCommand: "npm install -g agent-desktop",
-    brewCommand: norm === "darwin" ? "brew install agent-desktop" : "",
+    tool: activeTool,
+    preferredTool: "cua-driver",
+    installed: Boolean(cuaExecutable || agentDesktopExecutable),
+    executable: activeExecutable,
+    installCommand: cuaInstallCmd,
+    brewCommand: "",
+    mcpConfigured,
+    mcpCommands: {
+      claude: `claude mcp add --transport stdio cua-driver -- ${cmdBin} mcp`,
+      codex: `codex mcp add cua-driver -- ${cmdBin} mcp`,
+      connect: `${cmdBin} connect`,
+      doctor: `${cmdBin} doctor`,
+      permissions: norm === "darwin" ? `${cmdBin} permissions grant` : "",
+    },
+    runtimes: {
+      cuaDriver: {
+        tool: "cua-driver",
+        installed: Boolean(cuaExecutable),
+        executable: cuaExecutable,
+        installCommand: cuaInstallCmd,
+      },
+      agentDesktop: {
+        tool: "agent-desktop",
+        installed: Boolean(agentDesktopExecutable),
+        executable: agentDesktopExecutable,
+        installCommand: "npm install -g agent-desktop",
+        brewCommand: norm === "darwin" ? "brew install agent-desktop" : "",
+      },
+    },
   };
 }
 
 export async function installComputerUseRuntime({
+  tool = "cua-driver",
   env = process.env,
   platform = process.platform,
+  homeDir = "",
   execImpl = null,
   resolveExecutableImpl = resolveExecutableCrossPlatform,
 } = {}) {
-  const existing = inspectComputerUseRuntime({ env, platform, resolveExecutableImpl });
-  if (existing.installed) {
+  const requestedTool = String(tool || "cua-driver").trim().toLowerCase() === "agent-desktop"
+    ? "agent-desktop"
+    : "cua-driver";
+  const norm = normalizePlatform(platform);
+  const existing = inspectComputerUseRuntime({ env, platform: norm, homeDir, resolveExecutableImpl });
+  const runner = typeof execImpl === "function"
+    ? execImpl
+    : (cmd, args, opts) => execFileCrossPlatform(cmd, args, opts, { platform: norm });
+
+  if (requestedTool === "cua-driver") {
+    if (existing.runtimes.cuaDriver.installed) {
+      return {
+        ok: true,
+        alreadyInstalled: true,
+        tool: "cua-driver",
+        runtime: existing,
+        message: "cua-driver 已就绪",
+      };
+    }
+    const installEnv = {
+      ...env,
+      CUA_DRIVER_NO_CONNECT: "1",
+      CUA_DRIVER_NO_TEST: "1",
+    };
+    try {
+      if (norm === "win32") {
+        await runner(
+          "powershell.exe",
+          [
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1'; irm https://cua.ai/driver/install.ps1 | iex",
+          ],
+          { env: installEnv, timeout: 180_000, windowsHide: true, shell: false },
+        );
+      } else {
+        await runner(
+          "/bin/bash",
+          [
+            "-c",
+            'set -euo pipefail; script="$(curl -fsSL https://cua.ai/driver/install.sh)"; /bin/bash -s -- --no-connect --no-test <<< "$script"',
+          ],
+          { env: installEnv, timeout: 180_000, windowsHide: true, shell: false },
+        );
+      }
+      const runtime = inspectComputerUseRuntime({ env, platform: norm, homeDir, resolveExecutableImpl });
+      const ok = runtime.runtimes.cuaDriver.installed;
+      return {
+        ok,
+        alreadyInstalled: false,
+        tool: "cua-driver",
+        runtime,
+        message: ok
+          ? "cua-driver 安装完成"
+          : `已执行安装，但未在 PATH 中检测到 cua-driver，请执行 ${cuaDriverInstallCommand(norm)}`,
+        nextStep: norm === "darwin" ? "如尚未授权辅助功能/录屏权限，请执行 cua-driver permissions grant" : "",
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        alreadyInstalled: false,
+        tool: "cua-driver",
+        runtime: inspectComputerUseRuntime({ env, platform: norm, homeDir, resolveExecutableImpl }),
+        message: String(err?.stderr || err?.message || err || "安装 cua-driver 失败").trim().slice(0, 300),
+      };
+    }
+  }
+
+  if (existing.runtimes.agentDesktop.installed) {
     return {
       ok: true,
       alreadyInstalled: true,
+      tool: "agent-desktop",
       runtime: existing,
       message: "agent-desktop 已就绪",
     };
   }
-  const norm = normalizePlatform(platform);
   const npmBin = resolveExecutableImpl({
     binaryName: "npm",
     env,
     platform: norm,
   }) || (norm === "win32" ? "npm.cmd" : "npm");
-  const runner = typeof execImpl === "function"
-    ? execImpl
-    : (cmd, args, opts) => execFileCrossPlatform(cmd, args, opts, { platform: norm });
 
   try {
     await runner(
@@ -391,12 +618,14 @@ export async function installComputerUseRuntime({
       ["install", "-g", "agent-desktop", "--no-audit", "--no-fund"],
       { env, timeout: 180_000, windowsHide: true, shell: false },
     );
-    const runtime = inspectComputerUseRuntime({ env, platform: norm, resolveExecutableImpl });
+    const runtime = inspectComputerUseRuntime({ env, platform: norm, homeDir, resolveExecutableImpl });
+    const ok = runtime.runtimes.agentDesktop.installed;
     return {
-      ok: runtime.installed,
+      ok,
       alreadyInstalled: false,
+      tool: "agent-desktop",
       runtime,
-      message: runtime.installed
+      message: ok
         ? "agent-desktop 安装完成"
         : "已执行安装，但未在 PATH 中检测到 agent-desktop，请执行 npm install -g agent-desktop",
     };
@@ -404,8 +633,445 @@ export async function installComputerUseRuntime({
     return {
       ok: false,
       alreadyInstalled: false,
-      runtime: inspectComputerUseRuntime({ env, platform: norm, resolveExecutableImpl }),
+      tool: "agent-desktop",
+      runtime: inspectComputerUseRuntime({ env, platform: norm, homeDir, resolveExecutableImpl }),
       message: String(err?.stderr || err?.message || err || "安装 agent-desktop 失败").trim().slice(0, 300),
     };
   }
+}
+
+function parseMacPermissionsStatus(permJson, runOk = true) {
+  if (!permJson || typeof permJson !== "object") {
+    return {
+      accessibility: null,
+      screenRecording: null,
+      unknown: true,
+      ready: false,
+      missing: ["accessibility", "screen_recording"],
+    };
+  }
+  const ax = typeof permJson.accessibility === "boolean"
+    ? permJson.accessibility
+    : (typeof permJson.accessibilityGranted === "boolean"
+      ? permJson.accessibilityGranted
+      : (permJson.accessibility && typeof permJson.accessibility === "object" && typeof permJson.accessibility.granted === "boolean"
+        ? permJson.accessibility.granted
+        : null));
+  const srRaw = permJson.screen_recording ?? permJson.screenRecording;
+  const sr = typeof srRaw === "boolean"
+    ? srRaw
+    : (typeof permJson.screenRecordingGranted === "boolean"
+      ? permJson.screenRecordingGranted
+      : (srRaw && typeof srRaw === "object" && typeof srRaw.granted === "boolean"
+        ? srRaw.granted
+        : null));
+  const explicitFail = permJson.ok === false || permJson.granted === false || permJson.ready === false || !runOk;
+  const unknown = permJson.status === "unknown" || (ax === null && sr === null);
+  const ready = !explicitFail && !unknown && ax === true && sr === true;
+  const missing = [];
+  if (ax !== true) missing.push("accessibility");
+  if (sr !== true) missing.push("screen_recording");
+  return {
+    accessibility: ax,
+    screenRecording: sr,
+    unknown,
+    ready,
+    missing,
+  };
+}
+
+export async function diagnoseComputerUseRuntime({
+  env = process.env,
+  platform = process.platform,
+  homeDir = "",
+  execImpl = null,
+  resolveExecutableImpl = resolveExecutableCrossPlatform,
+} = {}) {
+  const norm = normalizePlatform(platform);
+  const runtime = inspectComputerUseRuntime({ env, platform: norm, homeDir, resolveExecutableImpl });
+  const runner = typeof execImpl === "function"
+    ? execImpl
+    : (cmd, args, opts) => execFileCrossPlatform(cmd, args, opts, { platform: norm });
+
+  if (runtime.runtimes.cuaDriver.installed) {
+    const cuaExec = runtime.runtimes.cuaDriver.executable;
+    const doctorRun = await runExecCapture(runner, cuaExec, ["doctor", "--json"], {
+      env,
+      timeout: 15_000,
+      windowsHide: true,
+      shell: false,
+    });
+    const doctorJson = tryParseJson(doctorRun.stdout);
+    const probes = Array.isArray(doctorJson?.probes) ? doctorJson.probes : [];
+    const errProbes = probes.filter((p) => String(p?.status || "").toLowerCase() === "err");
+    const warnProbes = probes.filter((p) => String(p?.status || "").toLowerCase() === "warn");
+
+    let permRun = null;
+    let permissionsJson = null;
+    let permissionsReady = null;
+    let permissionsState = null;
+    if (norm === "darwin") {
+      permRun = await runExecCapture(runner, cuaExec, ["permissions", "status", "--json"], {
+        env,
+        timeout: 15_000,
+        windowsHide: true,
+        shell: false,
+      });
+      permissionsJson = tryParseJson(permRun.stdout);
+      permissionsState = parseMacPermissionsStatus(permissionsJson, permRun.ok);
+      permissionsReady = permissionsState.ready;
+    }
+
+    const needsPermissions = norm === "darwin" ? permissionsReady !== true : false;
+    const missingPermissions = norm === "darwin" ? (permissionsState?.missing || []) : [];
+
+    const doctorOk = doctorJson
+      ? doctorJson.ok !== false && errProbes.length === 0 && doctorRun.ok
+      : doctorRun.ok;
+    const ok = Boolean(doctorOk && !needsPermissions);
+    const notes = [];
+    if (errProbes.length) {
+      notes.push(`错误项：${errProbes.map((p) => `${p.label || "check"}(${p.message || ""})`).join("；")}`);
+    } else if (!doctorRun.ok) {
+      notes.push(String(doctorRun.stderr || doctorRun.message || "doctor 检查失败").trim().slice(0, 180));
+    }
+    if (warnProbes.length) {
+      notes.push(`警告项：${warnProbes.map((p) => `${p.label || "warn"}(${p.message || ""})`).join("；")}`);
+    }
+    if (needsPermissions) {
+      notes.push("macOS 辅助功能或录屏权限未完全就绪，请运行 cua-driver permissions grant 授权");
+    }
+    const summary = ok
+      ? (warnProbes.length ? `Cua Driver 基本就绪（${notes.join("；")}）` : "Cua Driver 环境与权限检查通过")
+      : (notes.join("；") || "Cua Driver 自检发现异常");
+
+    return {
+      ok,
+      tool: "cua-driver",
+      runtime,
+      doctor: doctorJson || {
+        ok: doctorRun.ok,
+        code: doctorRun.code,
+        raw: String(doctorRun.stdout || doctorRun.stderr || doctorRun.message || "").trim(),
+      },
+      permissions: permissionsJson || (permRun ? {
+        ok: permRun.ok,
+        code: permRun.code,
+        raw: String(permRun.stdout || permRun.stderr || permRun.message || "").trim(),
+      } : null),
+      permissionsReady,
+      permissionsState,
+      needsPermissions,
+      missingPermissions,
+      summary,
+    };
+  }
+
+  if (runtime.runtimes.agentDesktop.installed) {
+    const adRun = await runExecCapture(runner, runtime.runtimes.agentDesktop.executable, ["status"], {
+      env,
+      timeout: 15_000,
+      windowsHide: true,
+      shell: false,
+    });
+    const output = String(adRun.stdout || adRun.stderr || adRun.message || "").trim();
+    return {
+      ok: adRun.ok,
+      tool: "agent-desktop",
+      runtime,
+      output,
+      permissionsState: null,
+      needsPermissions: false,
+      missingPermissions: [],
+      summary: adRun.ok
+        ? "agent-desktop 状态正常（建议安装 cua-driver 以获得后台 MCP 与 macOS 权限托管能力）"
+        : (output || "agent-desktop 状态检查失败"),
+    };
+  }
+
+  return {
+    ok: false,
+    tool: "cua-driver",
+    runtime,
+    permissionsState: null,
+    needsPermissions: false,
+    missingPermissions: [],
+    summary: "尚未安装 cua-driver 或 agent-desktop",
+  };
+}
+
+export async function connectComputerUseMcp({
+  clients = [],
+  env = process.env,
+  platform = process.platform,
+  homeDir = "",
+  execImpl = null,
+  resolveExecutableImpl = resolveExecutableCrossPlatform,
+} = {}) {
+  const norm = normalizePlatform(platform);
+  const requested = (Array.isArray(clients) ? clients : String(clients || "").split(","))
+    .map((c) => String(c || "").trim().toLowerCase())
+    .filter(Boolean);
+  const invalid = requested.filter((c) => !ALLOWED_CUA_CONNECT_CLIENTS.has(c));
+  if (invalid.length) {
+    throw Object.assign(new Error(`不支持的 MCP 连接客户端：${invalid.join(", ")}`), { status: 400 });
+  }
+
+  const runtimeBefore = inspectComputerUseRuntime({ env, platform: norm, homeDir, resolveExecutableImpl });
+  if (!runtimeBefore.runtimes.cuaDriver.installed) {
+    return {
+      ok: false,
+      tool: "cua-driver",
+      runtime: runtimeBefore,
+      message: "尚未安装 cua-driver，请先安装",
+    };
+  }
+
+  const args = ["connect", "--json"];
+  for (const client of new Set(requested)) {
+    args.push("--client", client);
+  }
+  const runner = typeof execImpl === "function"
+    ? execImpl
+    : (cmd, cmdArgs, opts) => execFileCrossPlatform(cmd, cmdArgs, opts, { platform: norm });
+  const runRes = await runExecCapture(runner, runtimeBefore.runtimes.cuaDriver.executable, args, {
+    env,
+    timeout: 30_000,
+    windowsHide: true,
+    shell: false,
+  });
+  const parsed = tryParseJson(runRes.stdout);
+  const runtime = inspectComputerUseRuntime({ env, platform: norm, homeDir, resolveExecutableImpl });
+  const output = String(runRes.stdout || runRes.stderr || runRes.message || "").trim();
+  const ok = runRes.ok && (parsed ? parsed.ok !== false : true);
+  return {
+    ok,
+    tool: "cua-driver",
+    results: parsed,
+    output,
+    runtime,
+    message: ok
+      ? "已完成 Cua Driver MCP 连接检查/配置"
+      : (String(runRes.stderr || runRes.message || output || "连接 Cua Driver MCP 失败").trim().slice(0, 300)),
+  };
+}
+
+export function resolveComputerUseAcpMcpServers({
+  enabled = false,
+  client = "",
+  env = process.env,
+  platform = process.platform,
+  homeDir = "",
+  resolveExecutableImpl = resolveExecutableCrossPlatform,
+} = {}) {
+  if (!enabled) return [];
+  const runtime = inspectComputerUseRuntime({ env, platform, homeDir, resolveExecutableImpl });
+  const executable = runtime?.runtimes?.cuaDriver?.executable || "";
+  if (!runtime?.runtimes?.cuaDriver?.installed || !executable) return [];
+  const cleanClient = String(client || "").trim().toLowerCase();
+  if (cleanClient && runtime.mcpConfigured && runtime.mcpConfigured[cleanClient] === true) {
+    return [];
+  }
+  return [
+    {
+      name: "cua-driver",
+      command: executable,
+      args: ["mcp"],
+      env: [],
+    },
+  ];
+}
+
+export function launchComputerUsePermissionsGuide({
+  env = process.env,
+  platform = process.platform,
+  homeDir = "",
+  spawnImpl = spawn,
+  resolveExecutableImpl = resolveExecutableCrossPlatform,
+} = {}) {
+  const norm = normalizePlatform(platform);
+  const runtime = inspectComputerUseRuntime({ env, platform: norm, homeDir, resolveExecutableImpl });
+  const cuaExec = runtime?.runtimes?.cuaDriver?.executable || "";
+  if (!runtime?.runtimes?.cuaDriver?.installed || !cuaExec) {
+    return {
+      ok: false,
+      launched: false,
+      command: "",
+      message: "尚未安装 cua-driver，请先启用桌面操控完成安装",
+    };
+  }
+  if (norm === "win32") {
+    return {
+      ok: true,
+      launched: false,
+      command: "",
+      message: "Windows 无需系统授权弹窗，请确保在已登录的交互式桌面会话中运行",
+    };
+  }
+  if (norm !== "darwin") {
+    return {
+      ok: true,
+      launched: false,
+      command: "",
+      message: "Linux 请确保桌面环境已启用 X11/XWayland 与 AT-SPI 2 无障碍服务",
+    };
+  }
+  const command = `${quoteCommandBin(cuaExec)} permissions grant`;
+  if (env?.AGENT_CONTROL_NO_HOST_OPEN === "1") {
+    return {
+      ok: true,
+      launched: false,
+      skipped: true,
+      command,
+      message: "测试环境已跳过打开权限引导窗口",
+    };
+  }
+  try {
+    const child = spawnImpl(cuaExec, ["permissions", "grant"], {
+      env,
+      detached: true,
+      stdio: "ignore",
+    });
+    child?.on?.("error", () => {});
+    child?.unref?.();
+    return {
+      ok: Boolean(child),
+      launched: Boolean(child),
+      command,
+      message: "已弹出 macOS 权限引导窗口，请在系统设置中打开「辅助功能」和「录屏与系统录音」两个开关",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      launched: false,
+      command,
+      message: String(err?.message || err || "打开权限引导失败").trim().slice(0, 200),
+    };
+  }
+}
+
+export async function enableComputerUse({
+  env = process.env,
+  platform = process.platform,
+  homeDir = "",
+  autoLaunchPermissionsGuide = true,
+  execImpl = null,
+  spawnImpl = spawn,
+  resolveExecutableImpl = resolveExecutableCrossPlatform,
+} = {}) {
+  const norm = normalizePlatform(platform);
+  const resolvedHome = String(homeDir || "").trim() || resolveUserHome(env, norm, os.homedir()) || os.homedir();
+  const steps = {};
+
+  const installRes = await installComputerUseRuntime({
+    tool: "cua-driver",
+    env,
+    platform: norm,
+    homeDir: resolvedHome,
+    execImpl,
+    resolveExecutableImpl,
+  });
+  steps.install = {
+    ok: Boolean(installRes?.ok),
+    alreadyInstalled: Boolean(installRes?.alreadyInstalled),
+    message: installRes?.message || "",
+  };
+  if (!installRes?.ok) {
+    return {
+      ok: false,
+      enabled: false,
+      ready: false,
+      needsPermissions: false,
+      missingPermissions: [],
+      permissionsState: null,
+      permissionGuideLaunched: false,
+      permissionCommand: "",
+      step: "install",
+      message: installRes?.message || "安装 Cua Driver 失败",
+      runtime: installRes?.runtime || inspectComputerUseRuntime({ env, platform: norm, homeDir: resolvedHome, resolveExecutableImpl }),
+      steps,
+    };
+  }
+
+  try {
+    const skillRes = await installSkill({
+      homeDir: resolvedHome,
+      skillName: COMPUTER_USE_SKILL_NAME,
+    });
+    steps.skill = { ok: true, results: skillRes.results };
+  } catch (err) {
+    steps.skill = { ok: false, message: String(err?.message || err || "同步技能失败") };
+  }
+
+  try {
+    const mcpRes = await connectComputerUseMcp({
+      env,
+      platform: norm,
+      homeDir: resolvedHome,
+      execImpl,
+      resolveExecutableImpl,
+    });
+    steps.mcp = { ok: Boolean(mcpRes?.ok), message: mcpRes?.message || "" };
+  } catch (err) {
+    steps.mcp = { ok: false, message: String(err?.message || err || "连接 MCP 失败") };
+  }
+
+  const diagnose = await diagnoseComputerUseRuntime({
+    env,
+    platform: norm,
+    homeDir: resolvedHome,
+    execImpl,
+    resolveExecutableImpl,
+  });
+  steps.diagnose = {
+    ok: Boolean(diagnose?.ok),
+    needsPermissions: Boolean(diagnose?.needsPermissions),
+    summary: diagnose?.summary || "",
+  };
+
+  let guide = null;
+  if (diagnose.needsPermissions && autoLaunchPermissionsGuide) {
+    guide = launchComputerUsePermissionsGuide({
+      env,
+      platform: norm,
+      homeDir: resolvedHome,
+      spawnImpl,
+      resolveExecutableImpl,
+    });
+    steps.permissionsGuide = guide;
+  }
+
+  const runtime = inspectComputerUseRuntime({
+    env,
+    platform: norm,
+    homeDir: resolvedHome,
+    resolveExecutableImpl,
+  });
+  const ready = Boolean(runtime.runtimes.cuaDriver.installed && !diagnose.needsPermissions && diagnose.ok);
+
+  let message = "";
+  if (diagnose.needsPermissions) {
+    message = guide?.launched
+      ? "已完成安装与接入，请在弹出的系统窗口中授予「辅助功能」和「录屏」权限"
+      : "已完成安装与接入，还需在 macOS 系统中授予「辅助功能」和「录屏」权限";
+  } else if (ready) {
+    message = "桌面操控（Cua Driver）已全部就绪";
+  } else {
+    message = diagnose.summary || "已完成安装与接入，请查看自检提示";
+  }
+
+  return {
+    ok: true,
+    enabled: true,
+    ready,
+    needsPermissions: Boolean(diagnose.needsPermissions),
+    missingPermissions: diagnose.missingPermissions || [],
+    permissionsState: diagnose.permissionsState || null,
+    permissionGuideLaunched: Boolean(guide?.launched),
+    permissionCommand: runtime.mcpCommands?.permissions || "",
+    diagnose,
+    runtime,
+    steps,
+    message,
+  };
 }

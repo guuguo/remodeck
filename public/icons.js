@@ -88,6 +88,7 @@ const PROVIDER_ICON_PATHS = Object.freeze({
   codex: `<path d="M8 1.85 13.3 4.9v6.2L8 14.15 2.7 11.1V4.9L8 1.85Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="m5.9 6.6 2.1 1.4-2.1 1.4M8.5 9.5h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>`,
   claude: `<path d="M8 1.8v12.4M1.8 8h12.4M3.6 3.6l8.8 8.8M12.4 3.6l-8.8 8.8" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/><circle cx="8" cy="8" r="1.45" fill="currentColor"/>`,
   grok: `<path d="M3.2 2.8 12.8 13.2M6.2 2.8l6.6 10.4M12.5 2.8 3.5 13.2" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>`,
+  web: `<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.45"/><ellipse cx="8" cy="8" rx="2.75" ry="6" stroke="currentColor" stroke-width="1.35"/><path d="M2.4 8h11.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>`,
   default: `<circle cx="8" cy="8" r="4.5" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/>`,
 });
 

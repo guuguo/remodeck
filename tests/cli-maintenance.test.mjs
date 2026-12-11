@@ -14,11 +14,84 @@ test("hasSignedInProfile checks signedIn or authenticated flags per provider", (
     { provider: "codex", account: { signedIn: true } },
     { provider: "claude", account: { signedIn: false } },
     { provider: "grok", authenticated: true },
+    { provider: "qoder", account: { signedIn: true }, health: { disabled: true } },
   ];
   assert.equal(hasSignedInProfile(profiles, "codex"), true);
   assert.equal(hasSignedInProfile(profiles, "claude"), false);
   assert.equal(hasSignedInProfile(profiles, "grok"), true);
+  assert.equal(hasSignedInProfile(profiles, "qoder"), false);
   assert.equal(hasSignedInProfile(profiles, "antigravity"), false);
+});
+
+test("CliMaintenanceManager never auto-installs, checks in background, or upgrades CLIs without an active signed-in account", async () => {
+  const calls = [];
+  const manager = new CliMaintenanceManager({
+    platform: "darwin",
+    resolveExecutableImpl: ({ binaryName }) => {
+      if (binaryName === "npm") return "/usr/local/bin/npm";
+      if (binaryName === "codex") return "/usr/local/bin/codex";
+      if (binaryName === "claude") return "/usr/local/bin/claude";
+      return null;
+    },
+    realpathImpl: (p) => {
+      if (p.endsWith("/codex")) return "/usr/local/lib/node_modules/@openai/codex/bin/codex.js";
+      if (p.endsWith("/claude")) return "/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js";
+      return p;
+    },
+    execImpl: async (bin, args) => {
+      calls.push({ bin, args });
+      if (bin === "/usr/local/bin/codex" && args[0] === "--version") {
+        return { stdout: "codex-cli 0.162.0\n", stderr: "" };
+      }
+      if (bin === "/usr/local/bin/claude" && args[0] === "--version") {
+        return { stdout: "2.1.100 (Claude Code)\n", stderr: "" };
+      }
+      if (bin === "/usr/local/bin/npm" && args[0] === "view" && args[1] === "@openai/codex") {
+        return { stdout: "0.170.0\n", stderr: "" };
+      }
+      if (bin === "/usr/local/bin/npm" && args[0] === "view" && args[1] === "@anthropic-ai/claude-code") {
+        return { stdout: "2.1.200\n", stderr: "" };
+      }
+      throw new Error(`Unexpected command: ${bin} ${args.join(" ")}`);
+    },
+  });
+
+  const unsignedProfiles = [
+    { provider: "codex", account: { signedIn: false } },
+    { provider: "claude", account: { signedIn: false } },
+    { provider: "antigravity", account: { signedIn: false } },
+  ];
+  const disabledProfiles = [
+    { provider: "codex", account: { signedIn: true }, health: { disabled: true } },
+    { provider: "antigravity", account: { signedIn: true }, health: { disabled: true } },
+  ];
+
+  for (const profileSet of [[], unsignedProfiles, disabledProfiles]) {
+    assert.deepEqual(manager.ensureMissingClis(profileSet), []);
+    const autoRes = await manager.ensureUpToDateClis(profileSet, {
+      isIdle: () => true,
+      autoUpgrade: true,
+      forceCheck: true,
+    });
+    assert.deepEqual(autoRes.upgraded, []);
+  }
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls.length, 0);
+
+  // Manual checkUpdates still surfaces updates on installed CLIs, but background auto-maintenance still refuses to upgrade without auth.
+  const manualChecked = await manager.checkUpdates(unsignedProfiles, { force: true });
+  assert.equal(manualChecked.codex.updateAvailable, true);
+  assert.equal(manualChecked.claude.updateAvailable, true);
+  assert.ok(calls.some((c) => c.args[0] === "view"));
+
+  calls.length = 0;
+  const afterManualAuto = await manager.ensureUpToDateClis(unsignedProfiles, {
+    isIdle: () => true,
+    autoUpgrade: true,
+    forceCheck: false,
+  });
+  assert.deepEqual(afterManualAuto.upgraded, []);
+  assert.equal(calls.length, 0);
 });
 
 test("CliMaintenanceManager auto-installs missing npm-based CLI when auth exists", async () => {
@@ -396,7 +469,18 @@ test("CliMaintenanceManager supports Grok JSON self-update and Qoder standalone 
   assert.equal(checked.qoder.latestVersion, "1.1.104");
   assert.equal(checked.qoder.updateAvailable, true);
 
-  const idleRes = await standaloneManager.ensureUpToDateClis([], { isIdle: () => true, autoUpgrade: true, forceCheck: false });
+  const noAuthRes = await standaloneManager.ensureUpToDateClis([], { isIdle: () => true, autoUpgrade: true, forceCheck: false });
+  assert.deepEqual(noAuthRes.upgraded, []);
+
+  const signedInStandaloneProfiles = [
+    { provider: "grok", authenticated: true },
+    { provider: "qoder", account: { signedIn: true } },
+  ];
+  const idleRes = await standaloneManager.ensureUpToDateClis(signedInStandaloneProfiles, {
+    isIdle: () => true,
+    autoUpgrade: true,
+    forceCheck: false,
+  });
   assert.equal(idleRes.upgraded.includes("grok"), true);
   assert.equal(idleRes.upgraded.includes("qoder"), true);
   assert.equal(idleRes.checked.grok.installedVersion, "1.0.100");
@@ -494,8 +578,15 @@ test("CliMaintenanceManager handles Antigravity selfUpdateOnly, ZCode desktop bu
   assert.equal(checked.gemini.latestVersion, "0.63.0");
   assert.equal(checked.gemini.updateAvailable, true);
 
-  // ensureUpToDateClis updates gemini automatically, never blindly upgrades selfUpdateOnly agy or desktop-bundle zcode
-  const autoRes = await manager.ensureUpToDateClis([], { isIdle: () => true, autoUpgrade: true, forceCheck: false });
+  // ensureUpToDateClis skips unauthenticated CLIs, updates signed-in gemini automatically, and never blindly upgrades selfUpdateOnly agy or desktop-bundle zcode
+  const noAuthRes = await manager.ensureUpToDateClis([], { isIdle: () => true, autoUpgrade: true, forceCheck: false });
+  assert.deepEqual(noAuthRes.upgraded, []);
+  const signedInMultiProfiles = [
+    { provider: "antigravity", account: { signedIn: true } },
+    { provider: "zcode", account: { signedIn: true } },
+    { provider: "gemini", account: { signedIn: true } },
+  ];
+  const autoRes = await manager.ensureUpToDateClis(signedInMultiProfiles, { isIdle: () => true, autoUpgrade: true, forceCheck: false });
   assert.deepEqual(autoRes.upgraded, ["gemini"]);
   assert.equal(agyVer, "1.5.20");
 

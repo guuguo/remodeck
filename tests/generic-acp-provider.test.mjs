@@ -10,6 +10,7 @@ import { ProviderHub } from "../src/provider-hub.mjs";
 import { discoverAutoAcpSpecs, loadCustomCliSpecs } from "../src/providers/generic-acp-catalog.mjs";
 import { GenericAcpProvider } from "../src/providers/generic-acp-provider.mjs";
 import { TerminalService } from "../src/terminal-service.mjs";
+import { createThreadMetaStore } from "../src/thread-meta-store.mjs";
 
 const MOCK_ACP_CLI = fileURLToPath(new URL("./helpers/mock-acp-cli.mjs", import.meta.url));
 
@@ -296,4 +297,95 @@ test("ProviderHub auto-discovers CLIs at startup, indexes mirrored threads, and 
   assert.ok(rescanRes.added.includes("auggie"));
   assert.ok(rescanRes.providers.some((p) => p.id === "auggie" && p.installed));
   assert.equal(rescanRes.cliStatus.auggie.cliInstalled, true);
+});
+
+test("computerUseAcpMcp setting defaults false, persists, and forwards cua-driver mcpServers on ACP session/new", async (t) => {
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-generic-acp-mcp-"));
+  const dataDir = resolve(root, "data");
+  const binDir = resolve(root, "bin");
+  await Promise.all([mkdir(dataDir, { recursive: true }), mkdir(binDir, { recursive: true })]);
+  let hub = null;
+  t.after(async () => {
+    await hub?.close?.();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const metaStore = createThreadMetaStore({ filePath: resolve(dataDir, "thread-meta.json") });
+  assert.equal(metaStore.getSettings().computerUseAcpMcp, false);
+  const updatedSettings = await metaStore.setSettings({ computerUseAcpMcp: true });
+  assert.equal(updatedSettings.computerUseAcpMcp, true);
+
+  const traceFile = resolve(root, "acp-session-trace.jsonl");
+  const recorderCli = resolve(binDir, "mock-acp-record.mjs");
+  await writeFile(recorderCli, `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const tracePath = process.env.MOCK_ACP_TRACE_FILE;
+const rl = createInterface({ input: process.stdin });
+rl.on("close", () => process.exit(0));
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (tracePath) appendFileSync(tracePath, JSON.stringify(msg) + "\\n");
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }) + "\\n");
+  } else if (msg.method === "session/new") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "rec-sess-1" } }) + "\\n");
+  } else if (msg.method === "session/load" || msg.method === "session/set_config_option" || msg.method === "session/set_model") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+  } else if (msg.method === "session/prompt") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+  }
+});
+`, { mode: 0o755 });
+  await chmod(recorderCli, 0o755);
+
+  const cuaFakeBin = resolve(binDir, "cua-driver");
+  await writeFile(cuaFakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await chmod(cuaFakeBin, 0o755);
+
+  const geminiShim = resolve(binDir, "gemini");
+  await writeFile(geminiShim, `#!/bin/sh\nexec "${process.execPath}" "${recorderCli}" "$@"\n`, { mode: 0o755 });
+  await chmod(geminiShim, 0o755);
+
+  const env = {
+    HOME: root,
+    USERPROFILE: root,
+    PATH: binDir,
+    GEMINI_BIN: geminiShim,
+    CUA_DRIVER_BIN: cuaFakeBin,
+    MOCK_ACP_TRACE_FILE: traceFile,
+    AGENT_CONTROL_AUTO_INSTALL_CLI: "0",
+    AGENT_CONTROL_ZCODE_HOME: resolve(root, "zcode"),
+    AGENT_CONTROL_AGY_APP_DATA_DIRS: JSON.stringify([{ id: "cli", label: "Agy", home: resolve(root, "agy"), profileType: "cli" }]),
+    AGENT_CONTROL_GROK_HOMES: JSON.stringify([{ id: "default", label: "Grok", home: resolve(root, "grok") }]),
+  };
+
+  hub = new ProviderHub({
+    env,
+    dataDir,
+    autoMaintainClis: false,
+    enableQueueDrain: false,
+  });
+  await hub.init();
+
+  await hub.setSettings({ computerUseAcpMcp: true });
+  const started = await hub.startThread({
+    provider: "gemini",
+    profileId: "default",
+    cwd: root,
+    text: "hello",
+    permissionMode: "workspace",
+  });
+  await waitFor(async () => {
+    const r = await hub.readThread(started.thread.id).catch(() => null);
+    return r?.thread?.turns?.[0]?.status === "completed";
+  });
+
+  const { readFileSync } = await import("node:fs");
+  const lines = readFileSync(traceFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const sessionNew = lines.find((m) => m.method === "session/new");
+  assert.ok(sessionNew);
+  assert.deepEqual(sessionNew.params.mcpServers, [
+    { name: "cua-driver", command: cuaFakeBin, args: ["mcp"], env: [] },
+  ]);
 });

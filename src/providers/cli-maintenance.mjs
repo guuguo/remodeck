@@ -162,7 +162,11 @@ export function resolveRealCliExecutable(provider, {
 
 export function hasSignedInProfile(profiles = [], provider) {
   return Array.isArray(profiles) && profiles.some(
-    (profile) => profile?.provider === provider && Boolean(profile?.account?.signedIn || profile?.authenticated),
+    (profile) => (
+      profile?.provider === provider
+      && !profile?.health?.disabled
+      && Boolean(profile?.account?.signedIn || profile?.authenticated)
+    ),
   );
 }
 
@@ -821,12 +825,13 @@ export class CliMaintenanceManager {
     }
   }
 
-  async checkUpdates(profiles = [], { force = false, checkIntervalMs = DEFAULT_UPDATE_CHECK_INTERVAL_MS } = {}) {
+  async checkUpdates(profiles = [], { force = false, checkIntervalMs = DEFAULT_UPDATE_CHECK_INTERVAL_MS, onlySignedIn = false } = {}) {
     const snapshot = this.inspect(profiles);
     const now = Date.now();
     await Promise.all(Object.values(snapshot).map(async (item) => {
       const spec = this.#getSpec(item.provider);
       if (!item.cliInstalled || !spec) return;
+      if (onlySignedIn && !item.hasAuth) return;
       const prev = this.#state.get(item.provider) || {};
       if (!force && prev.lastUpdateCheckAt && (now - prev.lastUpdateCheckAt) < checkIntervalMs) {
         return;
@@ -1047,13 +1052,13 @@ export class CliMaintenanceManager {
   }
 
   async ensureUpToDateClis(profiles = [], { isIdle = () => true, autoUpgrade = true, forceCheck = false } = {}) {
-    const snapshot = await this.checkUpdates(profiles, { force: forceCheck });
+    const snapshot = await this.checkUpdates(profiles, { force: forceCheck, onlySignedIn: true });
     if (!autoUpgrade || !isIdle()) {
       return { checked: snapshot, upgraded: [] };
     }
     const upgraded = [];
     for (const item of Object.values(snapshot)) {
-      if (!item.cliInstalled || !item.updatable || !item.updateAvailable || item.selfUpdateOnly || item.installing) continue;
+      if (!item.hasAuth || !item.cliInstalled || !item.updatable || !item.updateAvailable || item.selfUpdateOnly || item.installing) continue;
       if (item.lastAttemptAt && (Date.now() - item.lastAttemptAt) < this.#cooldownMs) continue;
       if (!isIdle()) break;
       const res = await this.upgradeCli(item.provider);

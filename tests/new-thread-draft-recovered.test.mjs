@@ -31,7 +31,9 @@ function harness(names) {
     resolveComposerSubmission, extractGoalDirective,
     normalizeUiPermissionMode: (s) => s, saveDefaultPermissionMode: (s) => s,
     formatActionError: (err, fallback) => err?.message || fallback,
-    usageTracker: { track() {}, syncView() {} },
+    usageTracker: { track() {}, syncView() {}, funnel() {} },
+    LAST_AGENT_KEY: "ac.lastAgent",
+    t: (text) => text,
     isCodexOfficialClientErrorText: () => false,
     findFailoverCandidateProfile: () => null,
     activeEditingQueueItem: () => null, isActiveThreadRunning: () => false,
@@ -105,7 +107,7 @@ test("first send creates thread in the draft project with bottom model and effor
   el("promptInput").value = "检查离线问题";
   await ctx.handleSend();
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].path, "api/thread/new");
+  assert.equal(requests[0].path, "./api/thread/new");
   assert.equal(requests[0].payload.cwd, "/客户问题");
   assert.equal(requests[0].payload.profileId, "work");
   assert.equal(requests[0].payload.model, "gpt-6.1-sol");

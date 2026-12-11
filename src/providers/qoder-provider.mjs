@@ -27,11 +27,19 @@ export class QoderProvider {
   #operations = new Map();
   #onEvent;
   #onServerRequest;
+  #resolveMcpServers;
 
-  constructor({ env = process.env, dataDir = defaultDataDir(env), onEvent = () => {}, onServerRequest = () => {} } = {}) {
+  constructor({ env = process.env, dataDir = defaultDataDir(env), onEvent = () => {}, onServerRequest = () => {}, resolveMcpServers = null } = {}) {
     this.#env = env;
     this.#dataPath = resolve(dataDir, "qoder-threads.json");
+    this.#resolveMcpServers = typeof resolveMcpServers === "function" ? resolveMcpServers : null;
     this.setCallbacks({ onEvent, onServerRequest });
+  }
+
+  #sessionMcpServers() {
+    if (typeof this.#resolveMcpServers !== "function") return [];
+    const list = this.#resolveMcpServers("qoder");
+    return Array.isArray(list) ? list : [];
   }
 
   setCallbacks({ onEvent, onServerRequest } = {}) {
@@ -134,8 +142,19 @@ export class QoderProvider {
       const thought = type === "agent_thought_chunk";
       const text = update.content?.text || "";
       const id = `${active.turn.id}:${thought ? "thought" : "agent"}:${active.segment}`;
+      const nowSec = Math.floor(Date.now() / 1000);
       let item = active.turn.items.find((entry) => entry.id === id);
-      if (!item) { item = { id, type: thought ? "reasoning" : "agentMessage", text: "" }; active.turn.items.push(item); }
+      if (!item) {
+        item = {
+          id,
+          type: thought ? "reasoning" : "agentMessage",
+          text: "",
+          ...(!thought ? { createdAt: nowSec, completedAt: nowSec } : {}),
+        };
+        active.turn.items.push(item);
+      } else if (!thought) {
+        item.completedAt = nowSec;
+      }
       item.text += text;
       if (thought) active.thought += text; else active.text += text;
       this.#emit("stream_delta", thread.rawId, { turnId: active.turn.id, itemId: id, kind: thought ? "reasoning" : "text", delta: text });
@@ -180,7 +199,7 @@ export class QoderProvider {
       permissionMode: normalizePermissionMode(permissionMode), createdAt: now, updatedAt: now, preview: cleanPreviewText(text), firstUserText: text, turns: [] };
     const client = await this.#client(thread);
     try {
-      const created = await client.newSession({ cwd: thread.cwd });
+      const created = await client.newSession({ cwd: thread.cwd, mcpServers: this.#sessionMcpServers() });
       if (!created?.sessionId) throw new Error("Qoder 未返回会话 ID");
       const draft = thread.rawId;
       thread.rawId = created.sessionId;
@@ -214,7 +233,7 @@ export class QoderProvider {
     let client;
     try {
       client = await this.#client(thread);
-      await client.ensureSessionLoaded(rawId, { cwd: thread.cwd });
+      await client.ensureSessionLoaded(rawId, { cwd: thread.cwd, mcpServers: this.#sessionMcpServers() });
       thread.turns.push(turn); thread.updatedAt = turn.startedAt; thread.preview = cleanPreviewText(text);
       await this.#save();
     } catch (error) { this.#active.delete(rawId); throw error; }

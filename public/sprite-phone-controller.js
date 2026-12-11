@@ -1,6 +1,6 @@
-import { apiGet, apiUrl, isDemoMode } from "./api-client.js?v=20261203v";
-import { appendSpriteTurn, parseSpriteNdjson } from "./sprite-assistant.js?v=20261201b";
-import { encodePcm16SamplesToWav, mergeQueuedVoiceTurns, uint8ArrayToBase64 } from "./voice-copilot.js?v=20261124drive";
+import { apiGet, apiUrl, isDemoMode } from "./api-client.js?v=20261210wave2j";
+import { appendSpriteTurn, parseSpriteNdjson } from "./sprite-assistant.js?v=20261210wave2j";
+import { encodePcm16SamplesToWav, mergeQueuedVoiceTurns, uint8ArrayToBase64 } from "./voice-copilot.js?v=20261210wave2j";
 
 const VALID_PHONE_PHASES = new Set(["idle", "listening", "thinking", "speaking"]);
 const VALID_VIEW_MODES = new Set(["popover", "fullscreen", "phone"]);
@@ -19,6 +19,18 @@ export function createSpritePhoneController({
 } = {}) {
   const $ = getEl;
   const getFetch = () => fetchImpl || (typeof fetch === "function" ? fetch : null);
+  const apiGetJson = async (relPath) => {
+    if (fetchImpl && !isDemoMode()) {
+      const res = await fetchImpl(apiUrl(relPath), {
+        method: "GET",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      if (!res?.ok) throw new Error(`HTTP ${res?.status || 500}`);
+      return await res.json();
+    }
+    return apiGet(relPath);
+  };
   const raf = (fn) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(fn) : setTimeout(fn, 0));
 
   const {
@@ -45,6 +57,201 @@ export function createSpritePhoneController({
     postAssistantJson = async () => ({}),
     formatTimerText = (sec = 0) => String(sec),
   } = callbacks;
+
+  let phoneNoticeTimer = null;
+
+  function pushAssistantTurn(text) {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    const prev = Array.isArray(state.sprite.turns) ? state.sprite.turns : [];
+    state.sprite.turns = [...prev, { role: "assistant", text: clean }].slice(-12);
+  }
+
+  function ensureNoticeState() {
+    if (!Array.isArray(state.sprite.seenNoticeIds)) state.sprite.seenNoticeIds = [];
+    if (!Array.isArray(state.sprite.phonePendingNotices)) state.sprite.phonePendingNotices = [];
+  }
+
+  function hasSeenNoticeId(id) {
+    ensureNoticeState();
+    const key = String(id || "").trim();
+    return Boolean(key && state.sprite.seenNoticeIds.includes(key));
+  }
+
+  function markNoticeSeen(id) {
+    ensureNoticeState();
+    const key = String(id || "").trim();
+    if (!key || state.sprite.seenNoticeIds.includes(key)) return;
+    state.sprite.seenNoticeIds.push(key);
+    if (state.sprite.seenNoticeIds.length > 100) {
+      state.sprite.seenNoticeIds.splice(0, state.sprite.seenNoticeIds.length - 100);
+    }
+  }
+
+  function formatProactiveNoticeSpeech(notice) {
+    if (!notice) return "";
+    const text = String(notice.text || notice.summary || "").trim();
+    if (!text) return "";
+    if (notice.kind === "approval") {
+      return `${text}，要我现在帮你批准吗？`;
+    }
+    if (notice.asking || notice.question) {
+      return `${text} 你直接告诉我怎么回复它就行。`;
+    }
+    if (notice.kind === "failed") {
+      return `${text} 要我换个模型重试吗？`;
+    }
+    return `汇报一下，${text}`;
+  }
+
+  async function ackNoticeIds(ids = [], { voiceOnly = false } = {}) {
+    const cleanIds = (Array.isArray(ids) ? ids : [])
+      .map((id) => String(id || "").trim())
+      .filter(Boolean);
+    if (!cleanIds.length) return;
+    try {
+      await postAssistantJson("api/assistant/notices/ack", {
+        ids: cleanIds,
+        voiceOnly: Boolean(voiceOnly),
+      });
+    } catch {}
+  }
+
+  function buildNoticeChips(notices = []) {
+    const chips = [];
+    const seen = new Set();
+    for (const notice of notices) {
+      const threadId = String(notice?.threadId || "").trim();
+      const topicId = String(notice?.topicId || "").trim();
+      if (threadId && !seen.has(`thread:${threadId}`)) {
+        seen.add(`thread:${threadId}`);
+        chips.push({
+          kind: "thread",
+          id: threadId,
+          label: String(notice.topicName || notice.title || "查看线程").trim().slice(0, 20),
+        });
+      } else if (topicId && !seen.has(`topic:${topicId}`)) {
+        seen.add(`topic:${topicId}`);
+        chips.push({
+          kind: "topic",
+          id: topicId,
+          label: String(notice.topicName || "查看工位").trim().slice(0, 20),
+        });
+      }
+      if (chips.length >= 3) break;
+    }
+    return chips;
+  }
+
+  function clearPhoneNoticeTimer() {
+    if (phoneNoticeTimer) {
+      clearTimeout(phoneNoticeTimer);
+      phoneNoticeTimer = null;
+    }
+  }
+
+  function drainPhoneNotices() {
+    ensureNoticeState();
+    if (!state.sprite.phoneCallActive) return false;
+    if (
+      state.sprite.phonePhase !== "listening"
+      || state.sprite.speechActive
+      || state.sprite.busy
+      || state.sprite.transcribing
+      || state.sprite.speaking
+      || (Array.isArray(state.sprite.phonePendingTurns) && state.sprite.phonePendingTurns.length > 0)
+    ) {
+      return false;
+    }
+    if (!state.sprite.phonePendingNotices.length) return false;
+    const batch = state.sprite.phonePendingNotices.splice(0, 2);
+    const spoken = batch.map((n) => formatProactiveNoticeSpeech(n)).filter(Boolean).join(" ");
+    if (!spoken) return false;
+    const turnContext = batch
+      .map((n) => {
+        const prefix = n.kind === "approval"
+          ? "[待审批] "
+          : (n.kind === "failed" ? "[执行失败] " : (n.asking ? "[待回复] " : "[已完成] "));
+        const refs = [
+          n.requestId ? `requestId=${n.requestId}` : "",
+          n.threadId ? `threadId=${n.threadId}` : "",
+        ].filter(Boolean).join(" ");
+        return `${prefix}${formatProactiveNoticeSpeech(n)}${refs ? ` [${refs}]` : ""}`;
+      })
+      .join("；");
+    pushAssistantTurn(turnContext || spoken);
+    const tone = batch.some((n) => n.kind === "failed")
+      ? "worry"
+      : (batch.some((n) => n.kind === "approval" || n.asking) ? "remind" : "good");
+    pushSpriteMessage({
+      role: "sprite",
+      tone,
+      text: spoken,
+      spokenText: spoken,
+      notices: batch,
+      chips: buildNoticeChips(batch),
+    });
+    void ackNoticeIds(batch.map((n) => n.id), { voiceOnly: true });
+    if (state.sprite.phonePendingNotices.length > 0) {
+      scheduleDrainPhoneNotices(600);
+    }
+    return true;
+  }
+
+  function scheduleDrainPhoneNotices(delayMs = 450) {
+    clearPhoneNoticeTimer();
+    if (!state.sprite.phoneCallActive) return;
+    ensureNoticeState();
+    if (!state.sprite.phonePendingNotices.length) return;
+    if (delayMs <= 0) {
+      drainPhoneNotices();
+      return;
+    }
+    phoneNoticeTimer = setTimeout(() => {
+      phoneNoticeTimer = null;
+      drainPhoneNotices();
+    }, delayMs);
+    phoneNoticeTimer.unref?.();
+  }
+
+  function handleAssistantNotice(notice) {
+    if (!notice?.id) return false;
+    ensureNoticeState();
+    const id = String(notice.id).trim();
+    if (!id || hasSeenNoticeId(id)) return false;
+    markNoticeSeen(id);
+    if (state.sprite.phoneCallActive) {
+      const threadId = String(notice.threadId || "").trim();
+      const kind = String(notice.kind || "").trim();
+      state.sprite.phonePendingNotices = state.sprite.phonePendingNotices.filter(
+        (item) => !(threadId && item.threadId === threadId && item.kind === kind),
+      );
+      state.sprite.phonePendingNotices.push(notice);
+      if (state.sprite.phonePendingNotices.length > 6) {
+        state.sprite.phonePendingNotices.splice(0, state.sprite.phonePendingNotices.length - 6);
+      }
+      scheduleDrainPhoneNotices(120);
+      return true;
+    }
+    const text = String(notice.text || notice.summary || "").trim();
+    if (!text) return false;
+    const tone = notice.kind === "failed"
+      ? "worry"
+      : (notice.kind === "approval" || notice.asking ? "remind" : "good");
+    pushAssistantTurn(text);
+    pushSpriteMessage({
+      role: "sprite",
+      tone,
+      text,
+      notices: [notice],
+      chips: buildNoticeChips([notice]),
+      popToast: !state.sprite.open,
+    });
+    if (state.sprite.viewMode === "fullscreen" || state.sprite.open) {
+      void ackNoticeIds([id], { voiceOnly: false });
+    }
+    return true;
+  }
 
   function logSpritePhoneEvent(event, { callId = "", turnId = "", fromPhase = "", toPhase = "", detail = null } = {}) {
     const cid = String(callId || state.sprite.phoneCallId || "").trim();
@@ -112,11 +319,40 @@ export function createSpritePhoneController({
       return;
     }
     try {
-      const res = await apiGet("/api/assistant/models");
+      const res = await apiGetJson("./api/assistant/models");
       if (Array.isArray(res?.options) && res.options.length) {
         state.sprite.modelOptions = res.options;
         state.sprite.modelsLoadedAt = Date.now();
         renderSpriteAssistantMount();
+      }
+    } catch {}
+  }
+
+  async function pullFullscreenNotices() {
+    try {
+      const res = await apiGetJson("./api/assistant/notices?limit=5");
+      const list = Array.isArray(res?.notices) ? res.notices : (Array.isArray(res) ? res : []);
+      const ackIds = [];
+      for (const notice of list) {
+        if (!notice?.id || hasSeenNoticeId(notice.id)) continue;
+        markNoticeSeen(notice.id);
+        const text = String(notice.text || notice.summary || "").trim();
+        if (!text) continue;
+        const tone = notice.kind === "failed"
+          ? "worry"
+          : (notice.kind === "approval" || notice.asking ? "remind" : "good");
+        pushAssistantTurn(text);
+        pushSpriteMessage({
+          role: "sprite",
+          tone,
+          text,
+          notices: [notice],
+          chips: buildNoticeChips([notice]),
+        });
+        ackIds.push(String(notice.id).trim());
+      }
+      if (ackIds.length) {
+        void ackNoticeIds(ackIds, { voiceOnly: false });
       }
     } catch {}
   }
@@ -128,6 +364,7 @@ export function createSpritePhoneController({
     state.sprite.unreadCount = 0;
     state.sprite.toastBubble = null;
     void loadSpriteModelOptions();
+    void pullFullscreenNotices();
     if (!state.missionOverview && !state.missionOverviewLoading) {
       void loadMissionOverview({ trigger: "open" });
     }
@@ -182,35 +419,50 @@ export function createSpritePhoneController({
       }, 1000);
       state.sprite.phoneTimerId.unref?.();
       void requestVoiceWakeLock();
+      const warmBody = {
+        sessionId: String(state.sprite.sessionId || "").trim(),
+        modelKey: String(state.sprite.modelKey || "auto").trim() || "auto",
+      };
       const warmCall = deps.apiPostWithHotFallback
-        ? apiPostWithHotFallback("api/assistant/call/warm", {})
-        : postAssistantJson("api/assistant/call/warm", {});
+        ? apiPostWithHotFallback("api/assistant/call/warm", warmBody)
+        : postAssistantJson("api/assistant/call/warm", warmBody);
       void warmCall.then((warm) => {
         if (Array.isArray(warm?.options) && warm.options.length) {
           state.sprite.modelOptions = warm.options;
           state.sprite.modelsLoadedAt = Date.now();
           renderSpriteAssistantMount();
         }
-        if (
-          Array.isArray(warm?.notices)
-          && warm.notices.length > 0
-          && state.sprite.phoneCallActive
-          && state.sprite.phonePhase === "listening"
-          && !state.sprite.speechActive
-          && !state.sprite.busy
-          && !state.sprite.speaking
-          && !state.sprite.transcribing
-          && state.sprite.phonePendingTurns.length === 0
-        ) {
-          const noticeItems = warm.notices.slice(0, 2);
-          const briefSpoken = `接通了，先同步一下：${noticeItems.map((n) => n.text).join("；")}。`;
-          pushSpriteMessage({
-            role: "sprite",
-            tone: noticeItems.some((n) => n.kind === "failed") ? "worry" : "good",
-            text: briefSpoken,
-            spokenText: briefSpoken,
-            notices: noticeItems,
-          });
+        const noticeItems = Array.isArray(warm?.notices) ? warm.notices.slice(0, 2) : [];
+        if (noticeItems.length > 0 && state.sprite.phoneCallActive) {
+          const unseenItems = noticeItems.filter((n) => n?.id && !hasSeenNoticeId(n.id));
+          if (!unseenItems.length) return;
+          if (
+            state.sprite.phonePhase === "listening"
+            && !state.sprite.speechActive
+            && !state.sprite.busy
+            && !state.sprite.speaking
+            && !state.sprite.transcribing
+            && state.sprite.phonePendingTurns.length === 0
+          ) {
+            for (const n of unseenItems) markNoticeSeen(n.id);
+            const briefSpoken = `接通了，先同步一下：${unseenItems.map((n) => n.text).join("；")}。`;
+            pushAssistantTurn(briefSpoken);
+            pushSpriteMessage({
+              role: "sprite",
+              tone: unseenItems.some((n) => n.kind === "failed") ? "worry" : "good",
+              text: briefSpoken,
+              spokenText: briefSpoken,
+              notices: unseenItems,
+              chips: buildNoticeChips(unseenItems),
+            });
+            void ackNoticeIds(unseenItems.map((n) => n.id), { voiceOnly: true });
+          } else {
+            for (const n of unseenItems) {
+              markNoticeSeen(n.id);
+              state.sprite.phonePendingNotices.push(n);
+            }
+            scheduleDrainPhoneNotices(300);
+          }
         }
       }).catch(() => {});
       setSpriteViewMode("phone");
@@ -223,12 +475,14 @@ export function createSpritePhoneController({
   async function hangupSpritePhoneCall() {
     const oldCallId = state.sprite.phoneCallId;
     const prevPhase = state.sprite.phonePhase;
+    clearPhoneNoticeTimer();
     try { state.sprite.phoneAbortController?.abort(); } catch {}
     state.sprite.phoneAbortController = null;
     state.sprite.phoneCallActive = false;
     state.sprite.phoneMuted = false;
     state.sprite.phonePhase = "idle";
     state.sprite.phonePendingTurns = [];
+    state.sprite.phonePendingNotices = [];
     state.sprite.phoneCallId = "";
     state.sprite.phoneTurnId = "";
     state.sprite.voiceLevel = 0;
@@ -253,11 +507,13 @@ export function createSpritePhoneController({
     transcriptText = "",
     overlapDurationMs = 0,
     overlapBotText = "",
+    endpointTiming = null,
   } = {}) {
     if (!state.sprite.phoneCallActive) return;
     if (samples?.length || String(transcriptText || "").trim()) {
       state.sprite.phonePendingTurns.push({
         samples,
+        endpointTiming,
         transcriptText: String(transcriptText || "").trim(),
         overlapDurationMs: Number(overlapDurationMs) || 0,
         overlapBotText: String(overlapBotText || ""),
@@ -334,9 +590,25 @@ export function createSpritePhoneController({
           await applySpriteClientEffect(answer.clientEffect);
         }
         const spokenText = answer.spokenReply || answer.text || "我在听。";
+        const answerNotices = Array.isArray(answer.notices) ? answer.notices : [];
+        if (answerNotices.length) {
+          ensureNoticeState();
+          const bundledIds = new Set();
+          for (const n of answerNotices) {
+            const nid = String(n?.id || "").trim();
+            if (!nid) continue;
+            markNoticeSeen(nid);
+            bundledIds.add(nid);
+          }
+          if (bundledIds.size) {
+            state.sprite.phonePendingNotices = state.sprite.phonePendingNotices.filter(
+              (item) => !bundledIds.has(String(item?.id || "").trim()),
+            );
+          }
+        }
         let speechToken = 0;
         if (streamTts) {
-          speechToken = audio.beginSpriteSpeechStream(spokenText, { turnId });
+          speechToken = audio.beginSpriteSpeechStream(spokenText, { turnId, endpointTiming: turn.endpointTiming });
         } else {
           transitionPhonePhase("speaking", { turnId });
         }
@@ -348,7 +620,7 @@ export function createSpritePhoneController({
           sources: answer.sources || [],
           links: answer.links || [],
           actions: answer.actions || [],
-          notices: Array.isArray(answer.notices) ? answer.notices : [],
+          notices: answerNotices,
           executedTag: answer.executedAction?.ok ? answer.executedAction.summary : "",
           ttsPayload: streamTts ? { skipAutoSpeak: true } : ttsPayload,
         });
@@ -365,6 +637,7 @@ export function createSpritePhoneController({
           transitionPhonePhase("listening", { turnId, detail: { reason: "no_speech" } });
           renderSpriteAssistantMount();
           if (state.sprite.phonePendingTurns.length > 0) void sendSpritePhoneTurn();
+          else scheduleDrainPhoneNotices(450);
           return;
         }
         await handlePhoneAnswer(res?.heardText, res?.answer, { ttsPayload: res?.tts || null, streamTts: false });
@@ -389,6 +662,7 @@ export function createSpritePhoneController({
           transitionPhonePhase("listening", { turnId, detail: { reason: "no_speech" } });
           renderSpriteAssistantMount();
           if (state.sprite.phonePendingTurns.length > 0) void sendSpritePhoneTurn();
+          else scheduleDrainPhoneNotices(450);
           return;
         }
         await handlePhoneAnswer(res?.heardText, res?.answer, { ttsPayload: res?.tts || null, streamTts: false });
@@ -461,11 +735,15 @@ export function createSpritePhoneController({
         for (const evt of parsed.events) await consumeEvt(evt);
       }
 
+      if (state.sprite.phoneTurnId !== turnId) return;
       if (speechToken) audio.finishSpriteSpeechStream(speechToken);
       if (streamNoSpeech && state.sprite.phonePendingTurns.length > 0) {
         void sendSpritePhoneTurn();
+      } else if (!state.sprite.speaking && !state.sprite.speechActive && state.sprite.phonePendingTurns.length === 0) {
+        scheduleDrainPhoneNotices(450);
       }
     } catch (error) {
+      if (state.sprite.phoneTurnId !== turnId) return;
       state.sprite.transcribing = false;
       state.sprite.busy = false;
       state.sprite.thinkingLabel = "";
@@ -545,5 +823,7 @@ export function createSpritePhoneController({
     enterSpritePhoneCall,
     hangupSpritePhoneCall,
     sendSpritePhoneTurn,
+    handleAssistantNotice,
+    scheduleDrainPhoneNotices,
   };
 }

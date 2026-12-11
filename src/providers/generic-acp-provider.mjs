@@ -242,6 +242,7 @@ export class GenericAcpProvider {
   #discoveredModels = [];
   #onEvent;
   #onServerRequest;
+  #resolveMcpServers;
 
   constructor({
     spec,
@@ -251,6 +252,7 @@ export class GenericAcpProvider {
     onServerRequest = () => {},
     resolveImpl = resolveExecutableCrossPlatform,
     spawnImpl = spawn,
+    resolveMcpServers = null,
   } = {}) {
     if (!spec?.id) {
       throw new Error("GenericAcpProvider requires a valid spec.id");
@@ -263,8 +265,15 @@ export class GenericAcpProvider {
     this.#dataDir = dataDir;
     this.#resolveImpl = resolveImpl;
     this.#spawnImpl = spawnImpl;
+    this.#resolveMcpServers = typeof resolveMcpServers === "function" ? resolveMcpServers : null;
     this.threadsFile = resolve(dataDir, `acp-threads-${this.id}.json`);
     this.setCallbacks({ onEvent, onServerRequest });
+  }
+
+  #sessionMcpServers() {
+    if (typeof this.#resolveMcpServers !== "function") return [];
+    const list = this.#resolveMcpServers(this.id);
+    return Array.isArray(list) ? list : [];
   }
 
   setCallbacks({ onEvent, onServerRequest } = {}) {
@@ -564,10 +573,18 @@ export class GenericAcpProvider {
       const thought = type === "agent_thought_chunk";
       const text = update.content?.text || "";
       const id = `${active.turn.id}:${thought ? "thought" : "agent"}:${active.segment}`;
+      const nowSec = Math.floor(Date.now() / 1000);
       let item = active.turn.items.find((entry) => entry.id === id);
       if (!item) {
-        item = { id, type: thought ? "reasoning" : "agentMessage", text: "" };
+        item = {
+          id,
+          type: thought ? "reasoning" : "agentMessage",
+          text: "",
+          ...(!thought ? { createdAt: nowSec, completedAt: nowSec } : {}),
+        };
         active.turn.items.push(item);
+      } else if (!thought) {
+        item.completedAt = nowSec;
       }
       item.text += text;
       if (thought) active.thought += text;
@@ -688,7 +705,7 @@ export class GenericAcpProvider {
     };
     const client = await this.#client(thread);
     try {
-      const created = await client.newSession({ cwd: thread.cwd });
+      const created = await client.newSession({ cwd: thread.cwd, mcpServers: this.#sessionMcpServers() });
       this.#captureDiscoveredModels(created);
       if (!created?.sessionId) throw new Error(`${this.label} 未返回会话 ID`);
       const draft = thread.rawId;
@@ -762,13 +779,13 @@ export class GenericAcpProvider {
         sessionIdToPrompt = existingRuntime;
       } else if (loadSupported) {
         try {
-          const loaded = await client.ensureSessionLoaded(rawId, { cwd: thread.cwd });
+          const loaded = await client.ensureSessionLoaded(rawId, { cwd: thread.cwd, mcpServers: this.#sessionMcpServers() });
           this.#captureDiscoveredModels(loaded);
           this.#runtimeSessionIds.set(rawId, rawId);
           sessionIdToPrompt = rawId;
         } catch (loadErr) {
           if (!isSessionLoadUnsupportedError(loadErr)) throw loadErr;
-          const fresh = await client.newSession({ cwd: thread.cwd });
+          const fresh = await client.newSession({ cwd: thread.cwd, mcpServers: this.#sessionMcpServers() });
           this.#captureDiscoveredModels(fresh);
           if (!fresh?.sessionId) throw loadErr;
           this.#runtimeSessionIds.set(rawId, fresh.sessionId);
@@ -776,7 +793,7 @@ export class GenericAcpProvider {
           usedFreshFallback = true;
         }
       } else {
-        const fresh = await client.newSession({ cwd: thread.cwd });
+        const fresh = await client.newSession({ cwd: thread.cwd, mcpServers: this.#sessionMcpServers() });
         this.#captureDiscoveredModels(fresh);
         if (!fresh?.sessionId) throw new Error(`${this.label} 未返回会话 ID`);
         this.#runtimeSessionIds.set(rawId, fresh.sessionId);

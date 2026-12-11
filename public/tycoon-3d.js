@@ -1,5 +1,5 @@
-import { escapeHtml } from "./markdown.js";
-import { createSpriteBrain } from "./sprite-brain.js";
+import { escapeHtml } from "./markdown.js?v=20261210wave2j";
+import { createSpriteBrain } from "./sprite-brain.js?v=20261210wave2j";
 
 // Keep new assistant copy local: the shared locale dictionary is owned separately.
 const assistantLocale = () => globalThis.window?.AgentControlI18n?.getLocale?.() || "zh-CN";
@@ -240,7 +240,10 @@ export function buildTycoonWorldLayout(overview, {
     const bp = ROOM_BLUEPRINTS[roomId];
     const domainData = domains.find((d) => d.id === roomId) || domains[dIdx] || { id: roomId, name: bp.title, topics: [] };
     const topics = Array.isArray(domainData.topics) ? domainData.topics : [];
-    const { standalone, overflow } = partitionRoomTopicsForSlots(topics, bp.maxSlots || 6);
+    const registered = topics.filter((topic) => topic.registered === true);
+    const partition = partitionRoomTopicsForSlots(topics.filter((topic) => topic.registered !== true), bp.maxSlots || 6);
+    const standalone = [...registered, ...partition.standalone];
+    const overflow = partition.overflow;
 
     rooms.push({
       ...bp,
@@ -5546,7 +5549,7 @@ export function createTycoon3DWorld(containerEl, {
   // -------------------------------------------------------------- init
   async function initEngine() {
     try {
-      THREE = await import("./vendor/three.module.min.js");
+      THREE = await import("./vendor/three.module.min.js?v=20261210wave2j");
       if (disposed) return;
 
       renderer = new THREE.WebGLRenderer({

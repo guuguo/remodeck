@@ -1,3 +1,4 @@
+import { normalizeProjectPath } from "./project-path.mjs";
 import { spawn } from "node:child_process";
 import { isLooseTaskCwd, matchTopicByAlias, resolveTaskTopic as resolveTaskTopicRule } from "./task-placement.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -2441,10 +2442,14 @@ export class MissionOverviewService {
             ]),
           ].filter((id) => id && id !== assignment.topicId && topicBuckets.has(id));
 
+      const threadModel = String(t.model || t.currentModel || t.lastModel || threadMeta?.model || "").trim();
+      const threadEffort = String(t.reasoningEffort || threadMeta?.reasoningEffort || "").trim();
       const enriched = {
         id: t.id,
         provider: t.provider,
         profileId: t.profileId || "",
+        ...(threadModel ? { model: threadModel } : {}),
+        ...(threadEffort ? { reasoningEffort: threadEffort } : {}),
         title: t.title || "新会话",
         preview: t.preview || "",
         cwd: t.cwd || "",
@@ -2725,6 +2730,8 @@ export class MissionOverviewService {
         ...(t.names ? { names: t.names } : {}),
         domainId: t.domainId,
         primaryCwd: t.primaryCwd,
+        registered: t.registered === true,
+        pathKey: t.pathKey || normalizeProjectPath(t.primaryCwd).pathKey,
         yieldType: t.yieldType || "growth",
       })),
       bossFocus,
@@ -2753,7 +2760,7 @@ export class MissionOverviewService {
     const effectiveLocale = this.#resolveEffectiveLocale(locale, rawThreads);
     const hadTopicsBefore = !clearExisting && this.#topics.length > 0;
     if (clearExisting) {
-      this.#topics = [];
+      this.#topics = this.#topics.filter((topic) => topic.registered === true);
       this.#ignoredCwds = [];
     }
 
@@ -2803,7 +2810,7 @@ export class MissionOverviewService {
     if (!clearExisting && this.#topics.length) {
       const candidateRetained = [];
       for (const topic of this.#topics) {
-        if (topic?.autoDiscovered === true && topic.primaryCwd && isNonProjectDiscoveryCwd(topic.primaryCwd, [])) {
+        if (topic?.registered !== true && topic?.autoDiscovered === true && topic.primaryCwd && isNonProjectDiscoveryCwd(topic.primaryCwd, [])) {
           existingChanged = true;
           continue;
         }
@@ -2812,7 +2819,7 @@ export class MissionOverviewService {
 
       const retained = [];
       for (const topic of candidateRetained) {
-        if (topic?.autoDiscovered === true && topic.primaryCwd) {
+        if (topic?.registered !== true && topic?.autoDiscovered === true && topic.primaryCwd) {
           const cleanPrimary = normPath(topic.primaryCwd);
           const card = matchVaultCardForCwd(cleanPrimary, topic.id);
           if (!card) {
@@ -3309,14 +3316,15 @@ export class MissionOverviewService {
     };
   }
 
-  async getOverview({ trigger = "view", force = false, locale = "", allowCached = false } = {}) {
+  async getOverview({ trigger = "view", force = false, locale = "", allowCached = false, maxCacheAgeMs = 5_000 } = {}) {
     await this.#ensureLoaded();
     const cacheKey = `${locale || ""}|${trigger === "open" ? "open" : "view"}`;
+    const cacheWindowMs = Math.max(0, Number(maxCacheAgeMs) || 5_000);
     if (
       allowCached
       && !force
       && this.#overviewCache
-      && (this.#now() - this.#overviewCache.at) < 5_000
+      && (this.#now() - this.#overviewCache.at) < cacheWindowMs
       && (!locale || this.#overviewCache.locale === locale)
     ) {
       return this.#overviewCache.value;
@@ -4471,6 +4479,7 @@ export class MissionOverviewService {
           ...route,
           threadId: newTid,
           threadTitle: res?.thread?.title || route.threadTitle,
+          model: route.model || res?.thread?.model || "",
         });
       }
     }
@@ -4962,6 +4971,12 @@ export class MissionOverviewService {
     return { ok: true, overview };
   }
 
+  async findTopicByProjectPath(projectPath) {
+    await this.#ensureLoaded();
+    const key = normalizeProjectPath(projectPath).pathKey;
+    return this.#topics.find((topic) => topic.primaryCwd && normalizeProjectPath(topic.primaryCwd).pathKey === key) || null;
+  }
+
   async upsertTopic({
     id = "",
     domainId = "indie-lab",
@@ -4973,6 +4988,8 @@ export class MissionOverviewService {
     yieldType = "growth",
     landmark = "",
     pinned = false,
+    includeOverview = true,
+    registered,
   } = {}) {
     await this.#ensureLoaded();
     const cleanName = String(name || "").trim();
@@ -5000,6 +5017,8 @@ export class MissionOverviewService {
       name: cleanName,
       description: String(description || "").trim(),
       primaryCwd: resolvedPrimaryCwd,
+      registered: registered ?? (existingIdx >= 0 && this.#topics[existingIdx].registered === true),
+      pathKey: normalizeProjectPath(resolvedPrimaryCwd).pathKey,
       cwdPrefixes: resolvedPrefixes,
       keywords: Array.isArray(keywords) && keywords.length ? keywords : (existingIdx >= 0 ? this.#topics[existingIdx].keywords : [cleanName.toLowerCase()]),
       yieldType: finalYield,
@@ -5017,7 +5036,7 @@ export class MissionOverviewService {
     await this.#persistDomains();
     this.#autoMetricsCache.at = 0;
     this.#invalidateOverviewCache();
-    const overview = await this.getOverview({ trigger: "view", force: false });
+    const overview = includeOverview ? await this.getOverview({ trigger: "view", force: false }) : undefined;
     this.#broadcastOverviewChanged("updated", { invalidate: false });
     return { ok: true, topic: nextTopic, overview };
   }

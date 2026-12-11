@@ -8,13 +8,14 @@ import {
   filterComposerProviders,
   hasSavedProviderTabsPref,
   isComposerProfileUsable,
+  isComposerProviderEligibleProfile,
   loadHiddenProviderTabs,
   saveHiddenProviderTabs,
   renderProviderTabsHtml,
   renderProviderTabsSettingsHtml,
   visibleProviderFilter,
 } from "../public/provider-tabs.js";
-import { renderProviderPillsHtml, resolveModelsForProvider } from "../public/instance-switcher.js";
+import { renderProviderPillsHtml, resolveModelsForProvider, resolveVisibleProviderOrder } from "../public/instance-switcher.js";
 
 test("Agent 筛选入口可隐藏并保存，全部固定保留且隐藏选中项回到全部", () => {
   const data = new Map();
@@ -65,7 +66,7 @@ test("页面勾选处理保存显示偏好，隐藏当前 Agent 时重置筛选�
   assert.equal(state.threads.length, 1);
 });
 
-test("未保存偏好时按登录态默认隐藏无账号智能体", () => {
+test("未保存偏好时按可用状态与已有会话收敛智能体", () => {
   const store = new Map();
   const storage = { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
   assert.equal(hasSavedProviderTabsPref(storage), false);
@@ -77,6 +78,9 @@ test("未保存偏好时按登录态默认隐藏无账号智能体", () => {
     { provider: "zcode", authenticated: true, health: { status: "unavailable" } },
   ]);
   assert.deepEqual(hidden, ["claude", "qoder", "zcode"]);
+  assert.ok(!computeDefaultHiddenProviderTabs([], null, [{ id: "claude:default:one" }]).includes("claude"));
+  assert.ok(computeDefaultHiddenProviderTabs([]).includes("codex"));
+  assert.match(renderProviderTabsSettingsHtml(hidden), /data-overflow-provider="claude"/);
   saveHiddenProviderTabs(hidden, storage);
   assert.equal(hasSavedProviderTabsPref(storage), true);
 });
@@ -140,30 +144,60 @@ test("服务端 settings 支持持久化并规范化 hiddenProviderTabs，且前
   ]);
 });
 
-test("filterComposerProviders 与 isComposerProfileUsable 仅保留已显示且有可用账号的 Agent", () => {
+test("filterComposerProviders 保留已显示且结构可用但运行时暂不可用的 Agent，同时过滤隐藏与未登录入口", () => {
   const profiles = [
     { provider: "antigravity", id: "desktop", installed: true, online: true, health: { status: "healthy" }, account: { signedIn: true } },
-    { provider: "codex", id: "codex", installed: true, online: true, health: { status: "healthy" }, account: { signedIn: true } },
+    { provider: "codex", id: "codex", installed: true, online: true, health: { status: "unavailable" }, account: { signedIn: true } },
     { provider: "codex", id: "default", installed: true, online: true, health: { status: "unavailable" }, account: { signedIn: true } },
     { provider: "claude", id: "claude-hotmail", installed: true, online: true, authenticated: true, health: { status: "healthy" } },
     { provider: "grok", id: "default", installed: true, online: false, authenticated: false, account: { signedIn: false }, health: { status: "unknown" } },
     { provider: "grok", id: "work", installed: true, online: true, authenticated: true, health: { status: "unavailable" } },
     { provider: "zcode", id: "default", installed: true, online: true, authenticated: true, health: { status: "unknown" } },
-    { provider: "kimi", id: "default", installed: true, online: true, health: { status: "unknown" } },
+    { provider: "web", id: "chatgpt", installed: false, online: false, health: { status: "unavailable" } },
+    { provider: "kimi", id: "default", installed: true, online: true, health: { status: "unknown", disabled: true } },
+    { provider: "codebuddy", id: "default", installed: true, online: true, authenticated: false, health: { status: "unknown" } },
   ];
 
+  // Runtime health=unavailable stays unusable for preferred profile selection, yet structurally eligible for provider dropdown.
   assert.equal(isComposerProfileUsable(profiles[0]), true);
-  assert.equal(isComposerProfileUsable(profiles[2]), false);
+  assert.equal(isComposerProfileUsable(profiles[1]), false);
+  assert.equal(isComposerProviderEligibleProfile(profiles[1]), true);
   assert.equal(isComposerProfileUsable(profiles[4]), false);
-  assert.equal(isComposerProfileUsable(profiles[5]), false);
+  assert.equal(isComposerProviderEligibleProfile(profiles[4]), false);
+  assert.equal(isComposerProviderEligibleProfile(profiles[5]), true);
+  assert.equal(isComposerProviderEligibleProfile(profiles[7]), false);
+  assert.equal(isComposerProviderEligibleProfile(profiles[8]), false);
+  assert.equal(isComposerProviderEligibleProfile(profiles[9]), false);
 
-  const visibleOrder = ["antigravity", "codex", "claude", "grok", "zcode", "gemini", "kimi", "codebuddy"];
+  const visibleOrder = ["antigravity", "codex", "claude", "grok", "zcode", "web", "gemini", "kimi", "codebuddy"];
   assert.deepEqual(
-    filterComposerProviders(visibleOrder, profiles, ["zcode", "gemini", "kimi", "codebuddy"]),
-    ["antigravity", "codex", "claude"],
+    filterComposerProviders(visibleOrder, profiles, ["grok", "zcode", "gemini", "kimi", "codebuddy"]),
+    ["antigravity", "codex", "claude", "web"],
   );
   assert.deepEqual(
     filterComposerProviders(visibleOrder, profiles, ["gemini", "kimi", "codebuddy"]),
-    ["antigravity", "codex", "claude", "zcode"],
+    ["antigravity", "codex", "claude", "grok", "zcode", "web"],
   );
+});
+
+test("离线网页 AI 默认显示且保留新建入口，显式隐藏仍生效", () => {
+  const profiles = [
+    { provider: "codex", id: "default", installed: true, online: true, authenticated: true },
+    { provider: "web", id: "gemini", installed: false, online: false },
+    { provider: "web", id: "aistudio", installed: false, online: false },
+    { provider: "web", id: "chatgpt", installed: false, online: false },
+  ];
+  assert.equal(computeDefaultHiddenProviderTabs(profiles, ["web"]).includes("web"), false);
+  assert.equal(computeDefaultHiddenProviderTabs(profiles, ["web"]).includes("claude"), true);
+  assert.deepEqual(filterComposerProviders(["codex", "web"], profiles), ["codex", "web"]);
+  assert.deepEqual(filterComposerProviders(["codex", "web"], profiles, ["web"]), ["codex"]);
+  assert.deepEqual(filterComposerProviders(["web"], profiles, ["web"]), []);
+  assert.deepEqual(filterComposerProviders(["claude", "web"], profiles, ["web"]), ["claude"]);
+  assert.doesNotMatch(renderProviderTabsHtml(["web"], "all", ["web"]), /data-provider="web"/);
+
+  for (const visiblePrefs of [[], { selectedKeys: ["codex:default"], knownKeys: ["codex:default"] }]) {
+    assert.ok(resolveVisibleProviderOrder(profiles, visiblePrefs).includes("web"));
+    const online = profiles.map((p) => p.provider === "web" ? { ...p, installed: true, online: true } : p);
+    assert.ok(resolveVisibleProviderOrder(online, visiblePrefs).includes("web"));
+  }
 });

@@ -618,6 +618,7 @@ export function parseClaudeJsonlTranscript(lines, { rawId = "", fallbackCwd = ""
         items: [{
           type: "userMessage",
           id: entry.uuid || `user-${turns.length + 1}`,
+          ...(ts > 0 ? { createdAt: ts } : {}),
           content: normalizedBlocks,
         }],
         status: "completed",
@@ -670,12 +671,17 @@ export function parseClaudeJsonlTranscript(lines, { rawId = "", fallbackCwd = ""
           if (existing) {
             existing.text = block.text;
             existing.phase = hasToolUse ? "commentary" : "final_answer";
+            if (ts > 0) {
+              if (!existing.createdAt) existing.createdAt = ts;
+              existing.completedAt = ts;
+            }
           } else {
             turn.items.push({
               type: "agentMessage",
               id: itemId,
               text: block.text,
               phase: hasToolUse ? "commentary" : "final_answer",
+              ...(ts > 0 ? { createdAt: ts, completedAt: ts } : {}),
             });
           }
         } else if (block.type === "tool_use" && !seenForMessage.has(blockKey)) {

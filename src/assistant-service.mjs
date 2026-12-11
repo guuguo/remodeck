@@ -10,6 +10,13 @@ import { computeTopicSignals, cardSubject, SIGNAL_TYPES, shortText, timestamp, i
 import { AssistantNoticeTracker } from "./assistant-notices.mjs";
 import { ACTION_RISK_TIERS, AssistantProposalManager, resolveActionRisk } from "./assistant-proposals.mjs";
 
+const DEFAULT_MODELS_BY_PROVIDER = Object.freeze({
+  antigravity: ["gemini-pro-orchestrator-neon", "gemini-4-neon", "gemini-4-hydrogen-low", "gemini-3.8-flash", "gemini-pro-orchestrator"],
+  claude: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-4-5"],
+  codex: ["gpt-6.1-terra", "gpt-5.4", "gpt-5.4-mini"],
+  grok: ["grok-3-mini", "grok-3"],
+});
+
 export { computeTopicSignals } from "./assistant-signals.mjs";
 export { ACTION_RISK_TIERS, resolveActionRisk } from "./assistant-proposals.mjs";
 
@@ -123,6 +130,7 @@ export class AssistantService {
   #judgedTimer = null;
   #wipCache = new Map();
   #judgeInFlight = new Set();
+  #modelsCache = new Map();
   #notices;
   #proposals;
   // `automations` ({ list, run }) is attached by the host once the scheduler exists.
@@ -146,7 +154,7 @@ export class AssistantService {
       now: () => this.now(),
       getStore: () => this.store,
       getHub: () => this.hub,
-      getOverview: () => this.getOverview?.(),
+      getOverview: () => this.getOverview?.({ allowCached: true, maxCacheAgeMs: 20_000 }),
       openTickets: () => this.openTickets(),
     });
     this.#proposals = new AssistantProposalManager({
@@ -162,7 +170,7 @@ export class AssistantService {
       updateTicket: (id, opts) => this.updateTicket(id, opts),
       clearThreadTail: (threadId) => this.#tails.delete(threadId),
       notifyJudged: () => this.#notifyJudged(),
-      rememberDispatchedThread: (threadId) => this.#notices.rememberDispatchedThread(threadId),
+      rememberDispatchedThread: (threadId, meta) => this.#notices.rememberDispatchedThread(threadId, meta),
     });
   }
 
@@ -186,8 +194,49 @@ export class AssistantService {
     return this.#notices.listUnreadNotices({ limit });
   }
 
-  async ackNotices(ids = []) {
-    return this.#notices.ackNotices(ids);
+  async ackNotices(ids = [], opts = {}) {
+    return this.#notices.ackNotices(ids, opts);
+  }
+
+  async #cachedModelsForProviders(availableProfiles = []) {
+    const out = new Map();
+    const providers = [...new Set((Array.isArray(availableProfiles) ? availableProfiles : []).map((p) => String(p?.provider || "").trim()).filter(Boolean))];
+    const nowMs = this.now();
+    await Promise.all(providers.map(async (prov) => {
+      const cached = this.#modelsCache.get(prov);
+      if (cached && (nowMs - cached.at) < 120_000) {
+        out.set(prov, cached.items);
+        return;
+      }
+      if (typeof this.hub?.listModels === "function") {
+        const fetchPromise = Promise.resolve(this.hub.listModels({ provider: prov }))
+          .then((res) => {
+            const raw = Array.isArray(res?.data) ? res.data : (Array.isArray(res?.items) ? res.items : (Array.isArray(res) ? res : []));
+            if (raw.length) {
+              this.#modelsCache.set(prov, { at: this.now(), items: raw });
+            }
+            return raw;
+          })
+          .catch(() => []);
+        let timer = null;
+        const raced = await Promise.race([
+          fetchPromise,
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve(null), 150);
+            timer.unref?.();
+          }),
+        ]);
+        if (timer) clearTimeout(timer);
+        if (Array.isArray(raced) && raced.length) {
+          out.set(prov, raced);
+          return;
+        }
+      }
+      const fallbackIds = DEFAULT_MODELS_BY_PROVIDER[prov] || [];
+      if (cached?.items?.length) out.set(prov, cached.items);
+      else if (fallbackIds.length) out.set(prov, fallbackIds.map((id) => ({ id, displayName: id })));
+    }));
+    return out;
   }
 
   async executeProposedAction(input = {}) {
@@ -582,16 +631,33 @@ export class AssistantService {
     return { candidates: (matched.length ? matched.map((h) => h.topic) : topics).slice(0, 2) };
   }
 
-  #buildParkSnapshot(overview, { focusTopicId = "", pendingRequests = [], availableProfiles = [] } = {}) {
+  #buildParkSnapshot(overview, {
+    focusTopicId = "",
+    pendingRequests = [],
+    availableProfiles = [],
+    mode = "chat",
+    recentTracked = [],
+    modelsByProvider = null,
+  } = {}) {
     const topics = topicsOf(overview);
     const topicByThread = new Map();
     for (const tp of topics) {
       for (const th of threadsOfTopic(tp)) if (th?.id) topicByThread.set(th.id, tp.name || tp.id);
     }
-    const ordered = focusTopicId
-      ? [...topics.filter((t) => t.id === focusTopicId), ...topics.filter((t) => t.id !== focusTopicId)]
-      : topics;
-    const compactTopics = ordered.slice(0, 40).map((t) => ({
+    const recentTopicIds = new Set((recentTracked || []).map((r) => r.topicId).filter(Boolean));
+    const priorityScore = (t) => {
+      if (t.id === focusTopicId) return 1000;
+      let score = 0;
+      if (recentTopicIds.has(t.id)) score += 300;
+      if ((Number(t.assistantSignals?.counts?.alert) || 0) > 0) score += 200;
+      if ((Number(t.liveCount) || 0) > 0) score += 120;
+      if ((Number(t.assistantSignals?.counts?.harvest) || 0) > 0) score += 80;
+      if ((t.activeThreads || []).length > 0) score += 40;
+      return score;
+    };
+    const ordered = [...topics].sort((a, b) => priorityScore(b) - priorityScore(a));
+    const topicLimit = mode === "phone" ? 12 : 40;
+    const compactTopics = ordered.slice(0, topicLimit).map((t) => ({
       id: t.id,
       name: t.name,
       stage: t.pipeline?.stageLabel || "",
@@ -601,13 +667,22 @@ export class AssistantService {
       ruinCount: Number(t.assistantSignals?.counts?.ruin) || 0,
       progress: shortText(t.summary?.progress || "", 120),
       nextStep: shortText(t.summary?.nextStep || t.bottleneck || "", 100),
-      activeThreads: (t.activeThreads || []).filter((th) => !th.internal && !th.isSlice).slice(0, 3).map((th) => ({
-        id: th.id,
-        title: shortText(th.title || th.preview || "未命名", 80),
-        live: Boolean(th.live),
-        pendingCount: Number(th.pendingCount) || 0,
-        line: shortText(th.assistantTail?.text || threadTail(th)?.text || th.preview || "", 120),
-      })),
+      activeThreads: (t.activeThreads || []).filter((th) => !th.internal && !th.isSlice).slice(0, 3).map((th) => {
+        const model = String(th.model || th.currentModel || th.lastModel || "").trim();
+        const livePhase = String(th.livePhase || (th.live ? "running" : "")).trim();
+        return {
+          id: th.id,
+          provider: th.provider || "",
+          profileId: th.profileId || "",
+          ...(model ? { model: shortText(model, 40) } : {}),
+          title: shortText(th.title || th.preview || "未命名", 80),
+          live: Boolean(th.live),
+          ...(livePhase ? { livePhase: shortText(livePhase, 24) } : {}),
+          pendingCount: Number(th.pendingCount) || 0,
+          ...(th.lastError ? { lastError: shortText(th.lastError, 60) } : {}),
+          line: shortText(th.assistantTail?.text || threadTail(th)?.text || th.preview || "", 120),
+        };
+      }),
     }));
     const compactReqs = (pendingRequests || []).slice(0, 8).map((r) => ({
       requestId: r.id,
@@ -617,7 +692,7 @@ export class AssistantService {
       question: shortText(r.question || "", 80),
       command: shortText(r.command || "", 80),
     }));
-    const openTickets = (overview.assistantTickets || []).slice(0, 12).map((tk) => ({
+    const openTickets = (overview.assistantTickets || []).slice(0, mode === "phone" ? 8 : 12).map((tk) => ({
       id: tk.id,
       parentId: tk.parentId || "",
       title: tk.title,
@@ -638,10 +713,27 @@ export class AssistantService {
       .filter((c) => c.taskKey).slice(0, 5).map((c) => ({ cardId: c.id, taskKey: c.taskKey, title: c.title, line: c.line, topicId: c.topicId || "" }));
     const healthyAgents = (Array.isArray(availableProfiles) ? availableProfiles : []).filter((p) => p?.health?.status !== "unavailable");
     const agentPool = healthyAgents.length ? healthyAgents : (Array.isArray(availableProfiles) ? availableProfiles : []);
-    const agents = agentPool.slice(0, 12).map((p) => ({
-      agentKey: `${p.provider}:${p.id || "default"}`,
-      provider: p.provider,
-      label: shortText(p.health?.alias || p.alias || p.label || `${p.provider}:${p.id || "default"}`, 32),
+    const agents = agentPool.slice(0, 12).map((p) => {
+      const provModels = modelsByProvider?.get?.(p.provider) || DEFAULT_MODELS_BY_PROVIDER[p.provider] || [];
+      const modelIds = provModels
+        .map((m) => String(m?.id || m?.model || m || "").trim())
+        .filter(Boolean)
+        .slice(0, 5);
+      return {
+        agentKey: `${p.provider}:${p.id || "default"}`,
+        provider: p.provider,
+        label: shortText(p.health?.alias || p.alias || p.label || `${p.provider}:${p.id || "default"}`, 32),
+        ...(modelIds.length ? { models: modelIds } : {}),
+      };
+    });
+    const recentThreads = (Array.isArray(recentTracked) ? recentTracked : []).slice(0, 5).map((r) => ({
+      threadId: r.threadId,
+      ...(r.topicId ? { topicId: r.topicId } : {}),
+      ...(r.topicName ? { topicName: r.topicName } : {}),
+      ...(r.title ? { title: shortText(r.title, 48) } : {}),
+      ...(r.provider ? { provider: r.provider } : {}),
+      ...(r.model ? { model: shortText(r.model, 40) } : {}),
+      ...(r.action ? { action: r.action } : {}),
     }));
     return {
       ...(focusTopicId ? { focusTopicId } : {}),
@@ -650,6 +742,7 @@ export class AssistantService {
       pendingRequests: compactReqs,
       openTickets,
       failedAutomations,
+      ...(recentThreads.length ? { recentThreads } : {}),
       ...(agents.length ? { agents } : {}),
     };
   }
@@ -888,12 +981,13 @@ export class AssistantService {
     const autoExecute = Boolean(input.autoExecute);
     const hasModel = Boolean(await this.llm.available?.());
     if (signal?.aborted) throw abortErr();
-    const [overview, pendingRequests, providerInfo] = await Promise.all([
-      this.getOverview(),
+    const [overview, pendingRequests, providerInfo, recentTracked] = await Promise.all([
+      this.getOverview(mode === "phone" ? { allowCached: true, maxCacheAgeMs: 20_000 } : { allowCached: true, maxCacheAgeMs: 5_000 }),
       Promise.resolve(this.hub?.allPendingRequests?.() || []),
       typeof this.hub?.listProvidersAndProfiles === "function"
         ? Promise.resolve(this.hub.listProvidersAndProfiles()).catch(() => null)
         : Promise.resolve(null),
+      this.#notices.listRecentTrackedThreads({ sessionId, limit: 5 }).catch(() => []),
     ]);
     const availableProfiles = (Array.isArray(providerInfo?.profiles) ? providerInfo.profiles : []).filter((p) => (
       p
@@ -902,6 +996,9 @@ export class AssistantService {
       && !p.health?.disabled
       && p.account?.signedIn !== false
     ));
+    const modelsByProvider = hasModel
+      ? await this.#cachedModelsForProviders(availableProfiles).catch(() => new Map())
+      : new Map();
     if (signal?.aborted) throw abortErr();
     const topics = topicsOf(overview), profile = await this.profile();
     const resolved = this.resolve(text, topics, profile, input);
@@ -918,15 +1015,23 @@ export class AssistantService {
     }
     const topic = resolved.topic || null;
     const contextTopic = !topic && input.contextTopicId ? topics.find((t) => t.id === input.contextTopicId) || null : null;
-    const selected = topic ? [topic] : topics.slice(0, 8);
+    const searchKeyword = subjectOf(text);
+    const shouldSearch = shouldSearchParkSources(text, { topic });
+    const skipHeavyPhoneScan = mode === "phone" && !shouldSearch && !activePending && !topic;
+    const selected = skipHeavyPhoneScan ? [] : (topic ? [topic] : topics.slice(0, mode === "phone" ? 5 : 8));
     const records = [], keys = new Set(), extraThreads = [];
-    const add = (source, body) => {
+    const add = (source, body, { replace = false } = {}) => {
       const key = `${source.kind}:${source.ticketId || source.threadId || source.sha || source.path || source.topicId}`;
-      if (keys.has(key)) return;
-      keys.add(key); records.push({ source, text: shortText(body || source.label, 300) });
+      const existingIdx = records.findIndex((r) => `${r.source.kind}:${r.source.ticketId || r.source.threadId || r.source.sha || r.source.path || r.source.topicId}` === key);
+      if (existingIdx >= 0) {
+        if (replace) records[existingIdx] = { source, text: shortText(body || source.label, 360) };
+        return;
+      }
+      keys.add(key);
+      records.push({ source, text: shortText(body || source.label, 360) });
     };
     // Pinned 任务 come first: they are what the user said matters.
-    for (const tk of (overview.assistantTickets || []).filter((v) => !topic || v.topicId === topic.id).slice(0, 6)) {
+    for (const tk of (overview.assistantTickets || []).filter((v) => !topic || v.topicId === topic.id).slice(0, skipHeavyPhoneScan ? 2 : 6)) {
       const pathLabel = Array.isArray(tk.pathTitles) && tk.pathTitles.length > 1 ? tk.pathTitles.join(" › ") : tk.title;
       add({ kind: "ticket", label: shortText(`任务·${pathLabel}`, 60), ticketId: tk.id, ...(tk.topicId ? { topicId: tk.topicId } : {}), ...(tk.threadId ? { threadId: tk.threadId } : {}), ...(isoTime(tk.updatedAt) ? { at: isoTime(tk.updatedAt) } : {}) },
         `目标：${tk.goal || "未写"}\n验收标准：${tk.criteria?.length ? tk.criteria.join("；") : "未定"}\n现状：${tk.line}`);
@@ -939,8 +1044,6 @@ export class AssistantService {
         for (const source of card.sources.filter((s) => s.kind === "thread")) add(source, card.line);
       }
     }
-    const searchKeyword = subjectOf(text);
-    const shouldSearch = shouldSearchParkSources(text, { topic });
     const vaultHitsPromise = shouldSearch
       ? this.memoryVault().then((vault) => (vault ? vault.search(searchKeyword, { scope: topic?.memoryScope || topic?.id || "", limit: 8 }).catch(() => []) : []))
       : Promise.resolve([]);
@@ -950,6 +1053,53 @@ export class AssistantService {
       for (const th of (result.threads || []).filter((t) => !t.internal).slice(0, 8)) {
         extraThreads.push(th);
         add(threadSource(th, topic?.id || th.topicId), th.searchMatch?.matchSnippet || threadTail(th)?.text || th.preview);
+      }
+    }
+    // On-demand single-thread detail read when user asks about results/details/models or tail is missing.
+    if (shouldSearch && typeof this.hub?.readThread === "function") {
+      const asksDetail = /结果|结论|查出|改了|做了什么|详细|展开|模型|进展|情况|怎么样/.test(text);
+      const allKnownThreads = topics.flatMap((tp) => [...(tp.activeThreads || []), ...(tp.archivedThreads || [])]);
+      const candidateIds = [];
+      for (const rt of recentTracked) {
+        if (rt?.threadId && !candidateIds.includes(rt.threadId)) candidateIds.push(rt.threadId);
+      }
+      if (asksDetail && topic) {
+        for (const th of (topic.activeThreads || []).filter((x) => !x.internal && !x.isSlice)) {
+          if (!candidateIds.includes(th.id)) candidateIds.push(th.id);
+        }
+      }
+      const toRead = candidateIds
+        .filter((tid) => {
+          const th = allKnownThreads.find((x) => x.id === tid);
+          const hasTail = Boolean(th?.assistantTail?.text || threadTail(th)?.text);
+          return asksDetail || !hasTail;
+        })
+        .slice(0, 2);
+      if (toRead.length) {
+        await Promise.all(toRead.map(async (tid) => {
+          let timer = null;
+          try {
+            const readRes = await Promise.race([
+              this.hub.readThread(tid, { limit: 1, detail: "auto", passive: true }).catch(() => null),
+              new Promise((resolve) => {
+                timer = setTimeout(() => resolve(null), 250);
+                timer.unref?.();
+              }),
+            ]);
+            const th = readRes?.thread;
+            if (!th) return;
+            const judged = judgeInputOf(th);
+            const tail = threadTail(th);
+            const detailText = judged?.reply || tail?.text || "";
+            const thTopicId = th.topicId || allKnownThreads.find((x) => x.id === tid)?.topicId || topic?.id || "";
+            if (detailText) {
+              extraThreads.push(th);
+              add(threadSource(th, thTopicId), detailText, { replace: true });
+            }
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }));
       }
     }
     if (signal?.aborted) throw abortErr();
@@ -992,7 +1142,7 @@ export class AssistantService {
     let clientEffect = null, proposal = null, executedAction = null, chatRes = null, clearedProposal = false;
 
     if (hasModel) {
-      let remaining = 5500;
+      let remaining = mode === "phone" ? 2200 : 5500;
       const evidenceSources = records.map((r, i) => {
         const body = shortText(r.text, Math.max(0, Math.min(300, remaining)));
         remaining -= Array.from(body).length;
@@ -1007,7 +1157,14 @@ export class AssistantService {
         };
       });
       const conversation = (input.history || []).slice(-8).map((h) => ({ role: h.role, text: shortText(h.text, 400) })).filter((h) => h.text);
-      const park = this.#buildParkSnapshot(overview, { focusTopicId: topic?.id || contextTopic?.id || "", pendingRequests, availableProfiles });
+      const park = this.#buildParkSnapshot(overview, {
+        focusTopicId: topic?.id || contextTopic?.id || "",
+        pendingRequests,
+        availableProfiles,
+        mode,
+        recentTracked,
+        modelsByProvider,
+      });
       chatRes = typeof this.llm.chat === "function"
         ? await this.llm.chat({
           question: shortText(text, 600),
@@ -1037,8 +1194,18 @@ export class AssistantService {
         if (activePending && chatRes.proposalAction === "confirm") {
           clearedProposal = true;
           try {
-            executedAction = await this.executeProposedAction({ proposalId: activePending.id });
-            if (!answerText || /^(?:好|好的|确认|收到|没问题)[。！!]?$/.test(answerText)) {
+            executedAction = await this.executeProposedAction({ proposalId: activePending.id, sessionId });
+            if (executedAction?.ok && activePending.intent === "dispatch") {
+              if (!answerText || /^(?:好|好的|确认|收到|没问题|已发|发吧)[。！!]?$/.test(answerText)) {
+                const disp = Array.isArray(executedAction.dispatched) ? executedAction.dispatched[0] : null;
+                const modelInfo = disp?.model || executedAction.model ? `，模型是 ${disp?.model || executedAction.model}` : "";
+                const stopNote = executedAction.interruptedThreadId ? "已停掉旧工位，" : "";
+                answerText = disp
+                  ? `${stopNote}已派给「${disp.topicName || "对应产线"}」的 ${disp.agentLabel || disp.provider || "工位"}${modelInfo} 处理，跑完第一时间告诉你。`
+                  : `好的，${executedAction.summary || "已经执行"}，跑完第一时间告诉你。`;
+                spokenReply = cleanForSpeech(answerText, 240);
+              }
+            } else if (!answerText || /^(?:好|好的|确认|收到|没问题)[。！!]?$/.test(answerText)) {
               answerText = `好的，${executedAction.summary || "已经执行"}。`;
               spokenReply = cleanForSpeech(answerText, 240);
             }
@@ -1056,13 +1223,18 @@ export class AssistantService {
             this.cancelProposal(activePending.id);
             clearedProposal = true;
           }
-          const validated = this.#proposals.validateAndBuildAction(chatRes, overview, pendingRequests, availableProfiles);
+          const validated = this.#proposals.validateAndBuildAction(chatRes, overview, pendingRequests, availableProfiles, modelsByProvider);
           if (validated.clientEffect) clientEffect = validated.clientEffect;
           if (validated.proposal) {
             const shouldAutoExec = autoExecute && validated.proposal.risk === "toggle";
             if (shouldAutoExec) {
               try {
-                executedAction = await this.executeProposedAction(validated.proposal);
+                executedAction = await this.executeProposedAction({ ...validated.proposal, sessionId });
+                if (executedAction?.ok && executedAction.queued && !/队列|排队/.test(answerText)) {
+                  const qNote = "工位还在忙，已把这句挂进下一轮队列。";
+                  answerText = `${answerText ? `${answerText} ` : ""}${qNote}`;
+                  spokenReply = cleanForSpeech(answerText, 240);
+                }
               } catch (err) {
                 executedAction = { ok: false, intent: validated.proposal.intent, error: err?.message || "执行失败" };
                 const failNote = `不过执行时遇到了问题：${executedAction.error}`;
@@ -1071,7 +1243,10 @@ export class AssistantService {
               }
             } else {
               if (validated.proposal.intent === "dispatch") {
-                const enriched = await this.#proposals.enrichDispatchProposal(validated.proposal);
+                const enriched = await this.#proposals.enrichDispatchProposal(validated.proposal, {
+                  preferFastSingleRoute: mode === "phone",
+                  rawText: text,
+                });
                 if (enriched?.confirmText && mode === "phone") {
                   answerText = enriched.confirmText;
                   spokenReply = cleanForSpeech(enriched.confirmText, 240);
@@ -1175,6 +1350,13 @@ export class AssistantService {
         await this.hub.sendTurn({ threadId: card.threadId, text, ...(criteria.length ? { goalMode: true } : {}) });
         this.#tails.delete(card.threadId);
       }
+      this.#notices.rememberDispatchedThread(card.threadId, {
+        topicId: card.topicId || ticket?.topicId || "",
+        title: card.title || ticket?.title || targetThread?.title || "",
+        provider: targetThread?.provider || "",
+        model: targetThread?.model || "",
+        action: "card_continue",
+      });
     }
     // Accepting or closing a 工单's card settles the 工单 itself.
     if (ticket?.status === "open" && ["harvest", "done", "dismiss"].includes(type)) await this.updateTicket(ticket.id, { status: type === "dismiss" ? "dropped" : "done" });

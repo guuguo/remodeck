@@ -13,11 +13,12 @@
     "service": "node scripts/service.mjs",
     "relay": "node relay/relay-server.mjs",
     "invite": "node scripts/create-invite.mjs",
-    "test": "node --test --test-concurrency=4 --test-timeout=30000 \"tests/*.test.mjs\"",
+    "test": "node --import ./tests/helpers/test-env-isolation.mjs --test --test-concurrency=4 --test-timeout=30000 \"tests/*.test.mjs\"",
     "check": "node scripts/check-syntax.mjs",
     "version:bump": "node scripts/bump-version.mjs",
     "desktop:build": "bash desktop/macos/build-app.sh",
-    "desktop:install": "bash desktop/macos/build-app.sh --install"
+    "desktop:install": "bash desktop/macos/build-app.sh --install",
+    "ext:pack": "node scripts/pack-web-extension.mjs"
   },
   "dependencies": {
     "qrcode": "^1.5.4",

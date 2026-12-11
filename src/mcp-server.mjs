@@ -1,0 +1,808 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { dirname, relative, resolve, sep } from "node:path";
+import { createInterface } from "node:readline";
+import { HANDOFF_TOKEN_BUDGET, compactHandoff, formatStructuredHandoffMarkdown } from "./fork-store.mjs";
+import { isSensitiveRelativePath, listWorkspaceFiles, readWorkspaceFile, searchWorkspaceCode } from "./readonly-workspace.mjs";
+import { middleTruncate, redactDynamicSecretsText } from "./secret-redactor.mjs";
+import { buildTaskTree } from "./task-store.mjs";
+
+export const MCP_PROTOCOL_VERSIONS = Object.freeze(["2024-11-05", "2025-03-26", "2025-06-18"]);
+const MCP_CONFIG_FILE = "mcp-config.json";
+const CONFIG_WRITE_QUEUES = new Map();
+
+function enqueueConfigWrite(key, fn) {
+  const k = resolve(String(key || ""));
+  const prev = CONFIG_WRITE_QUEUES.get(k) || Promise.resolve();
+  const run = prev.then(fn, fn);
+  const tail = run.catch(() => {}).finally(() => {
+    if (CONFIG_WRITE_QUEUES.get(k) === tail) CONFIG_WRITE_QUEUES.delete(k);
+  });
+  CONFIG_WRITE_QUEUES.set(k, tail);
+  return run;
+}
+
+export function generateMcpToken() {
+  return `rdmcp_${randomBytes(24).toString("hex")}`;
+}
+
+export function maskSecretToken(token = "") {
+  const s = String(token || "").trim();
+  if (!s) return "";
+  if (s.length <= 12) return `${s.slice(0, 4)}…`;
+  return `${s.slice(0, 10)}…${s.slice(-4)}`;
+}
+
+export function verifyMcpBearerToken(authHeader, expectedToken) {
+  const rawExpected = String(expectedToken || "").trim();
+  if (!rawExpected) return false;
+  const header = Array.isArray(authHeader) ? authHeader[0] : String(authHeader || "");
+  const match = header.trim().match(/^Bearer\s+(.+)$/i);
+  if (!match) return false;
+  const candidate = match[1].trim();
+  if (!candidate) return false;
+  const a = Buffer.from(candidate, "utf8");
+  const b = Buffer.from(rawExpected, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function normalizeAllowedRoots(roots = []) {
+  const out = [];
+  const seen = new Set();
+  for (const item of Array.isArray(roots) ? roots : []) {
+    const clean = String(item || "").trim();
+    if (!clean) continue;
+    const abs = resolve(clean);
+    if (seen.has(abs)) continue;
+    seen.add(abs);
+    out.push(abs);
+  }
+  return out;
+}
+
+function defaultMcpConfig() {
+  return {
+    version: 1,
+    enabled: true,
+    token: generateMcpToken(),
+    allowMemoryWrite: true,
+    allowWorkspaceRead: false,
+    allowedRoots: [],
+  };
+}
+
+function normalizeMcpConfig(raw = {}) {
+  const base = defaultMcpConfig();
+  return {
+    version: 1,
+    enabled: raw.enabled !== false,
+    token: String(raw.token || "").trim() || base.token,
+    allowMemoryWrite: raw.allowMemoryWrite !== false,
+    allowWorkspaceRead: Boolean(raw.allowWorkspaceRead),
+    allowedRoots: normalizeAllowedRoots(raw.allowedRoots),
+  };
+}
+
+export async function loadMcpConfig(dataDir) {
+  if (!dataDir) return defaultMcpConfig();
+  const filePath = resolve(dataDir, MCP_CONFIG_FILE);
+  try {
+    const raw = JSON.parse(await readFile(filePath, "utf8"));
+    const normalized = normalizeMcpConfig(raw);
+    if (!raw?.token) {
+      return await saveMcpConfig(dataDir, normalized);
+    }
+    return normalized;
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      return defaultMcpConfig();
+    }
+    return await saveMcpConfig(dataDir, defaultMcpConfig());
+  }
+}
+
+export async function saveMcpConfig(dataDir, patch = {}) {
+  if (!dataDir) {
+    const base = normalizeMcpConfig(patch);
+    if (patch?.rotateToken) base.token = generateMcpToken();
+    return base;
+  }
+  return enqueueConfigWrite(dataDir, async () => {
+    const filePath = resolve(dataDir, MCP_CONFIG_FILE);
+    let current = {};
+    try {
+      current = JSON.parse(await readFile(filePath, "utf8")) || {};
+    } catch {}
+    const merged = normalizeMcpConfig({
+      ...current,
+      ...(typeof patch.enabled === "boolean" ? { enabled: patch.enabled } : {}),
+      ...(typeof patch.allowMemoryWrite === "boolean" ? { allowMemoryWrite: patch.allowMemoryWrite } : {}),
+      ...(typeof patch.allowWorkspaceRead === "boolean" ? { allowWorkspaceRead: patch.allowWorkspaceRead } : {}),
+      ...(patch.allowedRoots !== undefined ? { allowedRoots: patch.allowedRoots } : {}),
+      ...(patch.token ? { token: patch.token } : {}),
+    });
+    if (patch.rotateToken) {
+      merged.token = generateMcpToken();
+    }
+    await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
+    const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    await writeFile(tmp, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
+    await rename(tmp, filePath);
+    return merged;
+  });
+}
+
+export async function rotateMcpToken(dataDir) {
+  return saveMcpConfig(dataDir, { rotateToken: true });
+}
+
+const MCP_TOOLS = Object.freeze([
+  {
+    name: "remodeck_memory_brief",
+    description: "Get a structured summary of RemoDeck's cross-engine shared memory vault (optionally filtered by project topic).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        topic: { type: "string", description: "Optional project ID, 'area:<name>', or 'me'" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "remodeck_memory_search",
+    description: "Search RemoDeck shared memory notes, facts, decisions, and ledgers by keywords.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Search keywords" },
+        topic: { type: "string", description: "Optional scope filter" },
+        includeArchive: { type: "boolean", description: "Include archived items (default false)" },
+        limit: { type: "number", description: "Max results (default 10)" },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "remodeck_memory_get",
+    description: "Read the full contents of a Markdown note from the RemoDeck shared memory vault by relative path.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Relative path inside the memory vault (from brief or search)" },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "remodeck_memory_set",
+    description: "Save a durable fact, decision, or note into RemoDeck shared memory with automatic dynamic credential redaction.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["fact", "decision", "note"], description: "Entry kind" },
+        scope: { type: "string", description: "Project topic ID, 'area:<name>', or 'me'" },
+        key: { type: "string", description: "Fact key (required for kind='fact')" },
+        value: { type: "string", description: "Fact value (required for kind='fact')" },
+        text: { type: "string", description: "Decision text (required for kind='decision')" },
+        title: { type: "string", description: "Note title (required for kind='note')" },
+        body: { type: "string", description: "Note body (for kind='note')" },
+        whenToRead: { type: "string", description: "Trigger condition summary for note retrieval" },
+        ttl: { type: "string", description: "Optional TTL for transient facts, e.g. '14d'" },
+        source: { type: "string", enum: ["code", "user", "agent"], description: "Authority source (default 'agent')" },
+      },
+      required: ["kind", "scope"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "remodeck_task_list",
+    description: "List RemoDeck hierarchical tasks (root & subtasks) filtered by status or project topic.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["open", "done", "dropped", "all"], description: "Task status filter (default 'open')" },
+        topic: { type: "string", description: "Optional project topic ID filter" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "remodeck_task_show",
+    description: "Inspect a RemoDeck task's goal, acceptance criteria, ancestors, subtasks, and recent progress logs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "string", description: "Task ID (e.g. tk_ab12)" },
+      },
+      required: ["taskId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "remodeck_task_log",
+    description: "Append a concise progress log entry to a RemoDeck task.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "string", description: "Task ID" },
+        text: { type: "string", description: "Progress note (<= 400 chars)" },
+      },
+      required: ["taskId", "text"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "remodeck_task_handoff",
+    description: "Generate a deterministic <=800-token structured handoff bundle for continuing a RemoDeck task in another model/client.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "string", description: "Task ID" },
+        budgetTokens: { type: "number", description: "Token budget (default 800)" },
+      },
+      required: ["taskId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "remodeck_workspace_list_files",
+    description: "List files inside an authorized local project workspace (read-only; excludes sensitive files).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string", description: "Authorized workspace root directory" },
+        dir: { type: "string", description: "Relative subdirectory (default '.')" },
+        glob: { type: "string", description: "Optional filename pattern, e.g. '*.mjs'" },
+        maxEntries: { type: "number", description: "Maximum returned paths (default 120)" },
+      },
+      required: ["cwd"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "remodeck_workspace_read_file",
+    description: "Read a bounded line range from a file inside an authorized local workspace (redacts credentials & blocks sensitive files).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string", description: "Authorized workspace root directory" },
+        path: { type: "string", description: "Relative path to file" },
+        startLine: { type: "number", description: "1-based start line (default 1)" },
+        endLine: { type: "number", description: "1-based end line (default startLine + 199)" },
+      },
+      required: ["cwd", "path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "remodeck_workspace_search_code",
+    description: "Search for text matches inside an authorized local workspace (read-only; redacts credentials).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string", description: "Authorized workspace root directory" },
+        query: { type: "string", description: "Case-insensitive search substring" },
+        dir: { type: "string", description: "Relative subdirectory (default '.')" },
+        filePattern: { type: "string", description: "Optional filename glob" },
+        maxMatches: { type: "number", description: "Maximum returned matches (default 40)" },
+      },
+      required: ["cwd", "query"],
+      additionalProperties: false,
+    },
+  },
+]);
+
+function toolOk(data) {
+  const text = typeof data === "string" ? data : JSON.stringify(data, null, 2);
+  return {
+    content: [{ type: "text", text: middleTruncate(text, 16000) }],
+  };
+}
+
+function toolErr(message) {
+  return {
+    isError: true,
+    content: [{ type: "text", text: redactDynamicSecretsText(String(message || "MCP 执行失败"), { redactPasswords: true }) }],
+  };
+}
+
+async function assertAuthorizedWorkspaceRoot(cwd, config) {
+  if (!config?.allowWorkspaceRead) {
+    throw new Error("当前 MCP 未开启本地工作区只读访问。请在 RemoDeck「设置 → 扩展与桥接」中开启并添加授权目录。");
+  }
+  const cleanCwd = String(cwd || "").trim();
+  if (!cleanCwd) {
+    throw new Error("请提供工作区目录 cwd");
+  }
+  const allowed = Array.isArray(config.allowedRoots) ? config.allowedRoots : [];
+  if (!allowed.length) {
+    throw new Error("尚未配置任何 MCP 授权工作区目录（allowedRoots 为空）。");
+  }
+  let realCwd;
+  try {
+    realCwd = await realpath(resolve(cleanCwd));
+  } catch {
+    throw new Error(`工作区目录不存在：${cleanCwd}`);
+  }
+  const cwdStat = await stat(realCwd).catch(() => null);
+  if (!cwdStat || !cwdStat.isDirectory()) {
+    throw new Error(`工作区路径不是有效目录：${cleanCwd}`);
+  }
+  for (const rawRoot of allowed) {
+    let realAllowed;
+    try {
+      realAllowed = await realpath(resolve(rawRoot));
+    } catch {
+      continue;
+    }
+    if (realCwd === realAllowed || realCwd.startsWith(`${realAllowed}${sep}`)) {
+      const relFromAllowed = relative(realAllowed, realCwd);
+      if (relFromAllowed && isSensitiveRelativePath(relFromAllowed)) {
+        throw new Error(`安全策略拦截敏感目录：${cleanCwd}`);
+      }
+      return realCwd;
+    }
+  }
+  throw new Error(`目录未获 MCP 只读授权：${cleanCwd}`);
+}
+
+const MAX_MCP_MEMORY_FILE_BYTES = 512 * 1024;
+
+function redactMemoryValue(value) {
+  if (typeof value === "string") {
+    return redactDynamicSecretsText(value, { redactPasswords: false });
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactMemoryValue(item));
+  }
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = redactMemoryValue(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function createMcpDispatcher({
+  dataDir = "",
+  getVault = async () => null,
+  getTaskStore = async () => null,
+  getHub = () => null,
+  getConfig = async () => loadMcpConfig(dataDir),
+  readOnly = false,
+} = {}) {
+  async function handleToolCall(name, args = {}) {
+    try {
+      const config = await getConfig();
+      switch (name) {
+      case "remodeck_memory_brief": {
+        const vault = await getVault();
+        if (!vault) return toolErr("共享记忆库当前未启用或不可用");
+        const scope = String(args.topic || "").trim();
+        if (scope) {
+          const brief = await vault.brief({ scope });
+          return toolOk(brief
+            ? redactDynamicSecretsText(brief, { redactPasswords: false })
+            : `暂无「${scope}」的记忆记录。`);
+        }
+        const meBrief = await vault.brief({ scope: "me" });
+        const allNotes = await vault.listNotes();
+        const projectCards = allNotes.filter((rel) => /^项目\/([^/]+)\/\1\.md$/.test(rel)).slice(0, 20);
+        return toolOk(redactDynamicSecretsText([
+          meBrief,
+          projectCards.length ? `已收录项目记忆卡片：\n${projectCards.map((p) => `- ${p}`).join("\n")}` : "",
+          "提示：可传入 topic 参数（如项目 ID）获取该项目完整简报。",
+        ].filter(Boolean).join("\n\n"), { redactPasswords: false }));
+      }
+
+      case "remodeck_memory_search": {
+        const vault = await getVault();
+        if (!vault) return toolErr("共享记忆库当前未启用或不可用");
+        const query = String(args.query || "").trim();
+        if (!query) return toolErr("请提供搜索关键词 query");
+        const results = await vault.search(query, {
+          scope: String(args.topic || "").trim(),
+          includeArchive: Boolean(args.includeArchive),
+          limit: Number(args.limit) || 10,
+        });
+        const sanitizedResults = results.map((item) => ({
+          ...item,
+          snippet: item.snippet ? redactDynamicSecretsText(item.snippet, { redactPasswords: false }) : "",
+          ...(item.whenToRead ? { whenToRead: redactDynamicSecretsText(item.whenToRead, { redactPasswords: false }) } : {}),
+        }));
+        return toolOk({ query, count: sanitizedResults.length, results: sanitizedResults });
+      }
+
+      case "remodeck_memory_get": {
+        const vault = await getVault();
+        if (!vault) return toolErr("共享记忆库当前未启用或不可用");
+        const rel = String(args.path || "").trim();
+        if (!rel) return toolErr("请提供记忆文件相对路径 path");
+        const normalizedSegments = rel.replace(/\\/g, "/").split("/").filter(Boolean);
+        if (
+          !normalizedSegments.length
+          || normalizedSegments.some((seg) => seg.startsWith("."))
+          || !rel.toLowerCase().endsWith(".md")
+        ) {
+          return toolErr(`仅支持读取记忆库内的非隐藏 Markdown 文件：${rel}`);
+        }
+        const absPath = vault.abs(rel);
+        const info = await stat(absPath).catch(() => null);
+        if (info && info.size > MAX_MCP_MEMORY_FILE_BYTES) {
+          return toolErr(`记忆文件过大（${info.size} bytes，上限 ${MAX_MCP_MEMORY_FILE_BYTES} bytes）`);
+        }
+        const note = await vault.read(rel);
+        return toolOk({
+          path: note.rel,
+          meta: redactMemoryValue(note.meta),
+          body: redactDynamicSecretsText(note.body, { redactPasswords: false }),
+        });
+      }
+
+      case "remodeck_memory_set": {
+        if (readOnly || config?.allowMemoryWrite === false) {
+          return toolErr("当前 MCP 配置为只读模式，禁止写入共享记忆。");
+        }
+        const vault = await getVault();
+        if (!vault) return toolErr("共享记忆库当前未启用或不可用");
+        const kind = String(args.kind || "").trim();
+        const scope = String(args.scope || "").trim();
+        const source = ["code", "user", "agent"].includes(args.source) ? args.source : "agent";
+        if (!scope) return toolErr("请提供归属 scope");
+        if (kind === "fact") {
+          if (!args.key || !args.value) return toolErr("kind='fact' 需要 key 和 value");
+          const receipt = await vault.upsertFact(scope, args.key, args.value, {
+            source,
+            ...(args.ttl ? { ttl: args.ttl } : {}),
+          });
+          return toolOk({ ok: true, receipt });
+        }
+        if (kind === "decision") {
+          if (!args.text) return toolErr("kind='decision' 需要 text");
+          const receipt = await vault.addDecision(scope, args.text, { source });
+          return toolOk({ ok: true, receipt });
+        }
+        if (kind === "note") {
+          if (!args.title) return toolErr("kind='note' 需要 title");
+          const receipt = await vault.addNote({
+            scope,
+            title: args.title,
+            kind: "note",
+            body: String(args.body || ""),
+            whenToRead: String(args.whenToRead || ""),
+          });
+          return toolOk({ ok: true, receipt });
+        }
+        return toolErr(`不支持的 kind：${kind}`);
+      }
+
+      case "remodeck_task_list": {
+        const store = await getTaskStore();
+        if (!store) return toolErr("任务存储未就绪");
+        const tasks = await store.list({
+          status: String(args.status || "open"),
+          topicId: String(args.topic || ""),
+        });
+        return toolOk({ count: tasks.length, tasks, tree: buildTaskTree(tasks) });
+      }
+
+      case "remodeck_task_show": {
+        const store = await getTaskStore();
+        if (!store) return toolErr("任务存储未就绪");
+        const id = String(args.taskId || "").trim();
+        if (!id) return toolErr("请提供 taskId");
+        const task = await store.get(id);
+        if (!task) return toolErr(`任务不存在：${id}`);
+        const [ancestors, children, logs] = await Promise.all([
+          store.getAncestors(id),
+          store.getChildren(id),
+          store.readLogs(id, { limit: 20 }),
+        ]);
+        return toolOk({ task, ancestors, children, logs });
+      }
+
+      case "remodeck_task_log": {
+        if (readOnly || config?.allowMemoryWrite === false) {
+          return toolErr("当前 MCP 配置为只读模式，禁止写入任务日志。");
+        }
+        const store = await getTaskStore();
+        if (!store) return toolErr("任务存储未就绪");
+        const id = String(args.taskId || "").trim();
+        const rawText = String(args.text || "").trim();
+        if (!id || !rawText) return toolErr("请提供 taskId 和 text");
+        const cleanText = redactDynamicSecretsText(rawText, { redactPasswords: false });
+        const entry = await store.appendLog(id, { kind: "agent_log", actor: "mcp", text: cleanText });
+        return toolOk({ ok: true, entry });
+      }
+
+      case "remodeck_task_handoff": {
+        const id = String(args.taskId || "").trim();
+        if (!id) return toolErr("请提供 taskId");
+        const budget = Number(args.budgetTokens) > 0 ? Number(args.budgetTokens) : HANDOFF_TOKEN_BUDGET;
+        const hub = getHub?.();
+        if (hub && typeof hub.buildTaskHandoff === "function") {
+          return toolOk(await hub.buildTaskHandoff(id, { budgetTokens: budget }));
+        }
+        const store = await getTaskStore();
+        if (!store) return toolErr("任务存储未就绪");
+        const task = await store.get(id);
+        if (!task) return toolErr(`任务不存在：${id}`);
+        const [ancestors, children, logs] = await Promise.all([
+          store.getAncestors(id),
+          store.getChildren(id),
+          store.readLogs(id, { limit: 12 }),
+        ]);
+        const parentLine = ancestors.length ? `父任务链路：${ancestors.map((a) => a.title).join(" › ")}` : "";
+        const childLine = children.length ? `子任务：${children.map((c) => `${c.title}[${c.status}]`).join("、")}` : "";
+        const handoff = compactHandoff({
+          title: task.title,
+          cwd: task.cwd || "",
+          sourceAgent: "",
+          summary: [task.goal ? `目标：${task.goal}` : "", parentLine, childLine].filter(Boolean).join("；") || task.title,
+          keyDecisions: Array.isArray(task.criteria) ? task.criteria.map((c) => `验收：${c}`) : [],
+          activeFiles: [],
+          pendingTasks: logs.slice(-6).map((l) => String(l?.text || "").trim()).filter(Boolean),
+          latestExcerpt: task.planRef?.excerpt || "",
+        }, budget);
+        return toolOk({
+          handle: `rd-${createHash("sha256").update(`${id}:${Date.now()}`).digest("hex").slice(0, 8)}`,
+          taskId: id,
+          handoff,
+          markdown: formatStructuredHandoffMarkdown(handoff),
+          tokenEstimate: handoff.tokenEstimate,
+        });
+      }
+
+      case "remodeck_workspace_list_files": {
+        const realCwd = await assertAuthorizedWorkspaceRoot(args.cwd, config);
+        return toolOk(await listWorkspaceFiles(realCwd, {
+          dir: args.dir || ".",
+          glob: args.glob || "",
+          maxEntries: args.maxEntries || 120,
+        }));
+      }
+
+      case "remodeck_workspace_read_file": {
+        const realCwd = await assertAuthorizedWorkspaceRoot(args.cwd, config);
+        return toolOk(await readWorkspaceFile(realCwd, args.path, {
+          startLine: args.startLine || 1,
+          endLine: args.endLine,
+        }));
+      }
+
+      case "remodeck_workspace_search_code": {
+        const realCwd = await assertAuthorizedWorkspaceRoot(args.cwd, config);
+        return toolOk(await searchWorkspaceCode(realCwd, args.query, {
+          dir: args.dir || ".",
+          filePattern: args.filePattern || "",
+          maxMatches: args.maxMatches || 40,
+        }));
+      }
+
+      default:
+        return toolErr(`未知工具：${name}`);
+      }
+    } catch (err) {
+      return toolErr(err?.message || err);
+    }
+  }
+
+  async function handleMessage(msg) {
+    if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
+      return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid JSON-RPC request" } };
+    }
+    const id = Object.prototype.hasOwnProperty.call(msg, "id") ? msg.id : undefined;
+    const method = String(msg.method || "");
+    const params = msg.params && typeof msg.params === "object" ? msg.params : {};
+
+    // Notifications (no id) do not receive a JSON-RPC response object.
+    if (id === undefined) {
+      return null;
+    }
+
+    try {
+      if (method === "initialize") {
+        const requested = String(params.protocolVersion || "").trim();
+        const protocolVersion = MCP_PROTOCOL_VERSIONS.includes(requested) ? requested : "2024-11-05";
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: "remodeck-mcp", version: "0.2.10" },
+            instructions: "RemoDeck thin MCP server for shared cross-engine memory, hierarchical tasks, structured handoffs, and optional read-only workspace inspection.",
+          },
+        };
+      }
+      if (method === "ping") {
+        return { jsonrpc: "2.0", id, result: {} };
+      }
+      if (method === "tools/list") {
+        return { jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } };
+      }
+      if (method === "tools/call") {
+        const result = await handleToolCall(String(params.name || ""), params.arguments || {});
+        return { jsonrpc: "2.0", id, result };
+      }
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32601, message: `Method not found: ${method}` },
+      };
+    } catch (err) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32000, message: redactDynamicSecretsText(err?.message || "MCP server error", { redactPasswords: true }) },
+      };
+    }
+  }
+
+  return {
+    tools: MCP_TOOLS,
+    handleMessage,
+  };
+}
+
+export function createHttpMcpHandler({
+  dispatcher,
+  readRawBody,
+  getConfig,
+  isCrossSite,
+} = {}) {
+  return async (request, response) => {
+    if (isCrossSite?.(request)) {
+      response.writeHead(403, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32003, message: "Cross-site browser request rejected" } }));
+      return;
+    }
+
+    const config = await getConfig();
+    if (config?.enabled === false) {
+      response.writeHead(503, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "RemoDeck MCP server is disabled" } }));
+      return;
+    }
+
+    const hasBearer = verifyMcpBearerToken(request.headers?.authorization, config?.token);
+    if (!hasBearer) {
+      response.writeHead(401, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "WWW-Authenticate": 'Bearer realm="RemoDeck MCP"',
+      });
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unauthorized MCP request: valid Bearer token required" } }));
+      return;
+    }
+
+    if (request.method === "GET") {
+      response.writeHead(405, {
+        Allow: "POST, DELETE",
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Use POST /mcp for Streamable HTTP JSON-RPC requests" } }));
+      return;
+    }
+
+    if (request.method === "DELETE") {
+      response.writeHead(204, { "Cache-Control": "no-store" });
+      response.end();
+      return;
+    }
+
+    if (request.method !== "POST") {
+      response.writeHead(405, { Allow: "POST, DELETE", "Cache-Control": "no-store" });
+      response.end();
+      return;
+    }
+
+    let payload;
+    try {
+      const rawText = await readRawBody(request);
+      payload = JSON.parse(rawText || "null");
+    } catch {
+      response.writeHead(400, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }));
+      return;
+    }
+
+    if (Array.isArray(payload)) {
+      if (payload.length === 0) {
+        response.writeHead(400, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Empty batch" } }));
+        return;
+      }
+      const replies = [];
+      for (const item of payload) {
+        const res = await dispatcher.handleMessage(item);
+        if (res) replies.push(res);
+      }
+      if (!replies.length) {
+        response.writeHead(202, { "Cache-Control": "no-store" });
+        response.end();
+        return;
+      }
+      response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      response.end(JSON.stringify(replies));
+      return;
+    }
+
+    const reply = await dispatcher.handleMessage(payload);
+    if (!reply) {
+      response.writeHead(202, { "Cache-Control": "no-store" });
+      response.end();
+      return;
+    }
+    response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    response.end(JSON.stringify(reply));
+  };
+}
+
+export function startStdioMcpServer({
+  dispatcher,
+  stdin = process.stdin,
+  stdout = process.stdout,
+  stderr = process.stderr,
+} = {}) {
+  const rl = createInterface({ input: stdin, crlfDelay: Infinity });
+  const queue = [];
+  let draining = false;
+  stdout?.on?.("error", (err) => {
+    if (err?.code === "EPIPE") return;
+  });
+
+  async function processLine(line) {
+    const trimmed = String(line || "").trim();
+    if (!trimmed) return;
+    let payload;
+    try {
+      payload = JSON.parse(trimmed);
+    } catch {
+      stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`);
+      return;
+    }
+    if (Array.isArray(payload)) {
+      const replies = [];
+      for (const item of payload) {
+        const res = await dispatcher.handleMessage(item);
+        if (res) replies.push(res);
+      }
+      if (replies.length) stdout.write(`${JSON.stringify(replies)}\n`);
+      return;
+    }
+    const reply = await dispatcher.handleMessage(payload);
+    if (reply) stdout.write(`${JSON.stringify(reply)}\n`);
+  }
+
+  async function drain() {
+    if (draining) return;
+    draining = true;
+    try {
+      while (queue.length > 0) {
+        const line = queue.shift();
+        await processLine(line).catch((err) => {
+          stderr.write(`[remodeck-mcp] ${err?.message || err}\n`);
+        });
+      }
+    } finally {
+      draining = false;
+    }
+  }
+
+  rl.on("line", (line) => {
+    queue.push(line);
+    void drain();
+  });
+
+  return {
+    close() {
+      rl.close();
+    },
+  };
+}

@@ -1,7 +1,7 @@
-import { t } from "./i18n.js";
-import { apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261203v";
-import { renderMarkdown } from "./markdown.js?v=20261204c";
-import { replaceHtmlPreservingUiState } from "./dom-preserve.js?v=20261119preserve";
+import { t } from "./i18n.js?v=20261210wave2j";
+import { apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261210wave2j";
+import { renderMarkdown } from "./markdown.js?v=20261210wave2j";
+import { replaceHtmlPreservingUiState } from "./dom-preserve.js?v=20261210wave2j";
 import {
   buildSpriteOpeningBriefing,
   buildSpriteTicketReply,
@@ -19,10 +19,10 @@ import {
   renderSpriteFullscreenHtml,
   renderSpritePhoneCallHtml,
   saveSpritePrefs,
-} from "./sprite-assistant.js?v=20261201b";
+} from "./sprite-assistant.js?v=20261210wave2j";
 export { resolveTopicSignalNavigation };
-import { createSpriteAudioPipeline } from "./sprite-audio-pipeline.js?v=20261127split1";
-import { createSpritePhoneController } from "./sprite-phone-controller.js?v=20261203p";
+import { createSpriteAudioPipeline } from "./sprite-audio-pipeline.js?v=20261210wave2j";
+import { createSpritePhoneController } from "./sprite-phone-controller.js?v=20261210wave2j";
 
 const SPRITE_LAST_BRIEF_KEY = "agentControl.sprite.lastOpeningBrief.v1";
 
@@ -64,6 +64,8 @@ export function createInitialSpriteState() {
     ttsPlayedAny: false,
     ttsDraining: false,
     speakingStartedAt: 0,
+    chunkStartedAt: 0,
+    playbackEndedAt: 0,
     lastSpokenReply: "",
     lastTtsPayload: null,
     thinkingLabel: "",
@@ -90,6 +92,8 @@ export function createInitialSpriteState() {
     phoneTurnId: "",
     phoneAbortController: null,
     phonePendingTurns: [],
+    phonePendingNotices: [],
+    seenNoticeIds: [],
     voiceLevel: 0,
     speechActive: false,
     speaking: false,
@@ -129,6 +133,8 @@ export function createInitialSpriteState() {
       trackLabel: "",
       bargeInFrames: 0,
       bargeRing: [],
+      playbackEchoRms: 0,
+      lastPlaybackEchoRms: 0,
       pendingOverlap: null,
       queuedSamples: null,
       chunks: [],
@@ -176,7 +182,7 @@ export function createSpriteController({
   let phone = null;
 
   async function postAssistantJson(path, body) {
-    if (fetchImpl && !deps.apiPostWithHotFallback) {
+    if (fetchImpl) {
       const res = await fetchImpl(apiUrl(`./${String(path || "").replace(/^\/+/, "")}`), {
         method: "POST",
         credentials: "same-origin",
@@ -216,6 +222,7 @@ export function createSpriteController({
       transitionPhonePhase: (next, opts) => phone?.transitionPhonePhase(next, opts),
       logSpritePhoneEvent: (ev, opts) => phone?.logSpritePhoneEvent(ev, opts),
       sendSpritePhoneTurn: (opts) => phone?.sendSpritePhoneTurn(opts),
+      onPhoneIdleReady: () => phone?.scheduleDrainPhoneNotices?.(450),
       formatTimerText: formatSpriteTimerText,
     },
   });
@@ -521,7 +528,7 @@ export function createSpriteController({
       pushSpriteMessage({
         role: "sprite",
         tone: "idle",
-        text: "请先点开要整理的产线召唤小精灵，或在指令中说出产线名称（例如：「把示例商城过去很久的对话归档总结」）。",
+        text: "请先点开要整理的项目召唤小精灵，或在指令中说出项目名称（例如：「把示例商城过去很久的对话归档总结」）。",
       });
       return;
     }
@@ -549,13 +556,13 @@ export function createSpriteController({
       };
       const count = state.sprite.pendingArchive.candidates.length;
       const msg = count > 0
-        ? `已在「${state.sprite.pendingArchive.topicName}」筛出 ${count} 条闲置满 ${state.sprite.pendingArchive.staleDays} 天的历史会话。点下方「确认归档」或说「确认」，${state.sprite.pendingArchive.memoryVault ? "我会先把值得长期保留的成果落进共享记忆库，再批量归档。" : "我将批量归档并提炼产线记忆摘要。"}`
+        ? `已在「${state.sprite.pendingArchive.topicName}」筛出 ${count} 条闲置满 ${state.sprite.pendingArchive.staleDays} 天的历史会话。点下方「确认归档」或说「确认」，${state.sprite.pendingArchive.memoryVault ? "我会先把值得长期保留的成果落进共享记忆库，再批量归档。" : "我将批量归档并提炼项目记忆摘要。"}`
         : `「${state.sprite.pendingArchive.topicName}」目前没有闲置满 ${state.sprite.pendingArchive.staleDays} 天的会话，可在预览卡切换「≥1天」。`;
       pushSpriteMessage({
         role: "sprite",
         tone: count > 0 ? "coin" : "idle",
         text: msg,
-        spokenText: count > 0 ? `筛出 ${count} 条闲置会话，确认后将归档并提炼产线记忆摘要。` : "当前没有符合天数的闲置会话。",
+        spokenText: count > 0 ? `筛出 ${count} 条闲置会话，确认后将归档并提炼项目记忆摘要。` : "当前没有符合天数的闲置会话。",
       });
     } catch (error) {
       pushSpriteMessage({
@@ -594,14 +601,14 @@ export function createSpriteController({
       const toVault = Boolean(res?.digest?.memory);
       const msg = toVault
         ? `已完成！先落记忆再归档了 ${archivedCount} 条历史会话（新会话会通过共享记忆指针检索）：\n${summary}`
-        : `已完成！共归档 ${archivedCount} 条历史会话，并已提炼双存「产线归档记忆」（后续新开分身工位将自动继承）：\n${summary}`;
+        : `已完成！共归档 ${archivedCount} 条历史会话，并已提炼双存「项目归档记忆」（后续新开分身工位将自动继承）：\n${summary}`;
       pushSpriteMessage({
         role: "sprite",
         tone: "work",
         text: msg,
         spokenText: toVault
           ? `已把成果落进记忆库，并归档 ${archivedCount} 条历史会话。`
-          : `已成功归档 ${archivedCount} 条历史会话并生成产线记忆摘要，后续新开工单会自动继承。`,
+          : `已成功归档 ${archivedCount} 条历史会话并生成项目记忆摘要，后续新开工单会自动继承。`,
       });
       renderProjectBoard();
     } catch (error) {
@@ -780,7 +787,7 @@ export function createSpriteController({
       pushSpriteMessage({
         role: "sprite",
         tone: "idle",
-        text: "你可以直接语音或打字告诉我如何调整梦工厂，例如：\n•「把 xxx 改名为 yyy」\n•「把 xxx 移到内容工坊」\n•「把 A 和 B 合并」\n•「删除 xxx 产线」\n•「重新扫描本地仓库」",
+        text: "你可以直接语音或打字告诉我如何调整梦工厂，例如：\n•「把 xxx 改名为 yyy」\n•「把 xxx 移到内容工坊」\n•「把 A 和 B 合并」\n•「删除 xxx 项目」\n•「重新扫描本地仓库」",
       });
     } else if (sAct === "confirm-archive") {
       void confirmSpriteArchivePreview();
@@ -1011,7 +1018,7 @@ export function createSpriteController({
         pushSpriteMessage({
           role: "sprite",
           tone: "urgent",
-          text: "未能匹配到可派工的目标产线，请补充产线名称后再试。",
+          text: "未能匹配到可分配任务的目标项目，请补充项目名称后再试。",
         });
         return;
       }
@@ -1024,7 +1031,7 @@ export function createSpriteController({
       pushSpriteMessage({
         role: "sprite",
         tone: "urgent",
-        text: `生成派工预览失败：${formatActionError(error)}`,
+        text: `生成分配任务预览失败：${formatActionError(error)}`,
       });
     } finally {
       state.sprite.busy = false;
@@ -1047,7 +1054,7 @@ export function createSpriteController({
         pushSpriteMessage({
           role: "sprite",
           tone: "idle",
-          text: "未识别到需要调整的产线，请换个说法再试。",
+          text: "未识别到需要调整的项目，请换个说法再试。",
         });
         return;
       }
@@ -1206,7 +1213,7 @@ export function createSpriteController({
     const ac = new AbortController();
     state.sprite.askAbortController = ac;
     state.sprite.busy = true;
-    state.sprite.thinkingLabel = "正在翻阅园区与记忆…";
+    state.sprite.thinkingLabel = "正在翻阅工作区与记忆…";
     if (state.sprite.phoneCallActive) phone.transitionPhonePhase("thinking");
     const t3d = getTycoon3d?.();
     t3d?.setSpriteMood?.("thinking");
@@ -1484,5 +1491,6 @@ export function createSpriteController({
     sendSpritePhoneTurn: phone.sendSpritePhoneTurn,
     handleSpriteCommand,
     stopSpriteMic: audio.stopSpriteMic,
+    handleAssistantNotice: (notice) => phone?.handleAssistantNotice?.(notice),
   };
 }

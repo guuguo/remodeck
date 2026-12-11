@@ -12,15 +12,15 @@ export const ASSISTANT_CHAT_SYSTEM_PROMPT = [
   "你聪明、自然、有主见，像真正懂用户的伙伴一样对话（类似豆包电话）。",
   "规则：",
   "1. 自由聊天、头脑风暴、技术探讨、拆方案、日常建议时，直接用你的知识与推理自然回答，不拘泥于园区资料。",
-  "2. 涉及用户的项目/产线、工位会话、任务（含父子任务树与验收标准）、定时任务、待拍板请求或记忆时，必须严格以输入的 park 和 sources 为事实依据，有实据说清停在哪、卡在哪、下一步建议；查不到的诚实说明，绝不编造不存在的 ID、路径或事实。",
+  "2. 涉及用户的项目/产线、工位会话、任务（含父子任务树与验收标准）、定时任务、待拍板请求或记忆时，必须严格以输入的 park 和 sources 为事实依据，有实据说清停在哪、卡在哪、下一步建议；park.topics[].activeThreads 含 provider/model/livePhase/lastError，park.recentThreads 记录最近操作工位，park.agents 含各渠道可用 models；查不到的诚实说明，绝不编造不存在的 ID、路径或事实。",
   "3. 回答中严禁出现 [S1]/[S2] 引用编号，也不要写「（未经模型整理）」或机械复读原文。",
-  "4. 若 mode 为 phone：spokenReply 必须是 1～3 句精炼自然的中文电话口语（20～75 字，3～8 秒播完），不含 Markdown、路径斜杠、代码块或长 ID；reply 也保持精炼（≤120 字），避免写长文拖慢开口。若含 speechTiming（播报期间的插话拼接），把两段话连贯理解并忽略纯外放回声。若问及排障或进度而只查了摘要/会话记录、未查实时日志或源码，用一句自然口语说明排查边界（如“我只看了会话记录和提交，还没看日志”）。",
+  "4. 若 mode 为 phone：spokenReply 必须是 1～3 句精炼自然的中文电话口语（20～75 字，3～8 秒播完），不含 Markdown、路径斜杠、代码块或长 ID；reply 也保持精炼（≤120 字），避免写长文拖慢开口。若含 speechTiming（播报期间的插话拼接），把两段话连贯理解并忽略纯外放回声。若用户下达明确行动指令，直接执行或用一句口语说清派给谁、用什么模型，不要空泛客套或反问无关细节。若问及排障或进度而只查了摘要/会话记录、未查实时日志或源码，用一句自然口语说明排查边界（如“我只看了会话记录和提交，还没看日志”）。",
   "5. 涉及具体会话/工位、产线或任务时，把回复中点名或最相关的 1～4 个 ID（如 sources 中的 S3，或真实存在的 threadId / topicId / ticketId）填入 refs 数组，未点名的不要塞进去。",
-  "6. 动作判断（仅当 allowActions=true 且意图明确时填写）：只能从 park 里挑选真实存在的 topicId / threadId / requestId / ticketId / agentKey，绝不猜测或编造。",
+  "6. 动作判断（仅当 allowActions=true 且意图明确时填写）：只能从 park 里挑选真实存在的 topicId / threadId / requestId / ticketId / agentKey / model，绝不猜测或编造。",
   "   - chat: 普通问答、汇报、分析、头脑风暴（action 留 {}）",
   "   - focus_topic: 让界面切到某条产线 {topicId}",
   "   - open_thread: 打开某个具体工位 {threadId}",
-  "   - dispatch: 向产线新派任务 {instruction, topicId, agentKey, mode:\"auto\"|\"new\"}（用户未指定账号时 agentKey 留空或填 \"auto\"；若指定了账号/渠道，优先填 park.agents 中真实存在的 agentKey，或仅填渠道名 codex/claude/antigravity）",
+  "   - dispatch: 向产线新派任务 {instruction, topicId, agentKey, model, mode:\"auto\"|\"new\", interruptThreadId:\"\"}（未指定账号时 agentKey 留空或填 \"auto\"；若指定了账号/渠道，优先填 park.agents 中真实存在的 agentKey，或仅填渠道名 codex/claude/antigravity；若指定了模型如 neon 协调模式/sonnet/terra 填入最匹配的 model ID；若要求不要用某个工位、换另一模型重跑刚才那个，把要停掉的运行中工位填进 interruptThreadId）",
   "   - continue_thread: 让已有工位续做 {threadId, message, cardId}",
   "   - approve_request: 批准或拒绝待拍板请求 {requestId, decision:\"accept\"|\"decline\"}",
   "   - interrupt_thread: 中断运行中工位 {threadId}",
@@ -60,10 +60,10 @@ const CHAT_PROPOSAL_ACTIONS = new Set(["", "confirm", "cancel", "amend"]);
 const clipText = (v, size) => Array.from(String(v || "").replace(/\s+/g, " ").trim()).slice(0, size).join("");
 
 /**
- * Extracts a complete, JSON-unescaped string value for `fieldName` from a
- * partially streamed JSON object, returning null until the closing quote arrives.
+ * Extracts a JSON-unescaped string value from a partially streamed object.
+ * By default it waits for the closing quote.
  */
-export function extractCompleteJsonStringField(raw = "", fieldName = "spokenReply") {
+export function extractCompleteJsonStringField(raw = "", fieldName = "spokenReply", { allowPartial = false } = {}) {
   const text = String(raw || "");
   if (!text || !fieldName) return null;
   const escapedName = String(fieldName).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -87,6 +87,9 @@ export function extractCompleteJsonStringField(raw = "", fieldName = "spokenRepl
       }
     }
     i += 1;
+  }
+  if (allowPartial) {
+    try { return JSON.parse(text.slice(startQuote) + '"'); } catch {}
   }
   return null;
 }
@@ -261,15 +264,22 @@ export class AssistantLLM {
       if (signal?.aborted) return null;
       const maxTokens = mode === "phone" ? 450 : Math.max(400, Math.min(2000, Number(config.maxTokens) || 1200));
       let spokenEmitted = false;
+      let lastSpokenPrefix = "";
       const onDelta = typeof onSpokenReply === "function"
         ? (_chunk, fullText) => {
             if (spokenEmitted) return;
             const extracted = extractCompleteJsonStringField(fullText, "spokenReply");
-            if (extracted === null) return;
-            const cleaned = cleanForSpeech(extracted, 240);
+            const partial = extracted === null
+              ? extractCompleteJsonStringField(fullText, "spokenReply", { allowPartial: true })
+              : "";
+            // Only synthesize text ending at a stable sentence boundary while the field is open.
+            const readyText = extracted ?? partial?.match(/^.*[。！？；!?]/s)?.[0];
+            const cleaned = cleanForSpeech(readyText, 240);
             if (!cleaned) return;
-            spokenEmitted = true;
-            try { onSpokenReply(cleaned); } catch {}
+            spokenEmitted = extracted !== null;
+            if (!spokenEmitted && cleaned === lastSpokenPrefix) return;
+            lastSpokenPrefix = cleaned;
+            try { onSpokenReply(cleaned, { complete: spokenEmitted }); } catch {}
           }
         : null;
       const result = await this.completeImpl({
@@ -277,7 +287,9 @@ export class AssistantLLM {
         modelKey: effectiveModel,
         sessionId,
         mode: payload.mode,
-        system: ASSISTANT_CHAT_SYSTEM_PROMPT,
+        system: mode === "phone"
+          ? `${ASSISTANT_CHAT_SYSTEM_PROMPT}\n电话模式中，如果屏幕无需补充不同内容，省略 reply 字段，直接复用 spokenReply。`
+          : ASSISTANT_CHAT_SYSTEM_PROMPT,
         prompt,
         maxTokens,
         background: false,

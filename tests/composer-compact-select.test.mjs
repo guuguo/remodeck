@@ -105,7 +105,7 @@ test("continue modal selects use field variant with provider icon, full labels, 
     readFile(new URL("../public/custom-select.js", import.meta.url), "utf8"),
   ]);
 
-  assert.match(indexHtml, /<div class="field"><span>Agent · 账号实例<\/span><select id="continueAgentSelect"/);
+  assert.match(indexHtml, /<div class="field"><span>Agent · 账号<\/span><select id="continueAgentSelect"/);
   assert.match(indexHtml, /<div class="field"><span>模型<\/span><select id="continueModelSelect"/);
   assert.match(indexHtml, /<div class="field"><span>思考强度<\/span><select id="continueEffortSelect"/);
 

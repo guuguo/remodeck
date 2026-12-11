@@ -9,6 +9,11 @@ const skipPermissionsFlag = args.includes("--dangerously-skip-permissions");
 if (args[0] === "models") {
   process.stdout.write([
     "gemini-pro-orchestrator        Orchestrator (Carbon)",
+    "gemini-pro-orchestrator-neon   Orchestrator (Neon)",
+    "gemini-4-neon-low             Gemini 4 Neon (Low)",
+    "gemini-4-neon-medium          Gemini 4 Neon (Medium)",
+    "gemini-4-neon-high            Gemini 4 Neon (High)",
+    "gemini-4-neon-xhigh           Gemini 4 Neon (XHigh)",
     "gemini-4-carbon-high           Gemini 4 Carbon (High)",
     "gemini-4-carbon-medium         Gemini 4 Carbon (Medium)",
     "gemini-4-hydrogen-low          Gemini 4 Hydrogen (Low)",
@@ -50,6 +55,14 @@ let permCounter = 1;
 
 function send(obj) {
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`);
+}
+
+function sessionConfigOptions(entry) {
+  const options = [{ id: "model", currentValue: entry.model }, { id: "mode", currentValue: entry.mode }];
+  if (!entry.model.startsWith("gemini-pro-orchestrator") || process.env.MOCK_AGY_CONFIG_PROTOCOL === "orchestrator-effort") {
+    options.push({ id: "thought_level", currentValue: entry.thought_level });
+  }
+  return options;
 }
 
 function askPermission(sessionId, title) {
@@ -95,6 +108,9 @@ rl.on("line", async (line) => {
   }
 
   const { id, method, params = {} } = msg;
+  if (process.env.MOCK_AGY_REQUEST_LOG) {
+    appendFileSync(process.env.MOCK_AGY_REQUEST_LOG, `${JSON.stringify({ method, params })}\n`);
+  }
 
   if (method === "initialize") {
     if (absolutePathViolation) {
@@ -168,8 +184,18 @@ rl.on("line", async (line) => {
 
   if (method === "session/set_config_option") {
     const s = sessions.get(params.sessionId);
+    const legacySuffixOnly = process.env.MOCK_AGY_CONFIG_PROTOCOL === "legacy-suffix";
+    if (legacySuffixOnly && (params.configId === "thought_level" || (params.configId === "model" && !/-(low|medium|high|xhigh)$/.test(params.value)))) {
+      send({ id, error: { code: -32602, message: "Use a model ID with its effort suffix" } });
+      return;
+    }
+    if (process.env.MOCK_AGY_CONFIG_PROTOCOL && !legacySuffixOnly && params.configId === "thought_level"
+        && !sessionConfigOptions(s).some((option) => option.id === "thought_level")) {
+      send({ id, error: { code: -32602, message: "Thinking level is not offered for this model" } });
+      return;
+    }
     if (s && params.configId) s[params.configId] = params.value;
-    send({ id, result: {} });
+    send({ id, result: process.env.MOCK_AGY_CONFIG_PROTOCOL && !legacySuffixOnly ? { configOptions: sessionConfigOptions(s) } : {} });
     return;
   }
 

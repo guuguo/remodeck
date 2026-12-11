@@ -1,18 +1,23 @@
+import { normalizeProjectPath } from "../project-path.mjs";
+import { assertCodexHomeWritable, localCodexHome } from "./codex-home-guard.mjs";
+import { buildCodexChildEnv, codexErrorMeta, readCodexConnectionConfig, codexJwtClaims, detectCodexAuth, saveCodexEnvOverrides } from "./codex-env.mjs";
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { resolve } from "node:path";
 import { formatCompositeThreadId } from "../composite-id.mjs";
-import { execFileCrossPlatform, killProcessTreeCrossPlatform, openUrlInBrowser, resolveUserHome, spawnCrossPlatform } from "../platform.mjs";
+import { execFileCrossPlatform, openUrlInBrowser, resolveUserHome } from "../platform.mjs";
 import { resolveRealCliExecutable } from "./cli-maintenance.mjs";
 import { codexExecutionPolicy } from "../permissions.mjs";
 import { cleanPreviewText, displayThreadTitle } from "../thread-display.mjs";
 import { visibleControlThreads } from "../thread-access.mjs";
 import { readCodexAccount } from "./codex-account.mjs";
-import { importCodexAuth, listCodexAuthInbox, parseCodexAuthImport, restoreCodexAuth } from "./codex-auth-import.mjs";
+import { findDuplicateCodexAuth, importCodexAuth, listCodexAuthInbox, parseCodexAuthImport, restoreCodexAuth } from "./codex-auth-import.mjs";
 import {
-  appServerEnvironment,
   appServerExecutable,
+  appServerWorkingDirectory,
   CodexAppServerClient,
   createServerRequestResponse,
   normalizeServerRequest,
@@ -26,6 +31,7 @@ import {
   normalizeCodexAsyncQuestions,
 } from "./codex-thread-history.mjs";
 import { readRolloutActivitySnapshot } from "./codex-thread-activity.mjs";
+import { codexErrorActivity } from "../../public/live-state.js";
 import {
   readCodexAutomationNames,
   readCodexQueuedCountsByThread,
@@ -35,7 +41,15 @@ import {
   readIndexedThreadsAsync,
 } from "./codex-thread-index.mjs";
 import { CodexThreadWriterRegistry } from "./codex-thread-writer.mjs";
-import { discoverCodexProfiles, readCodexPublicEndpoint } from "./profile-discovery.mjs";
+import {
+  discoverCodexProfiles,
+  extractPublicEndpointHost,
+  inferCodexEndpointLabel,
+  readCodexPublicEndpoint,
+  sanitizePublicEndpointUrl,
+} from "./profile-discovery.mjs";
+
+const CODEX_RETRY_TTL_MS = 15 * 60 * 1000;
 
 const CODEX_ACTIVE_WRITER_RE = /already has an active writer|\bactive writer\b|thread is busy|already running|turn in progress/i;
 const CODEX_STEER_FALLBACK_RE = /thread not found|no active turn|turn.*not.*in progress|turn not found|expectedTurnId/i;
@@ -104,6 +118,226 @@ function buildCodexInputItems(text, images = []) {
   return items;
 }
 
+const CODEX_CUSTOM_PROVIDER_ID = "custom_api";
+const CODEX_VALID_WIRE_APIS = new Set(["responses", "chat"]);
+const codexConfigWriteLocks = new Map();
+
+function withCodexConfigLock(codexHome, fn) {
+  const key = resolve(codexHome);
+  const prev = codexConfigWriteLocks.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  codexConfigWriteLocks.set(key, next);
+  return next.finally(() => {
+    if (codexConfigWriteLocks.get(key) === next) codexConfigWriteLocks.delete(key);
+  });
+}
+
+function normalizeCodexApiBaseUrl(rawUrl = "") {
+  const clean = String(rawUrl || "").trim().replace(/\/+$/, "");
+  if (!clean) return "";
+  let parsed;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    throw Object.assign(new Error("Base URL 格式无效，请输入完整的 http(s) 地址"), { status: 400 });
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw Object.assign(new Error("Base URL 仅支持 http 或 https 协议"), { status: 400 });
+  }
+  if (parsed.username || parsed.password) {
+    throw Object.assign(new Error("Base URL 不可包含账号或密码"), { status: 400 });
+  }
+  return clean;
+}
+
+function normalizeCodexWireApi(rawWireApi = "") {
+  const clean = String(rawWireApi || "").trim().toLowerCase();
+  if (!clean) return "responses";
+  if (!CODEX_VALID_WIRE_APIS.has(clean)) {
+    throw Object.assign(new Error("协议格式仅支持 responses 或 chat"), { status: 400 });
+  }
+  return clean;
+}
+
+async function writeTextAtomicPrivate(filePath, content) {
+  const tmpPath = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+    await rename(tmpPath, filePath);
+  } catch (error) {
+    await unlink(tmpPath).catch(() => {});
+    throw error;
+  }
+}
+
+function updateCodexTomlConfig(prevText = "", {
+  baseUrl = "",
+  model = "",
+  wireApi = "responses",
+  providerLabel = "",
+  clear = false,
+} = {}) {
+  const lines = String(prevText || "").replace(/\r\n/g, "\n").split("\n");
+  const topLines = [];
+  const restLines = [];
+  let seenSection = false;
+  let skippingManagedSection = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const secMatch = trimmed.match(/^\[([^\]]+)\]\s*(?:#.*)?$/);
+    const isArrayTable = /^\[\[[^\]]+\]\]\s*(?:#.*)?$/.test(trimmed);
+    if (secMatch || isArrayTable) {
+      seenSection = true;
+      const secName = secMatch?.[1].trim() || "";
+      skippingManagedSection = secName === `model_providers.${CODEX_CUSTOM_PROVIDER_ID}`;
+      if (!skippingManagedSection) restLines.push(line);
+      continue;
+    }
+    if (skippingManagedSection) continue;
+    if (!seenSection) {
+      if (/^(?:model_provider|model)\s*=/.test(trimmed)) {
+        if (clear && /^model_provider\s*=/.test(trimmed)) {
+          const valMatch = trimmed.match(/^model_provider\s*=\s*["']([^"']+)["']/);
+          if (valMatch && valMatch[1] !== CODEX_CUSTOM_PROVIDER_ID) {
+            topLines.push(line);
+          }
+          continue;
+        }
+        if (clear && /^model\s*=/.test(trimmed)) continue;
+        if (!clear) continue;
+      }
+      topLines.push(line);
+    } else {
+      restLines.push(line);
+    }
+  }
+
+  while (topLines.length && !topLines[topLines.length - 1].trim()) topLines.pop();
+  while (restLines.length && !restLines[0].trim()) restLines.shift();
+  while (restLines.length && !restLines[restLines.length - 1].trim()) restLines.pop();
+
+  const headerManaged = [];
+  if (!clear) {
+    if (baseUrl) headerManaged.push(`model_provider = ${JSON.stringify(CODEX_CUSTOM_PROVIDER_ID)}`);
+    if (model) headerManaged.push(`model = ${JSON.stringify(model)}`);
+  }
+
+  const outSections = [];
+  if (headerManaged.length) outSections.push(headerManaged.join("\n"));
+  if (topLines.length) outSections.push(topLines.join("\n"));
+  if (restLines.length) outSections.push(restLines.join("\n"));
+
+  if (!clear && baseUrl) {
+    const sectionLines = [
+      `[model_providers.${CODEX_CUSTOM_PROVIDER_ID}]`,
+      `name = ${JSON.stringify(providerLabel || "Custom API")}`,
+      `base_url = ${JSON.stringify(baseUrl)}`,
+      `wire_api = ${JSON.stringify(wireApi)}`,
+      "requires_openai_auth = true",
+    ];
+    outSections.push(sectionLines.join("\n"));
+  }
+
+  return outSections.length ? `${outSections.join("\n\n")}\n` : "";
+}
+
+async function writeCodexApiConfig(codexHome, {
+  apiKey = "",
+  baseUrl = "",
+  model = "",
+  wireApi = "responses",
+  clear = false,
+} = {}, writeOptions = {}) {
+  return withCodexConfigLock(codexHome, async () => {
+    await assertCodexHomeWritable(codexHome, writeOptions);
+    await mkdir(codexHome, { recursive: true, mode: 0o700 });
+    const authPath = resolve(codexHome, "auth.json");
+    const configPath = resolve(codexHome, "config.toml");
+    let prevAuth = null;
+    let prevAuthValid = false;
+    if (existsSync(authPath)) {
+      try {
+        const parsed = JSON.parse(await readFile(authPath, "utf8"));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          prevAuth = parsed;
+          prevAuthValid = true;
+        }
+      } catch {
+        prevAuthValid = false;
+      }
+    }
+    const prevConfig = await readFile(configPath, "utf8").catch(() => "");
+
+    if (clear) {
+      if (prevAuthValid && prevAuth) {
+        if (prevAuth.tokens) {
+          const nextAuth = { ...prevAuth };
+          delete nextAuth.OPENAI_API_KEY;
+          if (nextAuth.auth_mode === "apikey") nextAuth.auth_mode = "chatgpt";
+          await writeTextAtomicPrivate(authPath, `${JSON.stringify(nextAuth, null, 2)}\n`);
+        } else if (existsSync(authPath)) {
+          await unlink(authPath).catch(() => {});
+        }
+      }
+      const nextConfig = updateCodexTomlConfig(prevConfig, { clear: true });
+      if (nextConfig) {
+        await writeTextAtomicPrivate(configPath, nextConfig);
+      } else if (existsSync(configPath)) {
+        await unlink(configPath).catch(() => {});
+      }
+      return {
+        baseUrl: "",
+        model: "",
+        wireApi: "",
+        endpointHost: "",
+        endpointLabel: "",
+        hasApiKey: false,
+      };
+    }
+
+    const cleanBaseUrl = normalizeCodexApiBaseUrl(baseUrl);
+    const cleanWireApi = normalizeCodexWireApi(wireApi);
+    const cleanModel = String(model || "").trim();
+    const existingKey = String(prevAuth?.OPENAI_API_KEY || "").trim();
+    const cleanKey = String(apiKey || "").trim() || existingKey;
+    if (!cleanKey) {
+      throw Object.assign(new Error("请输入 API Key"), { status: 400, code: "invalid_api_key" });
+    }
+
+    const nextAuth = {
+      ...(prevAuthValid && prevAuth ? prevAuth : {}),
+      auth_mode: "apikey",
+      OPENAI_API_KEY: cleanKey,
+    };
+    await writeTextAtomicPrivate(authPath, `${JSON.stringify(nextAuth, null, 2)}\n`);
+
+    const endpointHost = extractPublicEndpointHost(cleanBaseUrl);
+    const endpointLabel = inferCodexEndpointLabel(cleanBaseUrl, true);
+    const nextConfig = updateCodexTomlConfig(prevConfig, {
+      baseUrl: cleanBaseUrl,
+      model: cleanModel,
+      wireApi: cleanWireApi,
+      providerLabel: endpointLabel || endpointHost || "Custom API",
+      clear: false,
+    });
+    if (nextConfig) {
+      await writeTextAtomicPrivate(configPath, nextConfig);
+    } else if (existsSync(configPath)) {
+      await unlink(configPath).catch(() => {});
+    }
+
+    return {
+      baseUrl: cleanBaseUrl,
+      model: cleanModel,
+      wireApi: cleanBaseUrl ? cleanWireApi : "",
+      endpointHost,
+      endpointLabel,
+      hasApiKey: true,
+    };
+  });
+}
+
 function shellQuote(value) {
   const str = String(value || "");
   if (/^[A-Za-z0-9_./:-]+$/.test(str)) return str;
@@ -125,10 +359,12 @@ export class CodexProvider {
   #modelsCache = new Map();
   #modelsRefreshInFlight = new Map();
   #rateLimitsByProfile = new Map();
+  #authRefreshFailures = new Map();
   #resumedThreads = new Set();
   #resolvedAskKeys = new Set();
   #resolvedAskSignatures = new Map();
   #recentlyEmittedAsyncAsk = new Map();
+  #retryActivity = new Map();
   #execFileImpl;
   #execRunner;
   #onEvent;
@@ -159,29 +395,68 @@ export class CodexProvider {
     if (onServerRequest) this.#onServerRequest = onServerRequest;
   }
 
+  #detectAuth(profile) {
+    return detectCodexAuth(profile, this.#env, {
+      dataDir: this.#dataDir,
+      refreshFailedAtMtime: this.#authRefreshFailures.get(profile.id),
+    });
+  }
+
+  #recordAuthRefresh(profile, failed) {
+    if (failed) this.#authRefreshFailures.set(profile.id, detectCodexAuth(profile, this.#env).authMtimeMs);
+    else {
+      this.#authRefreshFailures.delete(profile.id);
+      // Cached profiles must not retain the previous failed-refresh marker.
+      const cached = this.#profiles.find((item) => item.id === profile.id);
+      if (cached) cached.needsRelogin = false;
+    }
+  }
+
   async refreshProfiles() {
     const discovered = await discoverCodexProfiles({ env: this.#env, dataDir: this.#dataDir });
-    const hasEnvApiKey = Boolean(String(this.#env?.OPENAI_API_KEY || "").trim());
     this.#profiles = await Promise.all(discovered.map(async (profile) => {
-      const [account, endpoint] = await Promise.all([
+      const detection = this.#detectAuth(profile);
+      const hasEnvApiKey = detection.localDetectionState === "api_env";
+      const [rawAccount, endpoint] = await Promise.all([
         readCodexAccount(profile.home),
         readCodexPublicEndpoint(profile.home),
       ]);
+      const account = (!rawAccount.signedIn && (endpoint.hasApiKey || hasEnvApiKey))
+        ? {
+            ...rawAccount,
+            signedIn: true,
+            authMethod: "api_key",
+            label: endpoint.endpointLabel ? `API · ${endpoint.endpointLabel}` : "API Key",
+          }
+        : rawAccount;
       const needsLogin = Boolean(
         !account.signedIn
-        && !endpoint.endpointHost
+        && !endpoint.apiConfigured
         && !hasEnvApiKey
         && (profile.managed || (profile.exists && profile.id !== "default")),
       );
-      return {
-        ...profile,
-        account,
+      const apiConfig = {
+        configured: Boolean(endpoint.apiConfigured),
+        hasApiKey: Boolean(endpoint.hasApiKey),
+        baseUrl: endpoint.baseUrl || "",
+        model: endpoint.model || "",
+        wireApi: endpoint.wireApi || "",
         modelProvider: endpoint.modelProvider || "",
         endpointHost: endpoint.endpointHost || "",
         endpointLabel: endpoint.endpointLabel || "",
+      };
+      return {
+        ...profile,
+        ...detection,
+        account,
+        authenticated: detection.ready,
+        modelProvider: endpoint.modelProvider || "",
+        endpointHost: endpoint.endpointHost || "",
+        endpointLabel: endpoint.endpointLabel || "",
+        apiConfig,
         needsLogin,
         loginCommand: `CODEX_HOME=${shellQuote(profile.home)} codex login`,
-        installed: Boolean(profile.exists || account.signedIn),
+        installed: Boolean(profile.exists || account.signedIn || endpoint.apiConfigured),
       };
     }));
     return this.#profiles;
@@ -189,17 +464,22 @@ export class CodexProvider {
 
   async listProfiles() {
     if (!this.#profiles.length) await this.refreshProfiles();
-    return this.#profiles.map((profile) => ({
-      ...profile,
-      online: Boolean(this.#clients.get(profile.id)?.isConnected),
-    }));
+    return this.#profiles.map((profile) => {
+      const detection = this.#detectAuth(profile);
+      return {
+        ...profile,
+        ...detection,
+        authenticated: detection.ready,
+        online: Boolean(this.#clients.get(profile.id)?.isConnected),
+      };
+    });
   }
 
   async #getProfile(profileId) {
     const profiles = await this.listProfiles();
     const found = profiles.find((item) => item.id === profileId);
     if (!found) {
-      throw Object.assign(new Error(`未知的 Codex 实例配置：${profileId}`), { status: 404 });
+      throw Object.assign(new Error("未找到 Codex 实例配置"), { status: 404 });
     }
     return found;
   }
@@ -210,11 +490,16 @@ export class CodexProvider {
     const profile = await this.#getProfile(profileId);
     const client = new CodexAppServerClient({
       codexHome: profile.home,
+      profile,
+      dataDir: this.#dataDir,
       env: this.#env,
     });
     client.on("notification", (msg) => this.#handleNotification(profileId, msg));
     client.on("serverRequest", (msg) => this.#handleServerRequest(profileId, msg));
     client.on("exit", (info) => {
+      for (const key of this.#retryActivity.keys()) {
+        if (key.startsWith(`${profileId}:`)) this.#retryActivity.delete(key);
+      }
       this.#resumedThreads.forEach((key) => {
         if (key.startsWith(`${profileId}:`)) this.#resumedThreads.delete(key);
       });
@@ -229,11 +514,39 @@ export class CodexProvider {
     return client;
   }
 
+  #getValidRetryActivity(retryKey) {
+    const entry = this.#retryActivity.get(retryKey);
+    if (!entry) return null;
+    const updatedMs = Number(entry.updatedAt || 0) * 1000;
+    if (updatedMs > 0 && (Date.now() - updatedMs) > CODEX_RETRY_TTL_MS) {
+      this.#retryActivity.delete(retryKey);
+      return null;
+    }
+    return entry;
+  }
+
   #handleNotification(profileId, msg) {
     const method = msg?.method || "";
     const params = msg?.params || {};
     const rawId = params.threadId || params.thread?.id || "";
     const compositeId = rawId ? formatCompositeThreadId("codex", profileId, rawId) : "";
+
+    const retryKey = `${profileId}:${rawId}`;
+    if (rawId && method === "error" && params.willRetry) {
+      this.#retryActivity.set(retryKey, codexErrorActivity(params));
+    } else if (rawId && (
+      (method === "error" && !params.willRetry)
+      || method === "turn/started"
+      || method === "turn/completed"
+      || method.startsWith("item/")
+      || method === "codex/event/agent_message_content_delta"
+      || method === "codex/event/agent_reasoning_delta"
+      || method === "codex/event/exec_command_begin"
+      || method === "codex/event/task_complete"
+      || method === "codex/event/turn_aborted"
+    )) {
+      this.#retryActivity.delete(retryKey);
+    }
 
     if (method === "turn/started" && rawId) {
       this.#writers.markActive(rawId, { turnId: params.turn?.id || "" });
@@ -272,7 +585,11 @@ export class CodexProvider {
       }
     }
 
+    const notificationError = params.turn?.error || (method === "error" ? params.error : null);
+    const sourceProfile = this.#profiles.find((item) => item.id === profileId);
+    const errorMeta = notificationError ? codexErrorMeta(notificationError, { profileId, turnCreated: true, ...(sourceProfile ? buildCodexChildEnv(sourceProfile, this.#env, { dataDir: this.#dataDir }) : {}), envKeyName: sourceProfile ? readCodexConnectionConfig(sourceProfile.home).envKey || "OPENAI_API_KEY" : "" }) : null;
     this.#onEvent({
+      ...(errorMeta ? { errorMeta } : {}),
       type: "codex_notification",
       provider: "codex",
       profileId,
@@ -482,6 +799,27 @@ export class CodexProvider {
           }
           if (extra.length) items.unshift(...extra);
         }
+        const configuredModel = String(profile?.apiConfig?.model || "").trim();
+        if (configuredModel) {
+          for (const item of items) item.isDefault = false;
+          const existingIdx = items.findIndex((item) => item.id === configuredModel || item.model === configuredModel);
+          if (existingIdx >= 0) {
+            const [matched] = items.splice(existingIdx, 1);
+            items.unshift({ ...matched, isDefault: true });
+          } else {
+            items.unshift({
+              id: configuredModel,
+              model: configuredModel,
+              displayName: configuredModel,
+              description: "自定义 API 默认模型",
+              provider: "codex",
+              profileId,
+              isDefault: true,
+              defaultReasoningEffort: "medium",
+              supportedReasoningEfforts: ["low", "medium", "high"],
+            });
+          }
+        }
         this.#modelsCache.set(profileId, { at: Date.now(), items });
         return items;
       })().finally(() => {
@@ -669,10 +1007,18 @@ export class CodexProvider {
       }));
     }
     const nativeQueuedCounts = readCodexQueuedCountsByThread(profile.home);
-    return visibleControlThreads(rows.map((row) => this.#normalizeThread(profile, {
-      ...row,
-      nativeQueuedCount: nativeQueuedCounts.get(row.id) || row.nativeQueuedCount || 0,
-    })));
+    return visibleControlThreads(rows.map((row) => {
+      const retry = this.#getValidRetryActivity(`${profileId}:${row.id}`);
+      return this.#normalizeThread(profile, {
+        ...row,
+        ...(retry ? {
+          live: true,
+          livePhase: retry.phase,
+          liveDetail: retry.text,
+        } : {}),
+        nativeQueuedCount: nativeQueuedCounts.get(row.id) || row.nativeQueuedCount || 0,
+      });
+    }));
   }
 
   async listNativeQueuedTurns(profileId, rawId) {
@@ -715,6 +1061,8 @@ export class CodexProvider {
     const activitySnapshot = (preloadedActivitySnapshot && resolvedRolloutPath === indexedRolloutPath)
       ? preloadedActivitySnapshot
       : await readRolloutActivitySnapshot(resolvedRolloutPath);
+    const retryActivity = this.#getValidRetryActivity(`${profileId}:${rawId}`);
+    if (retryActivity) activitySnapshot.activity = retryActivity;
     const isLive = Boolean(this.#writers.getActive(rawId) || activitySnapshot?.activity?.status === "running");
     const normalized = this.#normalizeThread(profile, {
       ...indexed,
@@ -730,7 +1078,7 @@ export class CodexProvider {
       ...(isLive && activitySnapshot?.activity?.text ? { liveDetail: activitySnapshot.activity.text } : {}),
     });
     const queueSig = nativeQueuedTurns.map((item) => item.id).join(",");
-    const baseCursor = String(activitySnapshot.cursor || "");
+    const baseCursor = `${activitySnapshot.cursor || ""}${retryActivity ? `|retry=${retryActivity.updatedAt}` : ""}`;
     const combinedCursor = queueSig ? `${baseCursor}|q=${queueSig}` : baseCursor;
     if (!cursor && !passive) {
       const pendingAsyncAsk = isLive
@@ -768,12 +1116,14 @@ export class CodexProvider {
       const indexed = readIndexedThreadById(profile.home, rawId);
       resolvedPath = indexed?.rolloutPath || "";
     }
-    const baseInCursor = typeof cursor === "string" ? cursor.replace(/\|q=.*$/, "") : cursor;
+    const baseInCursor = typeof cursor === "string" ? cursor.replace(/\|(?:retry=|q=).*$/, "") : cursor;
     const snapshot = await readRolloutActivitySnapshot(resolvedPath, baseInCursor);
+    const retryActivity = this.#getValidRetryActivity(`${profileId}:${rawId}`);
+    if (retryActivity) snapshot.activity = retryActivity;
     const nativeQueuedTurns = readCodexQueuedItems(profile.home, rawId)
       .map((item) => ({ ...item, threadId: compositeId }));
     const queueSig = nativeQueuedTurns.map((item) => item.id).join(",");
-    const baseCursor = String(snapshot.cursor || "");
+    const baseCursor = `${snapshot.cursor || ""}${retryActivity ? `|retry=${retryActivity.updatedAt}` : ""}`;
     const combinedCursor = queueSig ? `${baseCursor}|q=${queueSig}` : baseCursor;
     const live = Boolean(this.#writers.getActive(rawId) || snapshot.activity?.status === "running");
     const changed = Boolean(snapshot.changed || (cursor && cursor !== combinedCursor));
@@ -814,6 +1164,8 @@ export class CodexProvider {
       const started = await this.#execRunner.runTurn({
         profileId,
         codexHome: profile.home,
+      profile,
+      dataDir: this.#dataDir,
         rawId: "",
         cwd,
         text,
@@ -906,7 +1258,24 @@ export class CodexProvider {
     };
   }
 
-  async sendTurn({
+  async sendTurn(options = {}) {
+    const profileId = options.profileId || "default";
+    const state = { turnCreated: false };
+    let connection = {};
+    let envKeyName = "";
+    try {
+      const profile = await this.#getProfile(profileId);
+      connection = buildCodexChildEnv(profile, this.#env, { dataDir: this.#dataDir });
+      envKeyName = readCodexConnectionConfig(profile.home).envKey || "OPENAI_API_KEY";
+      if (connection.keySource === "missing") throw Object.assign(new Error("该账号缺少 API Key，请填写密钥或读取登录环境"), { status: 400, code: "local_missing_key" });
+      return await this.#sendTurn(options, state);
+    } catch (error) {
+      error.errorMeta = codexErrorMeta(error, { profileId, ...connection, ...state, envKeyName });
+      throw error;
+    }
+  }
+
+  async #sendTurn({
     profileId = "default",
     rawId,
     cwd = "",
@@ -920,7 +1289,7 @@ export class CodexProvider {
     writerConflictPolicy = "reject",
     executionMode = "app-server",
     allowInterruptOnSteerFallback = true,
-  } = {}) {
+  } = {}, state) {
     const profile = await this.#getProfile(profileId);
     const indexed = readIndexedThreadById(profile.home, rawId);
     const resolvedCwd = cwd || indexed?.cwd || "";
@@ -957,9 +1326,13 @@ export class CodexProvider {
         }
       }
       this.#resumedThreads.delete(`${profileId}:${rawId}`);
+      this.#retryActivity.delete(`${profileId}:${rawId}`);
+      state.turnCreated = true;
       const started = await this.#execRunner.runTurn({
         profileId,
         codexHome: profile.home,
+      profile,
+      dataDir: this.#dataDir,
         rawId,
         cwd: resolvedCwd || os.homedir(),
         text,
@@ -990,6 +1363,7 @@ export class CodexProvider {
     }
 
     if (steer && activeTurnId) {
+      state.turnCreated = true;
       let externalBusy = false;
       if (!inMemoryActive && writerConflictPolicy === "reject") {
         const conflict = await this.#writers.detectExternalWriter({
@@ -1072,6 +1446,8 @@ export class CodexProvider {
     let result;
     try {
       await this.#ensureThreadResumed(client, profileId, rawId, resolvedCwd, policy);
+      this.#retryActivity.delete(`${profileId}:${rawId}`);
+      state.turnCreated = true;
       result = await client.request("turn/start", {
         threadId: rawId,
         input,
@@ -1102,7 +1478,7 @@ export class CodexProvider {
 
   async queueNative({ profileId = "default", rawId, text = "" } = {}) {
     const profile = await this.#getProfile(profileId);
-    const env = { ...this.#env, CODEX_HOME: profile.home };
+    const { env } = buildCodexChildEnv(profile, this.#env, { dataDir: this.#dataDir });
     const { stdout = "" } = await this.#execFileImpl(
       appServerExecutable(env),
       ["queue", "--thread", rawId, "--message", String(text || "")],
@@ -1113,6 +1489,7 @@ export class CodexProvider {
   }
 
   async interrupt({ profileId = "default", rawId, turnId = "" } = {}) {
+    this.#retryActivity.delete(`${profileId}:${rawId}`);
     if (this.#execRunner.isActive(rawId)) {
       const res = await this.#execRunner.interrupt(rawId);
       const interruptedTurnId = res?.turnId || turnId || "";
@@ -1146,13 +1523,14 @@ export class CodexProvider {
   async archiveThread(profileId, rawId) {
     const key = `${profileId}:${rawId}`;
     this.#resumedThreads.delete(key);
+    this.#retryActivity.delete(key);
     const client = await this.#getClient(profileId);
     try {
       await client.request("thread/archive", { threadId: rawId });
     } catch (err) {
       if (err?.code !== -32601) throw err;
       const profile = await this.#getProfile(profileId);
-      const env = { ...this.#env, CODEX_HOME: profile.home };
+      const { env } = buildCodexChildEnv(profile, this.#env, { dataDir: this.#dataDir });
       try {
         await this.#execFileImpl(
           appServerExecutable(env),
@@ -1176,7 +1554,7 @@ export class CodexProvider {
       await client.request("thread/unarchive", { threadId: rawId });
     } catch (rpcErr) {
       const profile = await this.#getProfile(profileId);
-      const env = { ...this.#env, CODEX_HOME: profile.home };
+      const { env } = buildCodexChildEnv(profile, this.#env, { dataDir: this.#dataDir });
       try {
         await this.#execFileImpl(
           appServerExecutable(env),
@@ -1216,30 +1594,104 @@ export class CodexProvider {
 
   async listProfileAuthInbox(profileId = "default") {
     const profile = await this.#getProfile(profileId);
-    return { items: await listCodexAuthInbox(profile.home) };
+    return { items: await listCodexAuthInbox(profile.home, { dataDir: this.#dataDir }) };
+  }
+
+  async authStatus(profileId = "default") {
+    const profile = await this.#getProfile(profileId);
+    return { ok: true, provider: "codex", profileId, ...this.#detectAuth(profile) };
+  }
+
+  async setEnvOverrides(profileId, overrides) {
+    const profile = await this.#getProfile(profileId);
+    saveCodexEnvOverrides(this.#dataDir, profileId, overrides);
+    await this.closeProfile(profileId);
+    const { keySource, keyLast4, hasEnvOverrides } = this.#detectAuth(profile);
+    await this.refreshProfiles();
+    return { ok: true, keySource, keyLast4, hasEnvOverrides };
+  }
+
+  async fixKeyringStore(profileId, options = {}) {
+    const profile = await this.#getProfile(profileId);
+    return withCodexConfigLock(profile.home, async () => {
+      await assertCodexHomeWritable(profile.home, { ...options, env: this.#env, dataDir: this.#dataDir, managed: profile.managed, action: "fix-keyring-store", replaceExisting: true });
+      const configPath = resolve(profile.home, "config.toml");
+      const text = await readFile(configPath, "utf8").catch((error) => { if (error.code === "ENOENT") return ""; throw error; });
+      // A root setting must precede any TOML table.
+      const clean = text.replace(/^\s*cli_auth_credentials_store\s*=.*(?:\n|$)/gm, "");
+      await mkdir(profile.home, { recursive: true, mode: 0o700 });
+      await writeTextAtomicPrivate(configPath, `cli_auth_credentials_store = "file"\n${clean}`);
+      await this.closeProfile(profileId);
+      await this.refreshProfiles();
+      return { ok: true, repaired: true };
+    });
   }
 
   async startProfileLogin(profileId = "default", {
     mode = "oauth",
     subMode = "",
     apiKey = "",
+    baseUrl = "",
+    model = "",
+    wireApi = "",
     authJson = "",
     archiveId = "",
     openOnHost = false,
     createLoginTerminal = null,
+    localWriteNonce,
+    replaceExisting = false,
+    importMode,
+    duplicateAction,
+    providerMode,
+    testConnection = false,
   } = {}) {
     const profile = await this.#getProfile(profileId);
     const loginCommand = `CODEX_HOME=${shellQuote(profile.home)} codex login`;
     const canOpenHost = Boolean(openOnHost && this.#env.AGENT_CONTROL_NO_HOST_OPEN !== "1");
+    const childEnv = buildCodexChildEnv(profile, this.#env, { dataDir: this.#dataDir }).env;
+    const terminalEnvOverrides = { ...Object.fromEntries(Object.keys(this.#env).filter((key) => !(key in childEnv)).map((key) => [key, null])), ...Object.fromEntries(Object.entries(childEnv).filter(([key, value]) => value !== this.#env[key])) };
 
+    const writeOptions = { localWriteNonce, replaceExisting, dataDir: this.#dataDir, env: this.#env, managed: profile.managed, action: mode };
     if (mode === "token" || mode === "restore-token") {
-      const auth = mode === "token" ? parseCodexAuthImport(authJson) : null;
+      const auth = mode === "token" ? parseCodexAuthImport(authJson, { importMode }) : null;
+      if (auth?.needsImportMode) return { ok: true, imported: false, ...auth };
+      if (auth?.auth_mode === "apikey" && !baseUrl && !["official", "openai"].includes(providerMode)) return { ok: true, imported: false, authType: "api_key", needsEndpointChoice: true };
+      const duplicateProfiles = await this.listProfiles();
+      const localHome = localCodexHome(this.#env).path;
+      if (!duplicateProfiles.some((item) => normalizeProjectPath(item.home).pathKey === normalizeProjectPath(localHome).pathKey)) {
+        duplicateProfiles.push({ id: "default", home: localHome, label: "本机 Codex", isolated: false });
+      }
+      const duplicateOf = auth ? await findDuplicateCodexAuth(auth, duplicateProfiles, profileId, { env: this.#env, dataDir: this.#dataDir, targetHome: profile.home }) : null;
+      if (duplicateOf) {
+        const conflict = duplicateOf.isLocalDefault ? "local_same_account" : "managed_duplicate";
+        const allowed = duplicateOf.isLocalDefault ? ["force_import"] : ["replace", "import_new"];
+        if (!allowed.includes(duplicateAction)) return { ok: false, imported: false, conflict, duplicateOf, choices: allowed, message: duplicateOf.isLocalDefault ? "与本机账号相同，建议在独立副本中重新登录；也可确认强制导入" : "该账号已存在，请选择替换或仍作为新账号" };
+        if (duplicateAction === "replace" && duplicateOf.profileId !== profileId) return this.startProfileLogin(duplicateOf.profileId, { mode, authJson, importMode, baseUrl, model, wireApi, providerMode, replaceExisting: true, duplicateAction: "import_new" });
+      }
       await this.closeProfile(profileId);
-      const saved = mode === "token"
-        ? await importCodexAuth(profile.home, auth)
-        : await restoreCodexAuth(profile.home, archiveId);
+      let saved;
+      if (auth?.auth_mode === "apikey") {
+        const api = await writeCodexApiConfig(profile.home, { apiKey: auth.OPENAI_API_KEY, baseUrl, model, wireApi: wireApi || "responses" }, writeOptions);
+        saved = { authType: "api_key", endpointHost: api.endpointHost };
+      } else saved = mode === "token"
+        ? await importCodexAuth(profile.home, auth, writeOptions)
+        : await restoreCodexAuth(profile.home, archiveId, writeOptions);
+      let needsRelogin = false;
+      const expiry = codexJwtClaims(auth?.tokens?.id_token).exp;
+      if (expiry && Number(expiry) * 1000 <= Date.now()) {
+        try {
+          const client = await this.#getClient(profileId);
+          const result = await client.request("account/read", { refreshToken: true });
+          needsRelogin = result?.account?.type !== "chatgpt";
+        } catch { needsRelogin = true; }
+        this.#recordAuthRefresh(profile, needsRelogin);
+      }
       await this.refreshProfiles();
-      return { ok: true, provider: "codex", profileId, mode, ...saved };
+      return { ok: true, imported: true, provider: "codex", profileId, mode, ...saved, ...(duplicateOf ? { duplicateOf } : {}), ...(needsRelogin ? { needsRelogin: true, status: "needs_reauth" } : {}) };
+    }
+
+    if (!["apikey", "clear-apikey"].includes(mode)) {
+      await assertCodexHomeWritable(profile.home, { ...writeOptions, replaceExisting: replaceExisting || mode === "refresh", files: ["auth.json"] });
     }
 
     if (mode === "refresh") {
@@ -1250,6 +1702,7 @@ export class CodexProvider {
       } catch (error) {
         // Never forward provider diagnostics that could include credentials.
         const unsupported = error?.code === -32601;
+        if (!unsupported) this.#recordAuthRefresh(profile, true);
         throw Object.assign(new Error(unsupported
           ? "当前 Codex CLI 不支持刷新凭证，请升级后重试"
           : "Token 刷新失败，请检查网络或重新登录后重试"), {
@@ -1258,10 +1711,12 @@ export class CodexProvider {
         });
       }
       if (result?.account?.type !== "chatgpt") {
+        this.#recordAuthRefresh(profile, true);
         throw Object.assign(new Error("该实例没有可刷新的 ChatGPT 登录凭证，请先登录或导入 Token"), {
           status: 400, code: "codex_oauth_required",
         });
       }
+      this.#recordAuthRefresh(profile, false);
       this.#modelsCache.delete(profileId);
       this.#rateLimitsByProfile.delete(profileId);
       await this.refreshProfiles();
@@ -1271,7 +1726,7 @@ export class CodexProvider {
     if (mode === "app") {
       try {
         const child = spawn(appServerExecutable(this.#env), ["app"], {
-          env: appServerEnvironment(this.#env, profile.home),
+          env: buildCodexChildEnv(profile, this.#env, { dataDir: this.#dataDir }).env,
           detached: true,
           stdio: "ignore",
         });
@@ -1289,65 +1744,69 @@ export class CodexProvider {
     }
 
     if (mode === "apikey") {
-      const cleanKey = String(apiKey || "").trim();
-      if (!cleanKey) {
-        throw Object.assign(new Error("API Key 不能为空"), { status: 400, code: "invalid_api_key" });
-      }
-      const exe = resolveRealCliExecutable("codex", { env: this.#env });
-      if (!exe) {
-        throw Object.assign(new Error("未安装 Codex CLI，请先安装后再登录"), { status: 503, code: "cli_not_installed" });
-      }
-      await new Promise((resolveLogin, rejectLogin) => {
-        const child = spawnCrossPlatform(exe, ["login", "--with-api-key"], {
-          env: appServerEnvironment(this.#env, profile.home),
-          stdio: ["pipe", "pipe", "pipe"],
-          windowsHide: true,
-        });
-        child.stdin?.on("error", () => {});
-        let settled = false;
-        const timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          killProcessTreeCrossPlatform(child);
-          rejectLogin(Object.assign(new Error("Codex API Key 登录超时"), { status: 504 }));
-        }, 20_000);
-        timer.unref?.();
-        child.stderr?.resume?.();
-        child.on("error", (err) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          rejectLogin(err);
-        });
-        child.on("close", (code) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          if (code === 0) {
-            resolveLogin();
-          } else {
-            rejectLogin(Object.assign(new Error(`Codex API Key 登录失败（退出码 ${code ?? "unknown"}），请检查 Key 是否有效或稍后重试`), { status: 400 }));
-          }
-        });
-        try {
-          child.stdin?.write(`${cleanKey}\n`);
-          child.stdin?.end();
-        } catch (err) {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            rejectLogin(err);
-          }
-        }
-      });
+      const saved = await writeCodexApiConfig(profile.home, {
+        apiKey,
+        baseUrl,
+        model,
+        wireApi: wireApi || "responses",
+        clear: false,
+      }, writeOptions);
       await this.closeProfile(profileId).catch(() => {});
       await this.refreshProfiles().catch(() => {});
+      if (testConnection) {
+        const { env } = buildCodexChildEnv(profile, this.#env, { dataDir: this.#dataDir });
+        const config = readCodexConnectionConfig(profile.home);
+        const args = ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "-s", "read-only"];
+        if (saved.model) args.push("-m", saved.model);
+        const run = async (extra = [], childEnv = env) => {
+          const result = await this.#execFileImpl(appServerExecutable(childEnv), [...args, ...extra, "Reply with OK."], {
+            env: childEnv, cwd: appServerWorkingDirectory(childEnv), shell: false, timeout: 30_000, maxBuffer: 128 * 1024,
+          });
+          if (/<html\b|<!doctype|text\/html/i.test(`${result?.stdout || ""} ${result?.stderr || ""}`)) throw Object.assign(new Error("接口返回网页"), { html: true });
+        };
+        try {
+          const checked = await this.probeProfile(profileId);
+          if (checked?.ok === false) throw new Error();
+          await run();
+        } catch (error) {
+          const details = `${error?.message || ""} ${error?.stdout || ""} ${error?.stderr || ""}`;
+          if (error?.html || /<html\b|<!doctype|text\/html/i.test(details)) return { ok: false, saved: true, tested: true, provider: "codex", profileId, error: "这是网页后台地址，请填写 API 接口地址" };
+          if (/\b404\b/.test(details) && saved.baseUrl && !/\/v1\/?$/.test(saved.baseUrl)) {
+            const suggestedBaseUrl = `${saved.baseUrl.replace(/\/+$/, "")}/v1`;
+            try {
+              await run(["-c", `model_providers.${config.providerName}.base_url=${JSON.stringify(suggestedBaseUrl)}`], { ...env, OPENAI_BASE_URL: suggestedBaseUrl });
+              return { ok: true, saved: true, tested: true, provider: "codex", profileId, suggestedBaseUrl: sanitizePublicEndpointUrl(suggestedBaseUrl) };
+            } catch (retryError) {
+              if (retryError?.html || /<html\b|<!doctype|text\/html/i.test(`${retryError?.message || ""} ${retryError?.stdout || ""} ${retryError?.stderr || ""}`)) return { ok: false, saved: true, tested: true, provider: "codex", profileId, error: "这是网页后台地址，请填写 API 接口地址" };
+            }
+          }
+          return { ok: false, saved: true, tested: true, provider: "codex", profileId, error: "接口测通失败，请检查接口地址、密钥、模型或协议设置" };
+        }
+      }
       return {
         ok: true,
         provider: "codex",
         profileId,
         mode: "apikey",
         signedIn: true,
+        baseUrl: sanitizePublicEndpointUrl(saved.baseUrl),
+        model: saved.model,
+        wireApi: saved.wireApi,
+        endpointHost: saved.endpointHost,
+        endpointLabel: saved.endpointLabel,
+      };
+    }
+
+    if (mode === "clear-apikey") {
+      await writeCodexApiConfig(profile.home, { clear: true }, { ...writeOptions, replaceExisting: true });
+      await this.closeProfile(profileId).catch(() => {});
+      await this.refreshProfiles().catch(() => {});
+      return {
+        ok: true,
+        provider: "codex",
+        profileId,
+        mode: "clear-apikey",
+        cleared: true,
       };
     }
 
@@ -1363,7 +1822,7 @@ export class CodexProvider {
           command: exe,
           args: isDevice ? ["login", "--device-auth"] : ["login"],
           cwd: resolveUserHome(this.#env),
-          envOverrides: { CODEX_HOME: profile.home },
+          envOverrides: terminalEnvOverrides,
           title: isDevice ? "Codex 设备码登录" : "登录 Codex",
           meta: { provider: "codex", profileId },
         });
@@ -1430,6 +1889,9 @@ export class CodexProvider {
     this.#modelsCache.delete(profileId);
     this.#modelsRefreshInFlight.delete(profileId);
     this.#rateLimitsByProfile.delete(profileId);
+    for (const key of this.#retryActivity.keys()) {
+      if (key.startsWith(`${profileId}:`)) this.#retryActivity.delete(key);
+    }
     const client = this.#clients.get(profileId);
     if (client) {
       this.#clients.delete(profileId);
@@ -1438,6 +1900,7 @@ export class CodexProvider {
   }
 
   async close() {
+    this.#retryActivity.clear();
     await this.#execRunner.close().catch(() => {});
     for (const client of this.#clients.values()) {
       await client.close();

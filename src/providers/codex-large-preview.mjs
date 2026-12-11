@@ -261,11 +261,13 @@ function previewItem(turn, record, sequence, { automationNames = null } = {}) {
   const payload = record.payload || {};
   const type = previewRecordType(record);
   const id = payload.id || payload.item?.id || `tail-${turn.id}-${sequence}`;
+  const itemTs = timestampSeconds(record);
   if (type === "item_user_message") {
     return normalizeCodexUserMessageItem({
       type: "userMessage",
       id,
       clientId: payload.client_id || null,
+      ...(itemTs ? { createdAt: itemTs } : {}),
       content: Array.isArray(payload.item?.content) ? payload.item.content : [],
     }, { automationNames });
   }
@@ -298,6 +300,7 @@ function previewItem(turn, record, sequence, { automationNames = null } = {}) {
       type: "userMessage",
       id,
       clientId: payload.client_id || null,
+      ...(itemTs ? { createdAt: itemTs } : {}),
       content: rawContent,
     }, { automationNames });
   }
@@ -317,6 +320,7 @@ function previewItem(turn, record, sequence, { automationNames = null } = {}) {
       text,
       phase: item.phase || payload.phase || null,
       memoryCitation: item.memory_citation || payload.memory_citation || null,
+      ...(itemTs ? { createdAt: itemTs, completedAt: itemTs } : {}),
       ...(delivery ? { delivery } : {}),
       ...(questions ? { questions } : {}),
     }, { automationNames });
@@ -327,6 +331,7 @@ function previewItem(turn, record, sequence, { automationNames = null } = {}) {
     text: type === "response_agent_message" ? responseMessageText(payload) : payload.message || "",
     phase: payload.phase || null,
     memoryCitation: payload.memory_citation || null,
+    ...(itemTs ? { createdAt: itemTs, completedAt: itemTs } : {}),
   }, { automationNames });
 }
 
@@ -425,6 +430,17 @@ function createPreviewTurnBuilder({ automationNames = null } = {}) {
                     ...item,
                     ...(preservedDelivery ? { delivery: preservedDelivery } : {}),
                     ...(preservedQuestions ? { questions: preservedQuestions } : {}),
+                  };
+                }
+              }
+              if (prevItem) {
+                const keepCreatedAt = !mergedItem.createdAt && prevItem.createdAt;
+                const keepCompletedAt = item.type === "agentMessage" && !mergedItem.completedAt && prevItem.completedAt;
+                if (keepCreatedAt || keepCompletedAt) {
+                  mergedItem = {
+                    ...mergedItem,
+                    ...(keepCreatedAt ? { createdAt: prevItem.createdAt } : {}),
+                    ...(keepCompletedAt ? { completedAt: prevItem.completedAt } : {}),
                   };
                 }
               }

@@ -598,41 +598,47 @@ export class AntigravityAcpClient extends EventEmitter {
   } = {}) {
     const modeId = antigravityModeId(permissionMode);
     await this.request("session/set_mode", { sessionId, modeId }).catch(() => null);
+    let modelResult = null;
+    let reasoningEffort;
     if (model) {
-      const { baseModel, effort: derivedEffort } = splitAntigravityModelEffort(model, effort);
+      const { baseModel } = splitAntigravityModelEffort(model, effort);
       if (baseModel) {
-        let modelResult = await this.request("session/set_config_option", {
+        modelResult = await this.request("session/set_config_option", {
           sessionId,
           configId: "model",
           value: baseModel,
           _meta: null,
         }).catch(() => null);
         if (!modelResult && baseModel !== model) {
-          await this.request("session/set_config_option", {
+          modelResult = await this.request("session/set_config_option", {
             sessionId,
             configId: "model",
             value: model,
             _meta: null,
           }).catch(() => null);
+          if (modelResult) reasoningEffort = splitAntigravityModelEffort(model).effort || undefined;
         }
       }
-      const targetEffort = effort || derivedEffort;
-      if (targetEffort) {
-        await this.request("session/set_config_option", {
-          sessionId,
-          configId: "thought_level",
-          value: targetEffort,
-          _meta: null,
-        }).catch(() => null);
-      }
-    } else if (effort) {
-      await this.request("session/set_config_option", {
+    }
+    const thoughtOption = modelResult?.configOptions?.find((option) => option.id === "thought_level");
+    reasoningEffort = thoughtOption?.currentValue ?? (Array.isArray(modelResult?.configOptions) ? "" : reasoningEffort);
+    const { effort: targetEffort } = splitAntigravityModelEffort(model, effort);
+    // Modern ACP explicitly removes thought_level for fixed-budget models.
+    // Older releases omit configOptions entirely; keep their existing request path.
+    if (targetEffort && (!Array.isArray(modelResult?.configOptions) || thoughtOption)) {
+      const effortResult = await this.request("session/set_config_option", {
         sessionId,
         configId: "thought_level",
-        value: effort,
+        value: targetEffort,
         _meta: null,
       }).catch(() => null);
+      if (effortResult) {
+        reasoningEffort = Array.isArray(effortResult.configOptions)
+          ? (effortResult.configOptions.find((option) => option.id === "thought_level")?.currentValue || "")
+          : targetEffort;
+      }
     }
+    return { reasoningEffort };
   }
 
   async sendPrompt(sessionId, promptBlocks) {

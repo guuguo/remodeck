@@ -5,8 +5,9 @@ import os from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderQueuedTurnsPanelHtml, resolveComposerSubmission, submitComposerRequest } from "../public/composer-mode.js";
-import { isIgnorableTurnError, normalizeProfileHealth } from "../src/profile-health.mjs";
+import { classifyProfileError, isIgnorableTurnError, normalizeProfileHealth } from "../src/profile-health.mjs";
 import { ProviderHub } from "../src/provider-hub.mjs";
+import { createThreadMetaStore } from "../src/thread-meta-store.mjs";
 
 test("页面未识别运行态时，thread_busy 转入排队并保留图片与参数", async () => {
   const payload = {
@@ -181,4 +182,181 @@ test("编辑排队消息模式：返回 update_queue 动作且高亮编辑中的
     fileCount: 2,
   });
   assert.deepEqual(fileOnlyNew, { action: "new", canSubmit: true, buttonLabel: "新建并发送" });
+});
+
+test("单轮内容风控/上下文超长/等待超时不污染实例健康状态，且鉴权与订阅异常精准归类", () => {
+  const nowMs = 1_800_000_000_000;
+  const nowSec = Math.floor(nowMs / 1000);
+  const policyMsg = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you’re doing authorized security work that requires more cyber permissive safeguards, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying.";
+  const ctxMsg = "context_length_exceeded: maximum context length reached";
+  const bgWaitMsg = "the wait for background work ran out after 600 s and exit stopped 1 background task (demo-1). Pass --background-wait-timeout <secs> to wait longer";
+
+  for (const msg of [policyMsg, ctxMsg, bgWaitMsg]) {
+    assert.equal(isIgnorableTurnError(msg), true);
+    assert.equal(classifyProfileError(msg, { now: nowMs }).status, "unknown");
+    const healed = normalizeProfileHealth({
+      status: "unavailable",
+      reasonCode: "error",
+      shortReason: "暂不可用",
+      detail: msg,
+      checkedAt: nowSec,
+    }, { installed: true, now: nowMs });
+    assert.equal(healed.status, "unknown");
+    assert.equal(healed.reasonCode, "");
+    assert.equal(healed.detail, "");
+  }
+
+  const refreshErrMsg = "Your access token could not be refreshed. Please log out and sign in again.";
+  const refreshClassified = classifyProfileError(refreshErrMsg, { now: nowMs });
+  assert.equal(refreshClassified.status, "unavailable");
+  assert.equal(refreshClassified.reasonCode, "auth");
+  assert.equal(refreshClassified.shortReason, "鉴权失效");
+
+  const billingMsg = "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing";
+  const billingClassified = classifyProfileError(billingMsg, { now: nowMs });
+  assert.equal(billingClassified.status, "unavailable");
+  assert.equal(billingClassified.reasonCode, "billing");
+  assert.equal(billingClassified.shortReason, "订阅异常");
+
+  // Legacy persisted reasonCode="error" entries for real auth/billing issues must stay unavailable and upgrade.
+  const upgradedAuth = normalizeProfileHealth({
+    status: "unavailable",
+    reasonCode: "error",
+    shortReason: "暂不可用",
+    detail: refreshErrMsg,
+    checkedAt: nowSec - 86_400,
+  }, { installed: true, now: nowMs });
+  assert.equal(upgradedAuth.status, "unavailable");
+  assert.equal(upgradedAuth.reasonCode, "auth");
+  assert.equal(upgradedAuth.shortReason, "鉴权失效");
+
+  const upgradedBilling = normalizeProfileHealth({
+    status: "unavailable",
+    reasonCode: "error",
+    shortReason: "暂不可用",
+    detail: billingMsg,
+    checkedAt: nowSec - 86_400,
+  }, { installed: true, now: nowMs });
+  assert.equal(upgradedBilling.status, "unavailable");
+  assert.equal(upgradedBilling.reasonCode, "billing");
+  assert.equal(upgradedBilling.shortReason, "订阅异常");
+
+  // Transient network failure gets cooldownUntil and auto-recovers when expired; legacy checkedAt > 5m also recovers.
+  const netClassified = classifyProfileError("fetch failed ECONNREFUSED 502 Bad Gateway", { now: nowMs });
+  assert.equal(netClassified.status, "unavailable");
+  assert.equal(netClassified.reasonCode, "network");
+  assert.equal(netClassified.shortReason, "线路不通");
+  assert.ok(netClassified.cooldownUntil > nowSec);
+
+  assert.equal(
+    normalizeProfileHealth({ ...netClassified, checkedAt: nowSec }, { installed: true, now: nowMs + 60_000 }).status,
+    "unavailable",
+  );
+  assert.equal(
+    normalizeProfileHealth({ ...netClassified, checkedAt: nowSec }, { installed: true, now: (netClassified.cooldownUntil + 5) * 1000 }).status,
+    "unknown",
+  );
+  assert.equal(
+    normalizeProfileHealth({
+      status: "unavailable",
+      reasonCode: "network",
+      shortReason: "线路不通",
+      detail: "timed out",
+      cooldownUntil: 0,
+      checkedAt: nowSec - 301,
+    }, { installed: true, now: nowMs }).status,
+    "unknown",
+  );
+});
+
+test("ProviderHub 在 turn/completed 失败时忽略单轮拦截与未知错误，仅在真实账号鉴权失效时标为不可用", async (t) => {
+  const tmpDir = await mkdtemp(resolve(os.tmpdir(), "ac-turn-health-"));
+  const store = createThreadMetaStore({ filePath: resolve(tmpDir, "thread-meta.json") });
+  await store.setProfileMeta("codex:main", { status: "healthy" });
+  await store.setProfileMeta("codex:authfail", { status: "healthy" });
+
+  let callbacks;
+  const hub = new ProviderHub({
+    providers: [{
+      id: "codex",
+      label: "Codex",
+      setCallbacks(value) { callbacks = value; },
+      async listProfiles() {
+        return [
+          { id: "main", provider: "codex", label: "Codex Main", installed: true, account: { signedIn: true, email: "alice@example.com" } },
+          { id: "authfail", provider: "codex", label: "Codex Alt", installed: true, account: { signedIn: true, email: "bob@example.com" } },
+        ];
+      },
+      async close() {},
+    }],
+    metaStore: store,
+    dataDir: tmpDir,
+    enableQueueDrain: false,
+    autoMaintainClis: false,
+  });
+  t.after(async () => {
+    await hub.close();
+    await store.flush?.();
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  // 1. Content-policy refusal & generic unclassified turn error must NOT poison codex:main.
+  callbacks.onEvent({
+    type: "codex_notification",
+    provider: "codex",
+    profileId: "main",
+    threadId: "codex:main:t1",
+    method: "turn/completed",
+    params: {
+      turn: {
+        id: "turn-policy",
+        status: "failed",
+        error: { message: "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request." },
+      },
+    },
+  });
+  callbacks.onEvent({
+    type: "codex_notification",
+    provider: "codex",
+    profileId: "main",
+    threadId: "codex:main:t1",
+    method: "turn/completed",
+    params: {
+      turn: {
+        id: "turn-generic",
+        status: "failed",
+        error: { message: "Some unexpected single-turn model output failure" },
+      },
+    },
+  });
+
+  // 2. Real token refresh error on codex:authfail MUST mark codex:authfail unavailable/auth (also serializes profileWriteChain).
+  callbacks.onEvent({
+    type: "codex_notification",
+    provider: "codex",
+    profileId: "authfail",
+    threadId: "codex:authfail:t2",
+    method: "turn/completed",
+    params: {
+      turn: {
+        id: "turn-auth",
+        status: "failed",
+        error: { message: "Your access token could not be refreshed. Please log out and sign in again." },
+      },
+    },
+  });
+
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    if (store.getProfileMeta("codex:authfail")?.status === "unavailable") break;
+    await new Promise((done) => setTimeout(done, 20));
+  }
+
+  const mainHealth = store.getProfileMeta("codex:main");
+  assert.equal(mainHealth?.status, "healthy");
+
+  const authFailHealth = store.getProfileMeta("codex:authfail");
+  assert.equal(authFailHealth?.status, "unavailable");
+  assert.equal(authFailHealth?.reasonCode, "auth");
+  assert.equal(authFailHealth?.shortReason, "鉴权失效");
 });

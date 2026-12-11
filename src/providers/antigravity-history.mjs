@@ -1838,6 +1838,7 @@ function parseAntigravityTranscriptInternal(lines, { rawId = "", fullLinesMap = 
         items: [{
           type: "userMessage",
           id: `agy-user-${step.step_index ?? idx}`,
+          ...(ts > 0 ? { createdAt: ts } : {}),
           content,
         }],
         status: "completed",
@@ -1901,6 +1902,7 @@ function parseAntigravityTranscriptInternal(lines, { rawId = "", fullLinesMap = 
           id: `agy-msg-${step.step_index ?? idx}`,
           text: String(step.content),
           phase: Array.isArray(step.tool_calls) && step.tool_calls.length ? "commentary" : "final_answer",
+          ...(ts > 0 ? { createdAt: ts, completedAt: ts } : {}),
         });
       }
       if (ts > 0) turn.completedAt = ts;
@@ -2074,7 +2076,7 @@ export async function readAntigravityThreadHistory(appDataDir, rawId, {
   const convDbPath = resolve(appDataDir, "conversations", `${rawId}.db`);
   const convDbWalPath = `${convDbPath}-wal`;
   const normalizedDetail = detail === "full" ? "full" : "auto";
-  const cacheKey = `${compactPath}|${normalizedDetail}|v5`;
+  const cacheKey = `${compactPath}|${normalizedDetail}|v6`;
 
   const [compactStat, fullStat, dbStat, walStat] = await Promise.all([
     stat(compactPath).catch(() => null),

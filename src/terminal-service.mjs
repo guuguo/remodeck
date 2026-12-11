@@ -12,7 +12,11 @@ import {
   resolveUserHome,
   spawnCrossPlatform,
 } from "./platform.mjs";
-import { resolveAcpCliCandidatePaths } from "./providers/generic-acp-catalog.mjs";
+import {
+  loadCustomCliSpecs,
+  resolveAcpCliCandidatePaths,
+  resolveAcpCliExecutable,
+} from "./providers/generic-acp-catalog.mjs";
 import { resolveZCodeLaunchSpec } from "./providers/zcode-app-server-client.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -108,14 +112,17 @@ const CLI_PRESET_SPECS = [
 
 export function detectInstalledCliPresets({
   env = process.env,
+  dataDir = "",
   platform = process.platform,
   resolveExecutableImpl = resolveExecutableCrossPlatform,
 } = {}) {
   const norm = normalizePlatform(platform);
   const homeDir = resolveUserHome(env, norm);
   const out = [];
+  const seenIds = new Set();
 
   for (const spec of CLI_PRESET_SPECS) {
+    seenIds.add(spec.id);
     const candidates = spec.toolKey
       ? providerCandidatePaths(spec.toolKey, { env, homeDir, platform: norm })
       : (spec.useAcpCandidates
@@ -162,6 +169,26 @@ export function detectInstalledCliPresets({
       args: [...spec.args],
       installed: Boolean(executable),
       executable,
+    });
+  }
+
+  for (const custom of loadCustomCliSpecs(dataDir)) {
+    if (custom.enabled === false || seenIds.has(custom.id)) continue;
+    seenIds.add(custom.id);
+    const executable = resolveAcpCliExecutable(custom, {
+      env,
+      platform: norm,
+      resolveImpl: resolveExecutableImpl,
+    }) || "";
+    const fallbackBin = String(custom.binaryName || custom.binary || custom.command || custom.id).trim();
+    out.push({
+      id: custom.id,
+      label: custom.label || custom.id,
+      command: executable || fallbackBin,
+      args: [],
+      installed: Boolean(executable),
+      executable,
+      customConfigured: true,
     });
   }
 
@@ -686,10 +713,10 @@ export class TerminalService {
   }
 }
 
-export function buildTerminalPresetConfig(presetId, { env = process.env, platform = process.platform } = {}) {
+export function buildTerminalPresetConfig(presetId, { env = process.env, dataDir = "", platform = process.platform } = {}) {
   const cleanId = String(presetId || "").trim().toLowerCase();
   if (!cleanId) return null;
-  const presets = detectInstalledCliPresets({ env, platform });
+  const presets = detectInstalledCliPresets({ env, dataDir, platform });
   const match = presets.find((p) => p.id === cleanId);
   if (!match) {
     throw Object.assign(new Error(`未知的终端 CLI 预设：${cleanId}`), { status: 400, code: "unknown_terminal_preset" });

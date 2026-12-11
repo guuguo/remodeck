@@ -1,6 +1,6 @@
-import { iconSvg, providerIconSvg } from "./icons.js";
-import { compactThreadSourceChip, providerVisualMeta } from "./instance-switcher.js";
-import { escapeHtml } from "./markdown.js";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261210wave2j";
+import { compactThreadSourceChip, providerVisualMeta } from "./instance-switcher.js?v=20261210wave2j";
+import { escapeHtml } from "./markdown.js?v=20261210wave2j";
 
 export const SIDEBAR_STALE_PROJECT_AGE_SEC = 18 * 3600;
 export const SIDEBAR_STALE_THREAD_AGE_SEC = 12 * 3600;
@@ -234,7 +234,7 @@ export function isSameProjectCwd(a, b) {
   const normA = normalizeProjectCwd(a);
   const normB = normalizeProjectCwd(b);
   if (!normA || !normB) return normA === normB;
-  if (/^[A-Za-z]:\\/.test(normA) || /^[A-Za-z]:\\/.test(normB)) {
+  if (/^[A-Za-z]:\\|^\\\\|^\/(?:Users|Volumes|Applications|Library|System)\//i.test(normA) || /^[A-Za-z]:\\|^\\\\|^\/(?:Users|Volumes|Applications|Library|System)\//i.test(normB)) {
     return normA.toLowerCase() === normB.toLowerCase();
   }
   return normA === normB;
@@ -363,6 +363,7 @@ export function buildProjectGroups(threads = [], {
   pendingRequests = [],
   pendingRequestsSynced = false,
   projectsMeta = {},
+  registeredProjects = [],
   searchText = "",
   searchMatchesByThread = null,
   providerFilter = "all",
@@ -382,9 +383,23 @@ export function buildProjectGroups(threads = [], {
 
   const lowerTerms = splitSearchTerms(searchText).map((t) => t.toLowerCase());
   const grouped = new Map();
+  const registered = [...registeredProjects];
+  for (const [path, meta] of Object.entries(projectsMeta)) {
+    if (meta.registered && !registered.some((p) => p.pathKey && p.pathKey === meta.pathKey)) registered.push({ ...meta, path: meta.path || path });
+  }
+  const seenPaths = new Map();
+  const canonical = (item) => {
+    const cwd = normalizeProjectCwd(item.cwd || item.path);
+    const existing = registered.find((p) => item.pathKey && p.pathKey === item.pathKey || isSameProjectCwd(cwd, p.path) || p.pathKey && p.pathKey !== normalizeProjectCwd(p.path) && p.pathKey === cwd.toLowerCase());
+    const displayPath = normalizeProjectCwd(existing?.path || cwd) || "默认工作区";
+    const foldCase = /^[A-Za-z]:\\|^\\\\|^\/(?:Users|Volumes|Applications|Library|System)\//i.test(displayPath);
+    const key = existing?.pathKey || item.pathKey || (foldCase ? displayPath.toLowerCase() : displayPath);
+    if (!seenPaths.has(key)) seenPaths.set(key, displayPath);
+    return seenPaths.get(key);
+  };
 
   for (const rawThread of threads || []) {
-    const cwd = normalizeProjectCwd(rawThread.cwd) || "默认工作区";
+    const cwd = canonical(rawThread);
     const meta = projectsMeta[cwd] || {};
     const rawName = projectBaseName(cwd);
     const alias = String(meta.alias || "").trim();
@@ -456,6 +471,17 @@ export function buildProjectGroups(threads = [], {
     }
   }
 
+  if (providerFilter === "all" && profileFilter === "all" && !followUpOnly) {
+    for (const project of registered) {
+      const cwd = canonical(project);
+      if (grouped.has(cwd)) continue;
+      const meta = projectsMeta[cwd] || {};
+      const rawName = project.name || projectBaseName(cwd);
+      const alias = String(meta.alias || "").trim();
+      if (lowerTerms.some((term) => !`${cwd} ${rawName} ${alias}`.toLowerCase().includes(term))) continue;
+      grouped.set(cwd, { cwd, pathKey: project.pathKey, rawName, alias, name: alias || rawName, pinned: Boolean(meta.pinned), pinnedAt: Number(meta.pinnedAt) || 0, isHomeDir: isUserHomeCwd(cwd), threads: [], liveCount: 0, pendingCount: 0, followUpCount: 0, errorCount: 0, goalCount: 0, latestUpdatedAt: 0 });
+    }
+  }
   const result = [...grouped.values()];
   for (const group of result) {
     group.threads.sort((a, b) => {
@@ -1007,7 +1033,7 @@ function renderSidebarProjectGroupHtml(group, {
           ${group.pendingCount > 0 ? `<span class="group-stat-pill is-pending" title="待确认 ${group.pendingCount}">${group.pendingCount}</span>` : ""}
           ${group.liveCount > 0 ? `<span class="group-stat-pill is-live" title="${group.liveCount} 个运行中"><span class="group-live-dot" aria-hidden="true"></span>${group.liveCount}</span>` : ""}
           ${!selectionMode && allowOpenProjectWindow ? `<button type="button" class="project-group-open" data-open-project-window="${escapeHtml(cwd)}" title="在独立新窗口打开此项目" aria-label="在独立新窗口打开此项目">${iconSvg("external-link", { size: 11 })}</button>` : ""}
-          ${!selectionMode ? `<button type="button" class="project-group-add" data-new-in-cwd="${escapeHtml(cwd)}" title="在此项目新建会话（可选 Codex 等智能体）" aria-label="在此项目新建会话（可选 Codex 等智能体）">${iconSvg("plus", { size: 12 })}</button>` : ""}
+          ${!selectionMode ? `<button type="button" class="project-group-add" data-new-in-cwd="${escapeHtml(cwd)}" title="在此项目新会话（可选 Codex 等智能体）" aria-label="在此项目新会话（可选 Codex 等智能体）">${iconSvg("plus", { size: 12 })}</button>` : ""}
           <span class="project-group-count">${selectionMode && groupSel?.selectedCount ? `${groupSel.selectedCount}/${allItems.length}` : allItems.length}</span>
         </span>
       </div>
@@ -1358,7 +1384,7 @@ export function renderProjectBoardHtml({
             <button type="button" class="mo-view-tab is-active" data-board-view-mode="list" aria-selected="true">列表</button>
           </div>
           <div class="mo-view-subswitch" role="tablist" aria-label="列表分组方式">
-            <button type="button" class="mo-subview-tab" data-board-view-mode="overview" aria-selected="false">按产线</button>
+            <button type="button" class="mo-subview-tab" data-board-view-mode="overview" aria-selected="false">按项目</button>
             <button type="button" class="mo-subview-tab is-active" data-board-view-mode="folders" aria-selected="true">按目录</button>
           </div>
         </div>
@@ -1367,7 +1393,8 @@ export function renderProjectBoardHtml({
       <div class="board-toolbar-actions">
         <button type="button" class="btn-secondary btn-sm ${selectionMode ? "is-active" : ""}" data-board-action="toggle-batch-select">${iconSvg("check", { size: 13 })} ${selectionMode ? "退出多选" : "批量归档"}</button>
         <button type="button" class="btn-secondary btn-sm" data-board-action="voice">${iconSvg("mic", { size: 13 })} 语音找项目 / 播报</button>
-        <button type="button" class="btn-primary btn-sm" data-board-action="new">${iconSvg("plus", { size: 13 })} 新建会话</button>
+        <button type="button" class="btn-secondary btn-sm" data-add-project>添加项目</button>
+        <button type="button" class="btn-primary btn-sm" data-board-action="new">${iconSvg("plus", { size: 13 })} 新会话</button>
         ${activeThreadId ? `<button type="button" class="btn-secondary btn-sm" data-board-action="resume">回到当前对话</button>` : ""}
       </div>
     </div>
@@ -1392,8 +1419,8 @@ export function renderProjectBoardHtml({
 
     ${!groups.length ? `
       <div class="board-empty-card">
-        <strong>${statusMsg ? escapeHtml(statusMsg) : "没有找到匹配的项目或任务"}</strong>
-        <span>${statusMsg ? "请稍候，正在扫描历史对话正文…" : "你可以清空搜索词，或者点击右上角「+ 新建会话」直接开始"}</span>
+        <strong>${statusMsg ? escapeHtml(statusMsg) : (allGroups.length || hasQuery ? "没有找到匹配的项目或任务" : "还没有项目")}</strong>
+        ${allGroups.length || hasQuery ? `<button type="button" class="btn-secondary btn-sm" data-board-action="clear-filters">清除筛选</button>` : `<button type="button" class="btn-primary btn-sm" data-add-project>添加项目</button>`}
       </div>
     ` : ""}
 

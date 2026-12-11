@@ -1,3 +1,4 @@
+import { normalizeProjectPath } from "./project-path.mjs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { defaultDataDir } from "./instance-identity.mjs";
@@ -21,6 +22,10 @@ function cleanProjectAlias(value) {
 
 function cleanProfileAlias(value) {
   return String(value || "").replace(/[\r\n]+/g, " ").trim().slice(0, 40);
+}
+
+function cleanProfileNote(value) {
+  return String(value || "").replace(/[\r\n]+/g, " ").trim().slice(0, 240);
 }
 
 function cleanReasoningEffort(value) {
@@ -80,6 +85,8 @@ function normalizeSettings(raw = {}) {
     agentAutoTitle: raw?.agentAutoTitle !== false,
     autoUpdateCli: raw?.autoUpdateCli !== false,
     sharedMemoryEnabled: raw?.sharedMemoryEnabled !== false,
+    computerUseEnabled: Boolean(raw?.computerUseEnabled),
+    computerUseAcpMcp: Boolean(raw?.computerUseAcpMcp),
     localUsageTracking: raw?.localUsageTracking !== false,
     agyAutoCompact: raw?.agyAutoCompact !== false,
     agyAutoRetryAuth401: raw?.agyAutoRetryAuth401 !== false,
@@ -560,7 +567,8 @@ export function createThreadMetaStore({
       const now = Math.floor(Date.now() / 1000);
       const nextPinned = Object.hasOwn(patch, "pinned") ? Boolean(patch.pinned) : Boolean(prev.pinned);
       const nextAlias = Object.hasOwn(patch, "alias") ? cleanProjectAlias(patch.alias) : cleanProjectAlias(prev.alias);
-      if (!nextPinned && !nextAlias) {
+      const registered = Object.hasOwn(patch, "registered") ? Boolean(patch.registered) : Boolean(prev.registered);
+      if (!nextPinned && !nextAlias && !registered) {
         delete state.projects[key];
         await persist();
         return { pinned: false, alias: "", pinnedAt: null, updatedAt: now };
@@ -568,6 +576,7 @@ export function createThreadMetaStore({
       const pinnedAt = nextPinned ? (prev.pinnedAt || now) : null;
       state.projects[key] = {
         ...prev,
+        ...(registered ? { registered: true, path: patch.path || prev.path || normalizeProjectPath(cwd).path, pathKey: patch.pathKey || prev.pathKey || normalizeProjectPath(cwd).pathKey, name: patch.name || prev.name || "", gitBranch: patch.gitBranch ?? prev.gitBranch ?? "" } : {}),
         pinned: nextPinned,
         alias: nextAlias,
         pinnedAt,
@@ -624,6 +633,8 @@ export function createThreadMetaStore({
         ...(Object.hasOwn(patch, "agentAutoTitle") ? { agentAutoTitle: Boolean(patch.agentAutoTitle) } : {}),
         ...(Object.hasOwn(patch, "autoUpdateCli") ? { autoUpdateCli: Boolean(patch.autoUpdateCli) } : {}),
         ...(Object.hasOwn(patch, "sharedMemoryEnabled") ? { sharedMemoryEnabled: Boolean(patch.sharedMemoryEnabled) } : {}),
+        ...(Object.hasOwn(patch, "computerUseEnabled") ? { computerUseEnabled: Boolean(patch.computerUseEnabled) } : {}),
+        ...(Object.hasOwn(patch, "computerUseAcpMcp") ? { computerUseAcpMcp: Boolean(patch.computerUseAcpMcp) } : {}),
         ...(Object.hasOwn(patch, "localUsageTracking") ? { localUsageTracking: Boolean(patch.localUsageTracking) } : {}),
         ...(Object.hasOwn(patch, "agyAutoCompact") ? { agyAutoCompact: Boolean(patch.agyAutoCompact) } : {}),
         ...(Object.hasOwn(patch, "agyAutoRetryAuth401") ? { agyAutoRetryAuth401: Boolean(patch.agyAutoRetryAuth401) } : {}),
@@ -688,6 +699,9 @@ export function createThreadMetaStore({
         }
         if (Object.hasOwn(patch, "alias")) {
           next.alias = cleanProfileAlias(patch.alias);
+        }
+        if (Object.hasOwn(patch, "note")) {
+          next.note = cleanProfileNote(patch.note);
         }
         if (Object.hasOwn(patch, "autoAliasSignature")) {
           next.autoAliasSignature = String(patch.autoAliasSignature || "").slice(0, 240);

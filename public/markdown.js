@@ -1,6 +1,6 @@
-import { iconSvg, providerIconSvg } from "./icons.js";
-import { extractCodexGoalContext } from "./codex-goal-context.js?v=20261117goalcontext";
-import { extractCodexSkillContexts } from "./codex-skill-context.js?v=20261117skill";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261210wave2j";
+import { extractCodexGoalContext } from "./codex-goal-context.js?v=20261210wave2j";
+import { extractCodexSkillContexts } from "./codex-skill-context.js?v=20261210wave2j";
 
 export function escapeHtml(value) {
   return String(value ?? "")
@@ -2802,9 +2802,10 @@ function renderLiveProgressFeedHtml(processItems, digest, { liveThought = "", li
     `);
   }
 
-  if (thoughtHtml && thoughtIsBottomFrontier) {
+  const hasLiveError = /^(等待重试|执行出错)(?:\s|·|$)/.test(cleanPhase);
+  if (thoughtHtml && thoughtIsBottomFrontier && !hasLiveError) {
     feedRows.push(thoughtHtml);
-  } else if (!lastStepInProgress) {
+  } else if (!lastStepInProgress || hasLiveError) {
     feedRows.push(`
       <div class="live-frontier-status" data-live-frontier="1">
         <span class="live-frontier-dot" aria-hidden="true"></span>
@@ -3469,6 +3470,20 @@ export function renderTurnHtml(turn, {
 
   const turnStartTime = normalizedTurn?.startedAt || normalizedTurn?.createdAt || null;
   const turnReplyTime = normalizedTurn?.completedAt || normalizedTurn?.startedAt || normalizedTurn?.createdAt || null;
+  const firstUserIndex = cleanItems.findIndex((it) => it?.type === "userMessage");
+  let lastPrimaryAgentIndex = -1;
+  for (const idx of primaryAgentIndexes) {
+    if (idx > lastPrimaryAgentIndex) lastPrimaryAgentIndex = idx;
+  }
+  let hasProcessAfterLastPrimary = false;
+  if (lastPrimaryAgentIndex >= 0) {
+    for (let j = lastPrimaryAgentIndex + 1; j < cleanItems.length; j += 1) {
+      if (isTurnProcessItem(cleanItems[j])) {
+        hasProcessAfterLastPrimary = true;
+        break;
+      }
+    }
+  }
 
   for (let i = 0; i < cleanItems.length; i += 1) {
     const item = cleanItems[i];
@@ -3480,10 +3495,25 @@ export function renderTurnHtml(turn, {
       parts.push(renderAskQuestionItemHtml(item, askQuestions));
     } else if (item.type === "userMessage") {
       flushProcessGroup(false, false);
-      parts.push(renderUserItem(item, { threadId, deferImages, forkTurnIndex: turnIndex, forkTurnId: normalizedTurn?.id || "", timestamp: turnStartTime }));
+      parts.push(renderUserItem(item, {
+        threadId,
+        deferImages,
+        forkTurnIndex: turnIndex,
+        forkTurnId: normalizedTurn?.id || "",
+        timestamp: i === firstUserIndex ? turnStartTime : null,
+      }));
     } else if (item.type === "agentMessage" && primaryAgentIndexes.has(i)) {
       flushProcessGroup(false, false);
-      parts.push(renderAgentMessageItem(item, agentLabel, { forcePrimary: true, threadId, modelBadge, deferImages, forkTurnIndex: turnIndex, forkTurnId: normalizedTurn?.id || "", timestamp: turnReplyTime }));
+      const allowReplyFallback = i === lastPrimaryAgentIndex && !(isRunning && hasProcessAfterLastPrimary);
+      parts.push(renderAgentMessageItem(item, agentLabel, {
+        forcePrimary: true,
+        threadId,
+        modelBadge,
+        deferImages,
+        forkTurnIndex: turnIndex,
+        forkTurnId: normalizedTurn?.id || "",
+        timestamp: allowReplyFallback ? turnReplyTime : null,
+      }));
     } else if (isTurnProcessItem(item)) {
       pendingProcessItems.push(item);
     }

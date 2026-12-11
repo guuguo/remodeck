@@ -1,6 +1,6 @@
-import { iconSvg } from "./icons.js";
-import { apiUrl, apiPost, isDemoMode } from "./api-client.js";
-import { t } from "./i18n.js";
+import { iconSvg } from "./icons.js?v=20261210wave2j";
+import { apiUrl, apiPost, isDemoMode } from "./api-client.js?v=20261210wave2j";
+import { t } from "./i18n.js?v=20261210wave2j";
 
 export const SPRITE_PREFS_STORAGE_KEY = "agentControl.spritePrefs.v1";
 
@@ -1443,6 +1443,7 @@ export function renderSpritePhoneCallHtml(spriteState = {}) {
 
   const isThinking = Boolean(busy || transcribing || phonePhase === "thinking");
   const isSpeaking = Boolean(speaking || phonePhase === "speaking");
+  const isOrganizingSpeech = Boolean(isSpeaking && !spriteState.speakingStartedAt && !spriteState.ttsPlayedAny);
   const isHearing = Boolean(speechActive && !phoneMuted && !isThinking && !isSpeaking);
   const isMicProblem = !phoneMuted && (micStatus === "error" || micStatus === "stalled" || micStatus === "silent");
   const orbClass = phoneMuted
@@ -1459,25 +1460,29 @@ export function renderSpritePhoneCallHtml(spriteState = {}) {
   const orbMood = phoneMuted || (isMicProblem && !isSpeaking && !isThinking) ? "idle" : isSpeaking ? (mood === "urgent" || mood === "worry" ? "worry" : "good") : isThinking ? "thinking" : isHearing ? "listening" : "idle";
   const statusTitle = phoneMuted
     ? "麦克风已静音"
-    : isSpeaking
-      ? "小精灵正在回复"
-      : isThinking
-        ? (transcribing ? "正在听清你的话…" : (thinkingLabel || "小精灵正在想…"))
-        : isHearing
-          ? "正在听你说…"
-          : micStatus === "starting"
-            ? "正在启动麦克风…"
-            : micStatus === "error"
-              ? "麦克风未就绪"
-              : micStatus === "stalled"
-                ? "未收到麦克风音频"
-                : micStatus === "silent"
-                  ? "暂未检测到麦克风声音"
-                  : "随时开口说话";
+    : isOrganizingSpeech
+      ? "正在组织语音…"
+      : isSpeaking
+        ? "小精灵正在回复"
+        : isThinking
+          ? (transcribing ? "正在听清你的话…" : (thinkingLabel || "小精灵正在想…"))
+          : isHearing
+            ? "正在听你说…"
+            : micStatus === "starting"
+              ? "正在启动麦克风…"
+              : micStatus === "error"
+                ? "麦克风未就绪"
+                : micStatus === "stalled"
+                  ? "未收到麦克风音频"
+                  : micStatus === "silent"
+                    ? "暂未检测到麦克风声音"
+                    : "随时开口说话";
   const statusHint = phoneMuted
     ? "点下方「开麦」或打开键盘打字"
-    : isSpeaking
-      ? "直接开口即可随时打断我"
+    : isOrganizingSpeech
+      ? "语音马上出来，稍等一下"
+      : isSpeaking
+        ? "直接开口即可随时打断我"
       : isThinking
         ? "稍等一秒，马上接话"
         : isHearing

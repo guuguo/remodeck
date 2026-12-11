@@ -1,6 +1,10 @@
-import { t } from "./i18n.js";
-import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261203v";
-import { createSharedEventSource } from "./shared-events.js?v=20261207a";
+import { bindCommandPalette } from "./command-palette.js?v=20261210wave2j";
+import { accountTypeLabel, credentialSourceLabel, apiTemplate, authorizeProfileWrite, createAccount, createAuthStatusPoller, humanizeApiError, isRemoteHost, normalizeApiInput } from "./account-setup.js?v=20261210wave2j";
+import { bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261210wave2j";
+import { LAST_AGENT_KEY, migrateWave1Preferences, renderHomeLaunchHtml, renderHistoryProjectSeedHtml, renderDirectoryBrowserHtml, selectDefaultAgent } from "./wave1-ux.js?v=20261210wave2j";
+import { t } from "./i18n.js?v=20261210wave2j";
+import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261210wave2j";
+import { createSharedEventSource } from "./shared-events.js?v=20261210wave2j";
 import {
   findTaskForThread,
   getTaskAncestors,
@@ -8,13 +12,13 @@ import {
   renderTaskStripHtml,
   renderTaskTreeModalHtml,
   shouldShowTaskStrip,
-} from "./task-tree.js?v=20261201tree3";
-import { initHumanVerifyOverlay } from "./human-verify.js?v=20261203p";
+} from "./task-tree.js?v=20261210wave2j";
+import { initHumanVerifyOverlay } from "./human-verify.js?v=20261210wave2j";
 import {
   autoPreviewThreadImages,
   isLocalOrLanHostname,
   isLoopbackHostname,
-} from "./image-preview-policy.js?v=20261120lan";
+} from "./image-preview-policy.js?v=20261210wave2j";
 import {
   computeDefaultHiddenProviderTabs,
   filterComposerProviders,
@@ -25,20 +29,20 @@ import {
   renderProviderTabsHtml,
   renderProviderTabsSettingsHtml,
   visibleProviderFilter,
-} from "./provider-tabs.js?v=20261207a";
+} from "./provider-tabs.js?v=20261210wave2j";
 import {
   getNextExecutionSort,
   renderExecutionStatsHtml,
   resolveActiveTrendSeriesKeys,
   updateExecutionTrendHover,
-} from "./execution-stats.js?v=20261207a";
-import { hydrateMermaidBlocks, prepareMermaidSvgForPreview } from "./mermaid-renderer.js?v=20261119mermaidzoom";
+} from "./execution-stats.js?v=20261210wave2j";
+import { hydrateMermaidBlocks, prepareMermaidSvgForPreview } from "./mermaid-renderer.js?v=20261210wave2j";
 import {
   buildReleaseVersionTabs,
   renderReleaseHeadline,
   renderReleaseNotesCardHtml,
   resolveReleaseNotesBucket,
-} from "./release-notes.js?v=20261119updhub";
+} from "./release-notes.js?v=20261210wave2j";
 import {
   extractGoalDirective,
   renderQueuedTurnsPanelHtml,
@@ -46,13 +50,13 @@ import {
   shouldAllowSendButtonClick,
   shouldSubmitPromptOnEnter,
   submitComposerRequest,
-} from "./composer-mode.js?v=20261203attach";
+} from "./composer-mode.js?v=20261210wave2j";
 import {
   closeCustomSelectMenu,
   initComposerCustomSelects,
   syncAllCustomSelects,
-} from "./custom-select.js?v=20261203q";
-import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261207a";
+} from "./custom-select.js?v=20261210wave2j";
+import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261210wave2j";
 import {
   cleanClipboardTextForPastedImages,
   composePromptWithAttachedFiles,
@@ -65,9 +69,10 @@ import {
   stripAttachedImagePaths,
   stripCoveredFileNamesFromText,
   validateImageBatchBudget,
-} from "./image-attachment.js?v=20261203attach";
+} from "./image-attachment.js?v=20261210wave2j";
 import {
   CLAUDE_API_PRESETS,
+  CODEX_API_PRESETS,
   abbreviateMiddleText,
   buildSelectableTelemetryItems,
   compactEffortBadgeLabel,
@@ -80,6 +85,7 @@ import {
   findFailoverCandidateProfile,
   hasElapsedQuotaReset,
   matchClaudeApiPreset,
+  matchCodexApiPreset,
   normalizeUiPermissionMode,
   permissionModeDisplayLabel,
   permissionVisualMeta,
@@ -103,8 +109,8 @@ import {
   sortProfilesByAvailability,
   summarizeTelemetryMobileBadge,
   syncDynamicProviderMeta,
-} from "./instance-switcher.js?v=20261203u";
-import { bindFollowIntent, humanizeLiveActivity, mergeLiveActivity, summarizeToolUseActivity } from "./live-state.js?v=20261120claude";
+} from "./instance-switcher.js?v=20261210wave2j";
+import { bindFollowIntent, codexErrorActivity, humanizeLiveActivity, mergeLiveActivity, summarizeToolUseActivity } from "./live-state.js?v=20261210wave2j";
 import {
   cleanStreamingAgentText,
   dedupeAdjacentTurns,
@@ -121,7 +127,7 @@ import {
   renderMessageCopyButton,
   renderTurnHtml,
   turnEndsWithProcessGroup,
-} from "./markdown.js?v=20261207a";
+} from "./markdown.js?v=20261210wave2j";
 import {
   SIDEBAR_MANUAL_HOLD_MS,
   THREAD_EXPAND_STEP,
@@ -140,33 +146,34 @@ import {
   renderSidebarThreadListHtml,
   resolveBatchDragRowId,
   resolveProjectGroupCollapsed,
-} from "./project-board.js?v=20261204b";
+} from "./project-board.js?v=20261210wave2j";
 import {
   collectNewThreadCwdOptions,
   formatCwdParts,
   looksLikeDirectoryPath,
   normalizeDraftCwdInput,
   renderNewThreadCwdListHtml,
-} from "./new-thread-cwd.js?v=20261125cwd1";
-import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261204b";
-import { createTycoon3DWorld } from "./tycoon-3d.js?v=20261207a";
+} from "./new-thread-cwd.js?v=20261210wave2j";
+import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261210wave2j";
+import { createTycoon3DWorld } from "./tycoon-3d.js?v=20261210wave2j";
 import {
   createInitialSpriteState,
   createSpriteController,
   resolveTopicSignalNavigation,
-} from "./sprite-controller.js?v=20261203p";
+} from "./sprite-controller.js?v=20261210wave2j";
 import {
   captureSubtreeUiState,
   replaceHtmlPreservingUiState,
   restoreSubtreeUiState,
-} from "./dom-preserve.js?v=20261119preserve";
-import { clearUserInputQuestion, collectUserInputAnswers, syncServerRequestCards, syncUserInputQuestion } from "./server-request-ui.js?v=20261203p";
+} from "./dom-preserve.js?v=20261210wave2j";
+import { clearUserInputQuestion, collectUserInputAnswers, syncServerRequestCards, syncUserInputQuestion } from "./server-request-ui.js?v=20261210wave2j";
 import {
   applySlashCommandSelection,
   filterSlashCommands,
   parseSlashTrigger,
+  prepareSlashCommandInput,
   renderSlashMenuHtml,
-} from "./slash-commands.js?v=20261117qoder";
+} from "./slash-commands.js?v=20261210wave2j";
 import {
   downsampleFloat32ToInt16,
   encodePcm16SamplesToWav,
@@ -178,12 +185,12 @@ import {
   saveChatReplyTtsPref,
   stripMarkdownForSpeech,
   uint8ArrayToBase64,
-} from "./voice-copilot.js?v=20261124drive";
-import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261207a";
-import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261207a";
-import { createIqBenchController } from "./iq-bench.js?v=20261207a";
-import { createUsageTracker } from "./usage-tracker.js?v=20261203t";
-import { buildUsageAgentPrompt, renderUsageModalHtml } from "./usage-modal.js?v=20261203t";
+} from "./voice-copilot.js?v=20261210wave2j";
+import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261210wave2j";
+import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261210wave2j";
+import { createIqBenchController } from "./iq-bench.js?v=20261210wave2j";
+import { createUsageTracker } from "./usage-tracker.js?v=20261210wave2j";
+import { buildUsageAgentPrompt, renderUsageModalHtml } from "./usage-modal.js?v=20261210wave2j";
 
 const $ = (id) => document.getElementById(id);
 let terminalDrawerController = null;
@@ -352,9 +359,9 @@ function saveCachedThreads(threads, projectsMeta) {
 
 function loadDefaultPermissionMode() {
   try {
-    return normalizeUiPermissionMode(localStorage.getItem(PERM_PREF_KEY), "turbo");
+    return normalizeUiPermissionMode(localStorage.getItem(PERM_PREF_KEY), "safe");
   } catch {
-    return "turbo";
+    return "safe";
   }
 }
 
@@ -547,8 +554,16 @@ const state = {
   profiles: [],
   modelsByProvider: initialModelsCache?.modelsByProvider || {},
   allModels: initialModelsCache?.allModels || [],
-  defaultProvider: "antigravity",
-  defaultProfileId: "cli",
+  defaultProvider: "codex",
+  defaultProfileId: "default",
+  hostName: "",
+  isRemoteRequest: false,
+  registeredProjects: [],
+  installState: {},
+  seedCandidates: [],
+  homeLaunchDraft: "",
+  homeLaunchSubmitting: false,
+  activeRepair: null,
   defaultPermissionMode: loadDefaultPermissionMode(),
   threads: [],
   projectsMeta: {},
@@ -600,7 +615,7 @@ const state = {
         return demoView === "folders" || demoView === "overview" || demoView === "tycoon3d" ? demoView : "tycoon3d";
       }
       const saved = localStorage.getItem("ac-board-view-mode-v3");
-      return saved === "folders" || saved === "overview" || saved === "tycoon3d" ? saved : "tycoon3d";
+      return saved === "folders" || saved === "overview" || saved === "tycoon3d" ? saved : "folders";
     } catch {
       return "tycoon3d";
     }
@@ -673,7 +688,19 @@ const state = {
   tasksDetailLogs: [],
   tasksBindPickerId: "",
   memoryConfig: null,
+  mcpConfig: null,
+  webBridgeStatus: null,
+  webBridgeExtensionDetected: false,
+  webBridgeExtensionVersion: "",
+  webBridgePairFeedback: null,
+  webBridgePairing: null,
+  webBridgePairTimer: null,
   skillSyncStatus: null,
+  computerUseEnabled: false,
+  computerUseBusy: false,
+  computerUsePermPollTimer: null,
+  computerUseAcpMcp: false,
+  computerUseDiag: null,
   localUsageTracking: true,
   usageSummary: null,
   usageDays: 14,
@@ -735,6 +762,7 @@ const state = {
   updateApplying: false,
   desktopUpdating: false,
   updateModalTab: "notes",
+  settingsModalTab: "general",
   updateNotesVersionKey: "",
   updateNotesCategory: "all",
   localApps: [],
@@ -1128,6 +1156,7 @@ function getProjectGroups({ ignoreFilters = false, includeSearch = true, searchT
     pendingRequests: state.pendingRequests,
     pendingRequestsSynced: state.pendingRequestsSynced,
     projectsMeta: state.projectsMeta,
+    registeredProjects: state.registeredProjects,
     searchText: effectiveSearch,
     searchMatchesByThread: alignedRemote?.matchesById || null,
     providerFilter: ignoreFilters ? "all" : state.providerFilter,
@@ -1187,6 +1216,311 @@ function syncThreadSummaryIntoList(thread) {
   if (thread.preview) target.preview = thread.preview;
 }
 
+function renderAccountStatus() {
+  const usable = state.profiles.filter((p) => !p.health?.disabled && !p.needsLogin && (p.ready || p.authenticated || p.account?.signedIn || p.keyLast4 || p.online));
+  if (usable.length) usageTracker.funnel("account_usable");
+  const abnormal = state.profiles.some((p) => p.installed && (p.needsLogin || ["api_missing_key", "keyring", "corrupted"].includes(p.localDetectionState) || ["error", "auth_required", "needs_login"].includes(p.health?.status)));
+  $("menuBtn")?.classList.toggle("has-account-error", abnormal);
+  const status = $("sidebarAccountStatus");
+  if (status) status.textContent = t("已就绪 {count} 个账号", { count: usable.length });
+}
+
+function openNewAccountApi(provider, template = null, profile = null) {
+  closeClaudeApiForm();
+  closeCodexTokenImport();
+  let form = $("newAccountApiForm");
+  if (form) form.remove();
+  form = document.createElement("form");
+  form.id = "newAccountApiForm";
+  form.className = "tunnel-card instance-create-form";
+  const allowLocal = provider === "codex" && state.profiles.some((p) => p.provider === "codex" && p.isLocalDefault && p.localDetectionState === "empty");
+  form.innerHTML = renderAccountApiFields({ provider, values: template || profile ? apiTemplate(template || profile) : {}, allowLocal: allowLocal && !profile });
+  $("instanceCreateForm").after(form);
+  form.scrollIntoView?.({ block: "nearest" });
+  bindAccountApiForm(form, { provider, profile, getProfiles: () => state.profiles, onSaved: async () => { form.remove(); await refreshProviders(); renderInstanceManagerModal(); showToastBanner(t("账号已测通")); if (state.activeRepair?.pendingAction === "edit_api" && state.activeRepair.errorMeta.profileId === profile?.id) await finishInlineRepair(); } });
+}
+
+let instanceLoginActive = false;
+let instanceLoginGeneration = 0;
+const instanceAuthPoller = createAuthStatusPoller({ onReady: async () => {
+  renderInstanceLoginGuide(null);
+  await refreshProviders();
+  $("instanceManagerModal")?.close();
+  if (state.activeRepair?.pendingAction === "login") await finishInlineRepair();
+} });
+function confirmInstanceLoginClose() {
+  return !instanceLoginActive || globalThis.confirm(t("登录仍在进行，确定要终止登录？"));
+}
+
+async function supplementAccountKey(profileId = "default", envKeyName = "OPENAI_API_KEY") {
+  const key = globalThis.prompt(t("补充 Key"));
+  if (!key?.trim()) return;
+  try {
+    const authorization = await authorizeProfileWrite(state.profiles.find((p) => p.provider === "codex" && p.id === profileId), "env-override");
+    if (authorization === null) return;
+    await apiPost(`./api/profiles/codex/${encodeURIComponent(profileId)}/env-override`, { ...authorization, envOverrides: { [envKeyName]: normalizeApiInput("", key).apiKey } });
+    await refreshProviders();
+    renderInstanceManagerModal(); renderProjectBoard();
+    return true;
+  } catch { showToastBanner(t("保存失败，请重试"), { error: true }); }
+}
+
+async function runAccountFlow(action, profileId) {
+  const profile = state.profiles.find((p) => p.provider === "codex" && p.id === profileId);
+  if (action === "clone" && ![t("API Key"), t("中转站")].includes(accountTypeLabel(profile))) return;
+  if (action === "isolate" && !globalThis.confirm(t("改为独立后将固定使用当前 Key，是否继续？"))) return;
+  const authorization = await authorizeProfileWrite(profile, action);
+  if (authorization === null) return;
+  try {
+    const result = await apiPost(`./api/profiles/codex/${encodeURIComponent(profileId)}/${action}`, authorization);
+    await refreshProviders();
+    renderInstanceManagerModal(); renderProjectBoard();
+    if (action === "read-login-shell-env" && !result.savedCount) return false;
+    showToastBanner(action === "read-login-shell-env" ? t("已读取 {count} 项：{summary}", { count: result.savedCount, summary: (result.foundKeys || []).map((item) => `…${item.maskedLast4}`).join(" · ") }) : t("账号已更新"));
+  } catch { showToastBanner(t("操作失败，请重试"), { error: true }); }
+}
+
+async function loginIndependentCopy() {
+  try {
+    const id = await createAccount("codex");
+    closeCodexTokenImport();
+    await refreshProviders();
+    await triggerProfileLogin({ provider: "codex", profileId: id });
+  } catch { showToastBanner(t("创建账号失败，请重试"), { error: true }); }
+}
+
+async function installAccountEngine(provider) {
+  if (isRemoteHost(state)) { showToastBanner(t("请在电脑上完成这一步")); return; }
+  try {
+    await apiPost("./api/cli/install", { provider, force: true });
+    await refreshProviders();
+    renderInstanceManagerModal();
+  } catch { showToastBanner(t("操作失败，请重试"), { error: true }); }
+}
+
+async function fixAccountKeyring(profileId) {
+  const profile = state.profiles.find((p) => p.provider === "codex" && p.id === profileId);
+  const authorization = await authorizeProfileWrite(profile, "fix-keyring-store");
+  if (authorization === null) return;
+  try {
+    await apiPost(`./api/profiles/codex/${encodeURIComponent(profileId)}/fix-keyring-store`, authorization);
+    await refreshProviders();
+    $("instTokenImportStatus").textContent = t("已修复，请重新提交导入");
+    return true;
+  } catch { $("instTokenImportStatus").textContent = t("修复失败，请重试"); }
+}
+
+let projectValidationTimer = null;
+let projectValidationVersion = 0;
+let validatedProject = null;
+function invalidateProjectValidation() {
+  clearTimeout(projectValidationTimer);
+  projectValidationVersion += 1;
+  validatedProject = null;
+  if ($("projectRegisterBtn")) $("projectRegisterBtn").disabled = true;
+}
+async function registerProjectPath(path) {
+  const res = await apiPost("./api/projects/register", { path });
+  state.registeredProjects = res.registeredProjects || [...state.registeredProjects, res.project];
+  state.installState = { isFreshInstall: false };
+  state.newThreadCwd = res.project.path;
+  usageTracker.funnel("project_selected");
+  await refreshThreads();
+  $("addProjectModal")?.close();
+  if ($("composerContextModal")?.open) void openComposerContext();
+}
+async function openAddProject() {
+  if (!isRemoteHost(state) && !window.matchMedia("(max-width: 960px)").matches) {
+    try {
+      const res = await apiPost("./api/fs/pick-directory", { initialDir: state.newThreadCwd || "" });
+      if (!res.canceled && res.path) await registerProjectPath(res.path);
+    } catch { showToastBanner(t("添加项目失败，请重试"), { error: true }); }
+    return;
+  }
+  invalidateProjectValidation();
+  $("projectPathInput").value = "";
+  $("projectPathStatus").textContent = "";
+  const paths = [];
+  for (const thread of [...state.threads].sort((a, b) => b.updatedAt - a.updatedAt)) {
+    if (thread.cwd && !paths.some((path) => isSameProjectCwd(path, thread.cwd))) paths.push(normalizeProjectCwd(thread.cwd));
+  }
+  $("projectRecentPaths").innerHTML = paths.slice(0, 12).map((path) => `<button type="button" class="btn-secondary btn-sm" data-register-project="${escapeHtml(path)}">＋ ${escapeHtml(path)}</button>`).join("");
+  if (!$("addProjectModal").open) $("addProjectModal").showModal();
+  await browseProjectDirectory();
+}
+
+async function dismissHistoryProjectSeed() {
+  await apiPost("./api/projects/seed/dismiss", {});
+  localStorage.setItem("ac.projectSeedDismissed", "1");
+  state.installState = { isFreshInstall: false };
+  renderProjectBoard();
+}
+
+async function addHistoryProjectSeed() {
+  const paths = [...document.querySelectorAll("[data-seed-project]:checked")].map((el) => el.value);
+  const button = document.querySelector("[data-seed-add]");
+  button.disabled = true;
+  try {
+    for (const path of paths) {
+      const res = await apiPost("./api/projects/register", { path });
+      state.registeredProjects = res.registeredProjects;
+    }
+    state.installState = { isFreshInstall: false };
+    await refreshThreads();
+  } catch {
+    const status = document.querySelector("[data-seed-status]");
+    if (status) status.textContent = "添加项目失败，请重试";
+  } finally { button.disabled = false; }
+}
+
+let projectDirectoryPath = "";
+let projectShowHidden = false;
+async function browseProjectDirectory(path = "") {
+  const host = $("projectDirectoryBrowser");
+  host.textContent = "正在读取目录…";
+  try {
+    const query = new URLSearchParams({ path, showHidden: projectShowHidden ? "1" : "0" });
+    const listing = await apiGet(`./api/fs/list?${query}`);
+    projectDirectoryPath = listing.currentPath;
+    host.innerHTML = renderDirectoryBrowserHtml(listing, { showHidden: projectShowHidden });
+  } catch { host.textContent = "无法读取该目录，请检查路径或权限"; }
+}
+
+async function handleHomeLaunchSubmit() {
+  if (state.homeLaunchSubmitting || state.isSubmitting) return;
+  const text = $("homeLaunchInput")?.value || "";
+  if (!text.trim()) return;
+  state.homeLaunchSubmitting = true;
+  state.homeLaunchDraft = text;
+  const provider = currentComposerProvider(), profileId = currentComposerProfileId();
+  const model = $("modelSelect").value;
+  try {
+    await selectThread("", { newThreadCwd: state.newThreadCwd || state.scopedProjectCwd || "", preserveTaskDraft: true });
+    $("composerProviderSelect").value = provider;
+    syncComposerProfileSelect();
+    $("composerProfileSelect").value = profileId;
+    saveNewThreadPrefs(provider, { model });
+    syncModelAndEffortSelectors();
+    $("promptInput").value = text;
+    await handleSend();
+    if (state.activeThreadId) state.homeLaunchDraft = "";
+  } finally { state.homeLaunchSubmitting = false; }
+}
+
+function syncContextModalEffortSelect(preferredEffort = "") {
+  let activeProvider = currentComposerProvider();
+  try {
+    const parsed = JSON.parse($("contextAccountSelect")?.value || "[]");
+    if (parsed[0]) activeProvider = parsed[0];
+  } catch {}
+  const modelId = $("contextModelSelect")?.value || "";
+  const models = resolveModelsForProvider(state.modelsByProvider, state.allModels, activeProvider);
+  const selected = models.find((m) => (m.id || m.model) === modelId) || null;
+  const efforts = (selected?.supportedReasoningEfforts || []).map(normalizeEffortOptionValue).filter(Boolean);
+  const effortEl = $("contextEffortSelect");
+  const effortField = $("contextEffortField");
+  if (!effortEl || !effortField) return;
+  const fixedOrchestrator = selected?.provider === "antigravity" && /^gemini-pro-orchestrator(?:-|$)/.test(modelId) && !efforts.length;
+  effortEl.title = fixedOrchestrator ? "当前 agy 不支持在控制台调整编排器强度，请使用 agy 终端的 /model。" : "";
+  if (!efforts.length) {
+    effortEl.innerHTML = `<option value="">${fixedOrchestrator ? "强度由 agy 决定" : "默认强度"}</option>`;
+    effortEl.value = "";
+    effortEl.disabled = true;
+    effortEl.hidden = !fixedOrchestrator;
+    effortField.hidden = !fixedOrchestrator;
+    syncAllCustomSelects();
+    return;
+  }
+  const effortLabels = { low: "低思考", medium: "中思考", high: "高思考", xhigh: "超高思考", max: "最高思考" };
+  effortField.hidden = false;
+  effortEl.hidden = false;
+  effortEl.disabled = false;
+  effortEl.innerHTML = efforts.map((e) => `<option value="${escapeHtml(e)}">${escapeHtml(effortLabels[e] || e)}</option>`).join("");
+  const want = normalizeEffortOptionValue(preferredEffort)
+    || normalizeEffortOptionValue(effortEl.value)
+    || normalizeEffortOptionValue(selected?.defaultReasoningEffort)
+    || "medium";
+  effortEl.value = efforts.includes(want) ? want : efforts[0];
+  syncAllCustomSelects();
+}
+
+function formatAccountOptionLabel(provider, profile) {
+  const pName = providerDisplayName(provider);
+  const raw = String(profile?.label || (profile?.isLocalDefault ? "本机" : profile?.id) || "本机").trim();
+  const lowerRaw = raw.toLowerCase();
+  const prefixes = [...new Set([pName, String(provider || ""), pName.split(/\s+/)[0]].map((s) => s.trim().toLowerCase()).filter(Boolean))];
+  if (!raw || prefixes.includes(lowerRaw)) return pName;
+  for (const pre of prefixes) {
+    if (lowerRaw.startsWith(`${pre} ·`) || lowerRaw.startsWith(`${pre}•`) || lowerRaw.startsWith(`${pre} •`) || lowerRaw.startsWith(`${pre} `) || /[^\x00-\x7F]/.test(raw.slice(pre.length, pre.length + 1)) && lowerRaw.startsWith(pre)) {
+      return raw;
+    }
+  }
+  return `${pName} · ${raw}`;
+}
+
+async function openComposerContext() {
+  if (state.boardOpen && state.activeThreadId) {
+    const provider = currentComposerProvider(), profileId = currentComposerProfileId();
+    const model = $("modelSelect").value;
+    await selectThread("", { newThreadCwd: state.newThreadCwd || state.scopedProjectCwd || "", preserveTaskDraft: true });
+    $("composerProviderSelect").value = provider;
+    syncComposerProfileSelect();
+    $("composerProfileSelect").value = profileId;
+    saveNewThreadPrefs(provider, { model });
+    syncModelAndEffortSelectors();
+    state.boardOpen = true;
+    renderActiveMessages();
+  }
+  const provider = currentComposerProvider(), profileId = currentComposerProfileId();
+  $("contextAccountSelect").innerHTML = visibleProfilesForSelection().map((p) => `<option value="${escapeHtml(JSON.stringify([p.provider, p.id]))}">${escapeHtml(formatAccountOptionLabel(p.provider, p))}</option>`).join("");
+  $("contextAccountSelect").value = JSON.stringify([provider, profileId]);
+  const cwd = state.activeThread?.cwd || state.newThreadCwd || "";
+  const projects = [...state.registeredProjects];
+  if (cwd && !projects.some((p) => p.path === cwd)) projects.push({ path: cwd, name: cwd });
+  $("contextProjectSelect").innerHTML = '<option value="">选择项目</option>' + projects.map((p) => `<option value="${escapeHtml(p.path)}">${escapeHtml(p.name || p.path)}</option>`).join("");
+  $("contextProjectSelect").value = cwd;
+  $("contextProjectSelect").disabled = Boolean(state.activeThreadId);
+  $("contextModelSelect").innerHTML = $("modelSelect").innerHTML;
+  $("contextModelSelect").value = $("modelSelect").value;
+  $("contextPermissionSelect").innerHTML = $("permissionSelect").innerHTML;
+  $("contextPermissionSelect").value = $("permissionSelect").value;
+  syncContextModalEffortSelect($("effortSelect")?.value || "");
+  if (!$("composerContextModal").open) $("composerContextModal").showModal();
+  syncAllCustomSelects();
+}
+
+async function applyComposerContext() {
+  const [provider, profileId] = JSON.parse($("contextAccountSelect").value);
+  const model = $("contextModelSelect").value;
+  const effort = $("contextEffortField")?.hidden ? "" : ($("contextEffortSelect")?.value || "");
+  const accountChanged = provider !== currentComposerProvider() || profileId !== currentComposerProfileId();
+  const modelChanged = model !== $("modelSelect").value;
+  if (state.activeThreadId && accountChanged) {
+    await openNewThreadModal({ provider, profileId, cwd: state.activeThread.cwd, promptText: state.activeRepair?.text || $("promptInput").value });
+    if (state.activeRepair?.pendingAction === "switch_profile") state.activeRepair.threadId = state.activeThreadId;
+  } else {
+    $("composerProviderSelect").value = provider;
+    syncComposerProfileSelect();
+    $("composerProfileSelect").value = profileId;
+    if (!state.activeThreadId) state.newThreadCwd = $("contextProjectSelect").value;
+  }
+  if (!state.activeThreadId) saveNewThreadPrefs(provider, { model, ...(effort ? { effort } : {}) });
+  syncModelAndEffortSelectors();
+  $("modelSelect").value = model;
+  $("modelSelect").dispatchEvent(new Event("change"));
+  if (effort && $("effortSelect") && !$("effortSelect").hidden) {
+    $("effortSelect").value = effort;
+    $("effortSelect").dispatchEvent(new Event("change"));
+  }
+  $("permissionSelect").value = $("contextPermissionSelect").value;
+  $("permissionSelect").dispatchEvent(new Event("change"));
+  $("composerContextModal").close();
+  renderComposerConfigChip();
+  syncAllCustomSelects();
+  renderProjectBoard();
+  if ((state.activeRepair?.pendingAction === "choose_model" && modelChanged) || (state.activeRepair?.pendingAction === "switch_profile" && accountChanged)) await finishInlineRepair();
+}
+
 function defaultProviderValue() {
   return state.defaultProvider || "antigravity";
 }
@@ -1195,7 +1529,7 @@ function defaultNewThreadProvider() {
   if (state.providerFilter && state.providerFilter !== "all") {
     return state.providerFilter;
   }
-  return state.activeThread?.provider || defaultProviderValue();
+  return defaultProviderValue();
 }
 
 function setProviderFilter(nextFilter = "all") {
@@ -1214,6 +1548,9 @@ function setProviderFilter(nextFilter = "all") {
 }
 
 function renderProviderTabs() {
+  if (!hasSavedProviderTabsPref()) {
+    state.hiddenProviderTabs = computeDefaultHiddenProviderTabs(state.profiles, state.providers, state.threads);
+  }
   replaceHtmlPreservingUiState($("providerTabs"), renderProviderTabsHtml(state.hiddenProviderTabs, state.providerFilter, state.providers));
   replaceHtmlPreservingUiState($("providerTabsSettingsMenu"), renderProviderTabsSettingsHtml(state.hiddenProviderTabs, state.providers));
 }
@@ -1422,7 +1759,7 @@ function syncProfileSelectors() {
   const visibleProviders = visibleProviderOrderForSelection();
   const composerProviders = filterComposerProviders(
     visibleProviders,
-    visibleProfilesForSelection(),
+    [...visibleProfilesForSelection().filter((p) => p.provider !== "web"), ...state.profiles.filter((p) => p.provider === "web")],
     state.hiddenProviderTabs,
   );
   const providerSelect = $("composerProviderSelect");
@@ -2082,17 +2419,17 @@ function syncComposerProfileSelect() {
   const select = $("composerProfileSelect");
   const provider = currentComposerProvider();
   const hasActiveThread = Boolean(state.activeThread);
-  const visibleList = filterProfilesByProvider(visibleProfilesForSelection(), provider);
+  const visibleList = filterProfilesByProvider(provider === "web" ? state.profiles : visibleProfilesForSelection(), provider);
   const activeProfileId = hasActiveThread ? state.activeThread?.profileId : "";
   const activeMatch = activeProfileId && !visibleList.some((p) => p.id === activeProfileId)
     ? filterProfilesByProvider(state.profiles, provider).find((p) => p.id === activeProfileId)
     : null;
   const rawList = activeMatch ? [...visibleList, activeMatch] : visibleList;
-  const usableList = !hasActiveThread ? rawList.filter((p) => isComposerProfileUsable(p)) : [];
+  const usableList = !hasActiveThread && provider !== "web" ? rawList.filter((p) => isComposerProfileUsable(p)) : [];
   const list = sortProfilesByAvailability(usableList.length ? usableList : rawList);
   const prev = select.value;
   select.innerHTML = (list.length ? list : [{ id: defaultProfileForProvider(provider), label: "默认" }])
-    .map((p) => `<option value="${escapeHtml(p.id)}" data-compact-label="${escapeHtml(resolveDistinctProfileChipText(p, list))}">${escapeHtml(profileOptionLabel(p))}</option>`)
+    .map((p) => `<option value="${escapeHtml(p.id)}" data-compact-label="${escapeHtml(resolveDistinctProfileChipText(p, list))}">${escapeHtml(profileOptionLabel(p))}${provider === "web" && !p.online ? " · 未连接" : ""}</option>`)
     .join("");
   if (state.activeThread?.profileId) {
     select.value = state.activeThread.profileId;
@@ -2288,11 +2625,13 @@ function syncEffortSelectForModel(selected) {
     .map(normalizeEffortOptionValue)
     .filter(Boolean);
   const effortLabels = { low: "低思考", medium: "中思考", high: "高思考", xhigh: "超高思考", max: "最高思考" };
+  const fixedOrchestrator = selected?.provider === "antigravity" && /^gemini-pro-orchestrator(?:-|$)/.test(selected.id || selected.model || "") && !efforts.length;
+  effortSelect.title = fixedOrchestrator ? "当前 agy 不支持在控制台调整编排器强度，请使用 agy 终端的 /model。" : "";
   if (!efforts.length) {
-    effortSelect.innerHTML = `<option value="">默认强度</option>`;
+    effortSelect.innerHTML = `<option value="">${fixedOrchestrator ? "强度由 agy 决定" : "默认强度"}</option>`;
     effortSelect.value = "";
     effortSelect.disabled = true;
-    effortSelect.hidden = true;
+    effortSelect.hidden = !fixedOrchestrator;
     syncCfgFieldVisibility();
     renderComposerConfigChip();
     syncAllCustomSelects();
@@ -2341,12 +2680,6 @@ function renderComposerConfigChip() {
   const providerProfiles = filterProfilesByProvider(state.profiles, provider);
   const activeProfile = providerProfiles.find((p) => p.id === profileId) || null;
   const profMeta = activeProfile ? profileHealthVisualMeta(activeProfile) : null;
-  const hasProfileIssue = Boolean(profMeta && profMeta.status !== "unknown" && profMeta.status !== "healthy");
-  const showProfileTag = Boolean(
-    activeProfile && (providerProfiles.length >= 2 || hasProfileIssue || String(activeProfile.health?.alias || "").trim()),
-  );
-  const profileTag = showProfileTag ? resolveDistinctProfileChipText(activeProfile, providerProfiles) : "";
-
   const modelSelect = $("modelSelect");
   const rawModel = modelSelect?.selectedOptions?.[0]?.textContent || modelSelect?.value || "";
   const modelShort = compactModelBadgeLabel(rawModel);
@@ -2357,14 +2690,18 @@ function renderComposerConfigChip() {
   const goalActive = Boolean(state.composerGoal || state.activeThread?.goalState?.active);
 
   btn.className = `composer-config-chip mobile-only tone-${permMeta.tone}`;
-  btn.title = `权限: ${permMeta.label}${activeProfile ? ` · 实例: ${profileOptionLabel(activeProfile)}` : ""} · 模型: ${rawModel || "默认"}${effortShort ? ` · 思考: ${effortShort}` : ""}${goalActive ? " · Goal 开启" : ""}`;
+  btn.title = `权限: ${permMeta.label}${activeProfile ? ` · 账号: ${profileOptionLabel(activeProfile)}` : ""} · 模型: ${rawModel || "默认"}${effortShort ? ` · 思考: ${effortShort}` : ""}${goalActive ? " · Goal 开启" : ""}`;
 
   const permIconEl = $("cfgChipPermIcon");
   if (permIconEl) permIconEl.innerHTML = permMeta.icon;
   const profTextEl = $("cfgChipProfileText");
   if (profTextEl) {
-    profTextEl.textContent = profileTag;
-    profTextEl.hidden = !profileTag;
+    const labelText = formatAccountOptionLabel(provider, activeProfile);
+    const prefix = `${providerDisplayName(provider)} · `;
+    profTextEl.innerHTML = labelText.startsWith(prefix)
+      ? `${escapeHtml(providerDisplayName(provider))} · <span>${escapeHtml(labelText.slice(prefix.length))}</span>`
+      : escapeHtml(labelText);
+    profTextEl.hidden = false;
     profTextEl.className = `cfg-chip-profile${profMeta ? ` ${profMeta.dotClass}` : ""}`;
   }
   const modelEl = $("cfgChipModelText");
@@ -3812,6 +4149,7 @@ function renderProjectBoard() {
       tycoon3dInstance = null;
     }
     stopSpriteParkPopoverAudio();
+    const launchDraft = $("homeLaunchInput")?.value || state.homeLaunchDraft || "";
     const nextBoardHtml = renderProjectBoardHtml({
       groups,
       allGroups,
@@ -3827,9 +4165,11 @@ function renderProjectBoard() {
       profiles: state.profiles,
       recentCompletedByThread: state.recentCompletedByThread,
       allowOpenProjectWindow: !state.scopedProjectCwd,
-      onboardingHtml: renderOnboardingWelcomeHtml({ profiles: state.profiles, threads: state.threads }),
+      onboardingHtml: renderHomeLaunchHtml({ profiles: state.profiles, hostName: state.hostName || "本机", profileId: currentComposerProfileId(), seedHtml: renderHistoryProjectSeedHtml({ installState: state.installState, storage: localStorage, registeredProjects: state.registeredProjects, profiles: state.profiles, seedCandidates: state.seedCandidates }), cwd: state.newThreadCwd || state.scopedProjectCwd, provider: currentComposerProvider(), providerLabel: providerDisplayName(currentComposerProvider()), model: $("modelSelect")?.selectedOptions?.[0]?.textContent?.trim() || getNewThreadPrefs(currentComposerProvider()).model || $("modelSelect")?.value || "" }),
     });
     replaceHtmlPreservingUiState(boardEl, nextBoardHtml);
+    if ($("homeLaunchInput")) $("homeLaunchInput").value = launchDraft;
+    renderInlineRepair();
   }
 
   if (activeInputId) {
@@ -4294,7 +4634,7 @@ function renderTopbarAndControls() {
     profBadge.hidden = false;
     profBadge.textContent = compactProfileText;
     profBadge.className = `profile-badge${profVisual ? ` ${profVisual.dotClass}` : ""}`;
-    profBadge.title = `当前实例：${profileLabel}（点击查看全部实例健康状态、手动测通或同目录接力）`;
+    profBadge.title = `当前账号：${profileLabel}（点击查看全部账号健康状态、手动测通或同目录接力）`;
   }
 
   const cwdKey = normalizeProjectCwd(thread.cwd);
@@ -4464,6 +4804,91 @@ function renderCodexCompatBanner() {
       ${dismissHtml}
     </span>
   `;
+}
+
+function inlineRepairActions(meta) {
+  const actions = new Set(meta.repairActions || []);
+  if (meta.category === "local_missing_key") { actions.add("set_key"); actions.add("read_login_shell_env"); actions.add("edit_api"); }
+  if (meta.category === "auth_invalid") { actions.add("edit_api"); actions.add("login"); }
+  if (meta.category === "keychain_locked") actions.add("unlock_keychain");
+  if (meta.category === "model_not_found") actions.add("choose_model");
+  if (meta.category === "quota_rate_limit") actions.add("switch_profile");
+  return [...actions].filter((action) => ["set_key", "read_login_shell_env", "edit_api", "login", "choose_model", "switch_profile", "unlock_keychain"].includes(action));
+}
+
+function renderInlineRepairHtml(failure, profiles = []) {
+  const meta = failure.errorMeta;
+  const reason = ({ local_missing_key: "这个账号缺少 API Key", auth_invalid: "账号凭证已失效或没有访问权限", keychain_locked: "系统钥匙串尚未解锁", network_dns: "暂时无法连接接口，请检查网络和地址", model_not_found: "当前接口不支持所选模型", quota_rate_limit: "账号额度不足或请求过于频繁" })[meta.category] || "本次执行失败，请检查账号和模型设置";
+  const profile = profiles.find((p) => p.provider === meta.provider && p.id === meta.profileId);
+  const labels = { set_key: "补充 Key", read_login_shell_env: "从登录 Shell 读取一次", edit_api: "编辑 API", login: "重新登录", choose_model: "切换模型", switch_profile: "切换账号", unlock_keychain: "一键修钥匙串" };
+  return `<section class="inline-repair-card" role="alert"><strong>${reason}</strong><p>${escapeHtml(profile?.label || meta.profileId || "本机")} · ${escapeHtml(meta.keySource || "")} ${meta.keyLast4 ? `…${escapeHtml(String(meta.keyLast4).slice(-4))}` : ""}</p>
+    <div>${inlineRepairActions(meta).map((action) => `<button type="button" data-inline-repair="${action}" class="btn-secondary btn-sm" ${failure.busy ? "disabled" : ""}>${labels[action]}</button>`).join("")}<button type="button" data-inline-repair="retry" class="btn-primary btn-sm" ${failure.busy ? "disabled" : ""}>重发</button></div>
+    ${failure.repaired ? "<small>修复已完成，请点击重发</small>" : ""}</section>`;
+}
+
+function renderInlineRepair() {
+  const failure = state.activeRepair;
+  for (const id of ["inlineRepairDock", "homeRepairDock"]) {
+    const host = $(id);
+    if (!host) continue;
+    const visible = Boolean(failure && failure.threadId === state.activeThreadId && (id === "homeRepairDock" ? state.boardOpen : !state.boardOpen));
+    host.hidden = !visible;
+    host.innerHTML = visible ? renderInlineRepairHtml(failure, state.profiles) : "";
+  }
+}
+
+function lastTurnUserText(turn) {
+  return (turn?.items || []).filter((item) => item.type === "userMessage").flatMap((item) => typeof item.content === "string" ? [item.content] : (item.content || []).filter((part) => part.type === "text").map((part) => part.text)).join("\n");
+}
+
+function showInlineRepair(errorMeta, context = {}) {
+  const lastTurn = state.activeThread?.turns?.at(-1);
+  state.activeRepair = { threadId: state.activeThreadId, text: lastTurnUserText(lastTurn), images: [], files: [], ...context, errorMeta };
+  renderInlineRepair();
+}
+
+async function resendInlineRepair() {
+  const failure = state.activeRepair;
+  if (!failure || failure.threadId !== state.activeThreadId || state.isSubmitting) return;
+  state.activeRepair = null;
+  renderInlineRepair();
+  state.images = failure.images || [];
+  state.attachedFiles = failure.files || [];
+  await handleSend({ overrideText: failure.text, includeComposerImages: true, forceGoal: failure.goalMode, clearDraft: $("promptInput").value === failure.text, repairRetry: true });
+}
+
+async function finishInlineRepair() {
+  const failure = state.activeRepair;
+  if (!failure) return;
+  failure.pendingAction = null;
+  failure.repaired = true;
+  if (failure.errorMeta.preflight === true && failure.errorMeta.turnCreated === false && !failure.automaticRetryUsed) {
+    failure.automaticRetryUsed = true;
+    await resendInlineRepair();
+  } else renderInlineRepair();
+}
+
+async function performInlineRepair(action) {
+  const failure = state.activeRepair;
+  if (!failure || failure.busy) return;
+  if (action === "retry") { await resendInlineRepair(); return; }
+  failure.pendingAction = action;
+  if (action === "choose_model" || action === "switch_profile") { openComposerContext(); return; }
+  const meta = failure.errorMeta;
+  if (action === "edit_api") {
+    openInstanceManagerModal(meta.provider);
+    openNewAccountApi(meta.provider, null, state.profiles.find((p) => p.provider === meta.provider && p.id === meta.profileId));
+    return;
+  }
+  if (action === "login") { openInstanceManagerModal(meta.provider); await triggerProfileLogin({ provider: meta.provider, profileId: meta.profileId }); return; }
+  failure.busy = true;
+  renderInlineRepair();
+  try {
+    const success = action === "set_key" ? await supplementAccountKey(meta.profileId, meta.envKeyName || "OPENAI_API_KEY")
+      : action === "read_login_shell_env" ? await runAccountFlow("read-login-shell-env", meta.profileId)
+      : action === "unlock_keychain" ? await fixAccountKeyring(meta.profileId) : false;
+    if (success === true && state.activeRepair === failure) await finishInlineRepair();
+  } finally { failure.busy = false; renderInlineRepair(); }
 }
 
 function renderLiveBanner() {
@@ -5284,6 +5709,9 @@ function renderActiveMessages() {
   syncWorkspaceVisibility();
   renderProjectBoard();
   renderProjectTaskStrip();
+  const failedTurn = thread?.turns?.at(-1);
+  if (failedTurn?.errorMeta && state.activeRepair?.errorMeta !== failedTurn.errorMeta) showInlineRepair(failedTurn.errorMeta, { text: lastTurnUserText(failedTurn) });
+  if (typeof renderInlineRepair === "function") renderInlineRepair();
 
   if (state.initialThreadLoading && state.activeThreadId && !thread) {
     turnListEl.hidden = false;
@@ -5916,6 +6344,7 @@ function renderComposerControls() {
 }
 
 function closeSlashCommandMenu() {
+  state.slashFetchSeq += 1;
   state.slashMenuOpen = false;
   state.slashManualOpen = false;
   state.slashTrigger = null;
@@ -5973,7 +6402,7 @@ async function updateSlashCommandMenu({ manual = false } = {}) {
   const trigger = parseSlashTrigger(text, cursor);
 
   if (!trigger && !manual && !state.slashManualOpen) {
-    if (state.slashMenuOpen) closeSlashCommandMenu();
+    closeSlashCommandMenu();
     return;
   }
   if (!trigger && state.slashManualOpen && text.trim()) {
@@ -6002,8 +6431,13 @@ async function updateSlashCommandMenu({ manual = false } = {}) {
   }
 
   const fetched = await fetchSlashCatalogForContext({ provider, cwd, query });
-  if (seq !== state.slashFetchSeq) return;
-  const finalItems = filterSlashCommands(fetched, query);
+  if (seq !== state.slashFetchSeq
+    || input.value !== text || (input.selectionStart ?? text.length) !== cursor
+    || currentComposerProvider() !== provider || (state.activeThread?.cwd || "") !== cwd) return;
+  let finalItems = filterSlashCommands(fetched, query);
+  if (!finalItems.length) {
+    finalItems = filterSlashCommands(pinnedCached || [], query);
+  }
   if (!finalItems.length) {
     closeSlashCommandMenu();
     return;
@@ -6053,20 +6487,20 @@ async function refreshProviders() {
   state.providers = resolvedProv.providers || [];
   syncDynamicProviderMeta(state.providers);
   state.profiles = resolvedProv.profiles || [];
-  const agyAvailable = state.profiles.find((p) => p.installed && !p.health?.disabled && p.provider === "antigravity" && p.id === "desktop")
-    || state.profiles.find((p) => p.installed && !p.health?.disabled && p.provider === "antigravity");
-  state.defaultProvider = resolvedProv.defaultProvider || "antigravity";
-  if (!hasHealthMeta && agyAvailable) {
-    state.defaultProvider = "antigravity";
-    state.defaultProfileId = agyAvailable.id || "desktop";
-  } else {
-    state.defaultProfileId = resolvedProv.defaultProfileId || (state.defaultProvider === "antigravity" ? (agyAvailable?.id || "desktop") : "default");
-  }
-  if (resolvedProv.label) $("hostBadge").textContent = resolvedProv.label;
+  state.hostName = resolvedProv.hostName || state.hostName;
+  state.isRemoteRequest = Boolean(resolvedProv.isRemoteRequest);
+  let lastAgent = "";
+  try { lastAgent = localStorage.getItem(LAST_AGENT_KEY) || ""; } catch {}
+  const preferred = selectDefaultAgent(state.profiles, lastAgent, resolvedProv.defaultProvider || "codex");
+  state.defaultProvider = preferred.provider;
+  state.defaultProfileId = preferred.id;
+  const hostLabel = isRemoteHost(state) ? state.hostName : t("本机");
+  $("hostBadge").textContent = hostLabel;
+  renderAccountStatus();
   state.cliStatus = resolvedProv.cliStatus || {};
   renderCliMaintenanceBanner();
   if (!hasSavedProviderTabsPref()) {
-    state.hiddenProviderTabs = computeDefaultHiddenProviderTabs(state.profiles, state.providers);
+    state.hiddenProviderTabs = computeDefaultHiddenProviderTabs(state.profiles, state.providers, state.threads);
     state.providerFilter = visibleProviderFilter(state.providerFilter, state.hiddenProviderTabs);
   }
   syncProfileSelectors();
@@ -6292,7 +6726,7 @@ async function refreshThreads() {
     const res = await apiGet(`api/threads?archived=${archivedKey}`);
     if ((state.showArchived ? "1" : "0") !== archivedKey) return;
     const prevThreads = state.threads;
-    state.threads = (res.threads || []).filter((t) => !isInternalVoiceThreadClient(t));
+    state.threads = [...prevThreads.filter((thread) => thread.id.startsWith("optimistic:")), ...(res.threads || []).filter((t) => !isInternalVoiceThreadClient(t))];
     if (!state.showArchived) {
       reconcileThreadStatusTrackers(prevThreads, state.threads);
     }
@@ -6315,6 +6749,13 @@ async function refreshThreads() {
           renderTopbarAndControls();
         }
       }
+    }
+    state.registeredProjects = res.registeredProjects || state.registeredProjects;
+    state.installState = res.installState || state.installState;
+    if (state.installState.isFreshInstall && !state.seedCandidatesLoaded) {
+      const seed = await apiGet("./api/projects/seed-candidates");
+      state.seedCandidates = seed.seedCandidates || [];
+      state.seedCandidatesLoaded = true;
     }
     state.projectsMeta = res.projectsMeta || state.projectsMeta || {};
     state.warnings = res.warnings || [];
@@ -7044,7 +7485,7 @@ async function copyTextToClipboard(text) {
   }
 }
 
-async function handleSend({ overrideText = null, clearDraft = true, forceGoal = false, includeComposerImages = false } = {}) {
+async function handleSend({ overrideText = null, clearDraft = true, forceGoal = false, includeComposerImages = false, repairRetry = false } = {}) {
   if (state.isSubmitting) return;
   if (state.imageProcessingCount > 0) {
     setComposerStatus("error", "图片正在压缩处理中，请稍候再发送", { autoClearMs: 2500 });
@@ -7079,6 +7520,25 @@ async function handleSend({ overrideText = null, clearDraft = true, forceGoal = 
   if (!sub.canSubmit) {
     setComposerStatus("error", "请输入指令或添加附件后再发送", { autoClearMs: 2500 });
     return;
+  }
+
+  if (sub.action === "new" && currentComposerProvider() === "web") {
+    state.isSubmitting = true;
+    try {
+      const wb = await apiGet("api/web-bridge/status?reveal=1").catch(() => state.webBridgeStatus);
+      if (wb) state.webBridgeStatus = wb;
+      if (!wb?.connected && !wb?.extensionConnected) {
+        state.isSubmitting = false;
+        setComposerStatus("error", "网页 AI 尚未连接，请在设置 → 桌面与桥接中安装脚本或连接扩展，连接后再发送。");
+        setWebBridgePairFeedback("warning", "网页 AI 尚未连接，请安装油猴脚本或点击「一键连接已装扩展」，连接后返回发送。草稿已保留。");
+        void openSettingsModal({ tab: "bridge" });
+        return;
+      }
+      clearStaleWebBridgeWarning(state.webBridgeStatus);
+    } catch (err) {
+      state.isSubmitting = false;
+      throw err;
+    }
   }
 
   const savedImages = useLiveAttachments ? [...state.images] : [];
@@ -7124,12 +7584,20 @@ async function handleSend({ overrideText = null, clearDraft = true, forceGoal = 
   );
   renderComposerControls();
 
+  let optimisticId = "";
   try {
     if (sub.action === "new") {
       const provider = currentComposerProvider();
       const profileId = currentComposerProfileId();
       const draftTask = state.newThreadTaskDraft;
-      const created = await apiPost("api/thread/new", {
+      if (state.providerFilter && state.providerFilter !== "all" && state.providerFilter !== provider) {
+        setProviderFilter("all");
+      }
+      optimisticId = `optimistic:${Date.now()}`;
+      state.threads.unshift({ id: optimisticId, provider, profileId, cwd: state.newThreadCwd || "", title: text.trim().slice(0, 60), preview: text.trim(), updatedAt: Date.now() / 1000, live: true });
+      renderThreadList();
+      usageTracker.funnel("first_send");
+      const created = await apiPost("./api/thread/new", {
         provider,
         profileId,
         text,
@@ -7147,10 +7615,16 @@ async function handleSend({ overrideText = null, clearDraft = true, forceGoal = 
           taskMode: draftTask.mode || "",
         } : {}),
       }, { timeoutMs: requestTimeoutMs });
+      state.threads = state.threads.filter((thread) => thread.id !== optimisticId && thread.id !== created?.thread?.id);
+      if (created?.thread?.id) state.threads.unshift(created.thread);
+      optimisticId = "";
+      renderThreadList();
       state.newThreadTaskDraft = null;
+      try { localStorage.setItem(LAST_AGENT_KEY, currentComposerProvider()); } catch {}
       usageTracker.track({ type: "composer.turn_send", area: "composer", target: "composer.turn_send", label: "对话发送指令", meta: { mode: "new", provider } });
       saveNewThreadPrefs(provider, { model, effort });
       resetDraftIfNeeded();
+      if (state.activeRepair) { state.activeRepair = null; renderInlineRepair(); }
       state.composerGoal = false;
       await Promise.all([
         refreshThreads(),
@@ -7212,8 +7686,11 @@ async function handleSend({ overrideText = null, clearDraft = true, forceGoal = 
       return;
     }
 
+    if (state.activeRepair) { state.activeRepair = null; renderInlineRepair(); }
     const turnRes = submitted.result;
-    usageTracker.track({ type: "composer.turn_send", area: "composer", target: "composer.turn_send", label: "对话发送指令", meta: { mode: sub.action || "turn" } });
+    usageTracker.funnel("first_send");
+      try { localStorage.setItem(LAST_AGENT_KEY, currentComposerProvider()); } catch {}
+      usageTracker.track({ type: "composer.turn_send", area: "composer", target: "composer.turn_send", label: "对话发送指令", meta: { mode: sub.action || "turn" } });
     resetDraftIfNeeded();
     state.composerGoal = false;
     if (turnRes?.redirectedThreadId && turnRes.redirectedThreadId !== state.activeThreadId) {
@@ -7241,18 +7718,19 @@ async function handleSend({ overrideText = null, clearDraft = true, forceGoal = 
       if (sub.action === "steer" && tailTurn && (tailTurn.status === "inProgress" || tailTurn.status === "running")) {
         tailTurn.items = [
           ...(Array.isArray(tailTurn.items) ? tailTurn.items : []),
-          { type: "userMessage", id: `user-steer-${Date.now()}`, content: userContent },
+          { type: "userMessage", id: `user-steer-${Date.now()}`, createdAt: Math.floor(Date.now() / 1000), content: userContent },
         ];
       } else {
         state.streamingText = "";
         state.streamingThought = "";
         state.streamingTurnId = optimisticTurnId;
         if (tailTurn?.id !== optimisticTurnId) {
+          const startedAt = Math.floor(Date.now() / 1000);
           state.activeThread.turns.push({
             id: optimisticTurnId,
             status: "inProgress",
-            startedAt: Math.floor(Date.now() / 1000),
-            items: [{ type: "userMessage", id: `user-${optimisticTurnId}`, content: userContent }],
+            startedAt,
+            items: [{ type: "userMessage", id: `user-${optimisticTurnId}`, createdAt: startedAt, content: userContent }],
           });
         }
       }
@@ -7292,10 +7770,20 @@ async function handleSend({ overrideText = null, clearDraft = true, forceGoal = 
       );
     }
   } catch (error) {
+    if (optimisticId) {
+      state.threads = state.threads.filter((thread) => thread.id !== optimisticId);
+      renderThreadList();
+    }
     input.value = rawText;
     state.images = savedImages;
     state.attachedFiles = savedFiles;
     renderComposerImages();
+    const errorMeta = error?.errorMeta || error?.data?.errorMeta || error?.data?.error?.errorMeta;
+    if (errorMeta) {
+      showInlineRepair(errorMeta, { text: rawText, images: savedImages, files: savedFiles, goalMode, automaticRetryUsed: repairRetry });
+      setComposerStatus("error", "发送失败，请修复后重发");
+      return;
+    }
     const errMsg = formatActionError(error, "请求发送失败");
     const errStatus = Number(error?.status || 0);
     const errCode = String(error?.code || "");
@@ -7404,15 +7892,20 @@ function applyProfileSnapshotPayload(payload = {}) {
     state.providers = payload.providers;
     syncDynamicProviderMeta(state.providers);
   }
-  if (Array.isArray(payload.profiles)) state.profiles = payload.profiles;
-  if (payload.defaultProvider) state.defaultProvider = payload.defaultProvider;
-  if (payload.defaultProfileId) state.defaultProfileId = payload.defaultProfileId;
+  if (Array.isArray(payload.profiles)) { state.profiles = payload.profiles; renderAccountStatus(); }
+  if (Array.isArray(payload.profiles)) {
+    let lastAgent = "";
+    try { lastAgent = localStorage.getItem(LAST_AGENT_KEY) || ""; } catch {}
+    const preferred = selectDefaultAgent(state.profiles, lastAgent, state.defaultProvider);
+    state.defaultProvider = preferred.provider;
+    state.defaultProfileId = preferred.id;
+  }
   if (payload.cliStatus && typeof payload.cliStatus === "object") {
     state.cliStatus = payload.cliStatus;
     renderCliMaintenanceBanner();
   }
   if (!hasSavedProviderTabsPref()) {
-    state.hiddenProviderTabs = computeDefaultHiddenProviderTabs(state.profiles, state.providers);
+    state.hiddenProviderTabs = computeDefaultHiddenProviderTabs(state.profiles, state.providers, state.threads);
     state.providerFilter = visibleProviderFilter(state.providerFilter, state.hiddenProviderTabs);
   }
   syncProfileSelectors();
@@ -7446,13 +7939,9 @@ async function relayThreadWithProfile(altProfile, context = {}) {
     await openNewThreadModal({
       cwd,
       provider: altProfile.provider,
+      profileId: altProfile.id,
       model,
     });
-    const newSelect = $("composerProfileSelect");
-    if (newSelect && [...newSelect.options].some((o) => o.value === altProfile.id)) {
-      newSelect.value = altProfile.id;
-      syncComposerProfileSelect();
-    }
     setComposerStatus("success", `已切换到 ${altProfile.label || altProfile.id}，输入指令即可在同目录开始`, { autoClearMs: 3200 });
     return;
   }
@@ -7483,13 +7972,25 @@ async function relayThreadWithProfile(altProfile, context = {}) {
     }
     setComposerStatus("success", `已切到 ${altProfile.label || altProfile.id} 继续执行`, { autoClearMs: 3200 });
   } catch (error) {
-    const errMsg = formatActionError(error, "切换实例继续失败");
+    const errMsg = formatActionError(error, "切换账号继续失败");
     setComposerStatus("error", `切换失败：${errMsg}`);
-    showToastBanner("切换实例失败", { detail: errMsg, error: true });
+    showToastBanner("切换账号失败", { detail: errMsg, error: true });
   } finally {
     state.isSubmitting = false;
     renderComposerControls();
   }
+}
+
+function setProfileProbeStatus(kind, message, options = {}) {
+  const statusEl = $("instProbeStatus");
+  if ($("instanceManagerModal")?.open && statusEl) {
+    statusEl.hidden = false;
+    statusEl.textContent = message;
+    statusEl.classList.toggle("is-error", kind === "error");
+    statusEl.classList.toggle("is-ok", kind === "success");
+    return;
+  }
+  setComposerStatus(kind, message, options);
 }
 
 async function triggerProfileProbe({ provider, profileId = "" } = {}) {
@@ -7503,9 +8004,12 @@ async function triggerProfileProbe({ provider, profileId = "" } = {}) {
   syncComposerProfileSelect();
   syncNewProviderPills();
   syncNewProfileSelect();
+  renderInstanceManagerModal();
+  const targetLabel = targets.length === 1 ? (targets[0].label || targets[0].id) : providerDisplayName(cleanProvider);
+  setProfileProbeStatus("pending", `正在测通 ${targetLabel}…`);
 
   try {
-    const res = await apiPostWithHotFallback("api/profile/probe", {
+    const res = await apiPostWithHotFallback("./api/profile/probe", {
       provider: cleanProvider,
       profileId,
     });
@@ -7517,7 +8021,7 @@ async function triggerProfileProbe({ provider, profileId = "" } = {}) {
         ? `测通成功 (${results[0].latencyMs ? `${results[0].latencyMs}ms` : "可用"})`
         : `测通失败：${results[0].error || "暂不可用"}`)
       : `${providerDisplayName(cleanProvider)} 测通完成：${okCount}/${results.length} 个可用`;
-    setComposerStatus(okCount > 0 ? "success" : "error", summary, { autoClearMs: 3500 });
+    setProfileProbeStatus(okCount > 0 ? "success" : "error", summary, { autoClearMs: 3500 });
   } catch (error) {
     // 兼容尚未重启的旧版本地守护进程（/api/profile/probe 返回 404 时降级用 GET /api/models 探测）。
     if (error?.status === 404) {
@@ -7548,7 +8052,7 @@ async function triggerProfileProbe({ provider, profileId = "" } = {}) {
         }
       }
       syncProfileSelectors();
-      setComposerStatus(
+      setProfileProbeStatus(
         okCount > 0 ? "success" : "error",
         `已实时校验模型列表 (${okCount}/${targets.length} 可用)；重载 Mac 守护进程后可启用完整 Claude 测通与状态持久化`,
         { autoClearMs: 4200 },
@@ -7556,25 +8060,46 @@ async function triggerProfileProbe({ provider, profileId = "" } = {}) {
       return;
     }
     const errMsg = formatActionError(error, "测通失败");
-    setComposerStatus("error", `测通失败：${errMsg}`);
+    setProfileProbeStatus("error", `测通失败：${errMsg}`);
   } finally {
     for (const key of addedKeys) state.probingProfileKeys.delete(key);
     syncComposerProfileSelect();
     syncNewProfileSelect();
+    renderInstanceManagerModal();
   }
 }
 
 async function toggleProfileDisabled({ provider, profileId, disabled } = {}) {
   try {
-    const res = await apiPostWithHotFallback("api/profile/meta", {
+    const res = await apiPostWithHotFallback("./api/profile/meta", {
       provider,
       profileId,
       disabled: Boolean(disabled),
     });
     applyProfileSnapshotPayload(res);
-    setComposerStatus("success", disabled ? "已停用该实例" : "已重新启用该实例", { autoClearMs: 2200 });
+    setComposerStatus("success", disabled ? "已停用该账号" : "已重新启用该账号", { autoClearMs: 2200 });
   } catch (error) {
-    setComposerStatus("error", `更新实例状态失败：${formatActionError(error)}`);
+    setComposerStatus("error", `更新账号状态失败：${formatActionError(error)}`);
+  }
+}
+
+async function editProfileNote({ provider, profileId, currentNote = "" } = {}) {
+  const next = window.prompt(
+    "输入该账号的调度备注（供 Agent 调用其他模型时参考；留空确定可清除并恢复默认信息）：",
+    String(currentNote || ""),
+  );
+  if (next === null) return;
+  const trimmed = String(next).trim();
+  try {
+    const res = await apiPostWithHotFallback("./api/profile/meta", {
+      provider,
+      profileId,
+      note: trimmed,
+    });
+    applyProfileSnapshotPayload(res);
+    setComposerStatus("success", trimmed ? "已保存账号调度备注" : "已清除备注（恢复默认信息）", { autoClearMs: 2200 });
+  } catch (error) {
+    setComposerStatus("error", `保存账号备注失败：${formatActionError(error)}`);
   }
 }
 
@@ -7586,7 +8111,7 @@ async function toggleCodexExecMode(profileId, enabled) {
   state.codexExecTogglingProfileKey = key;
   renderCodexCompatBanner();
   try {
-    const res = await apiPost("api/profile/meta", {
+    const res = await apiPost("./api/profile/meta", {
       provider: "codex",
       profileId: cleanId,
       codexExecMode: Boolean(enabled),
@@ -7632,16 +8157,10 @@ async function startNewCodexExecThreadFromActive(profileId) {
   await openNewThreadModal({
     cwd,
     provider: "codex",
+    profileId: cleanId,
     model,
     promptText,
   });
-  if (cleanId) {
-    const sel = $("composerProfileSelect");
-    if (sel && [...sel.options].some((o) => o.value === cleanId)) {
-      sel.value = cleanId;
-      syncComposerProfileSelect();
-    }
-  }
   showToastBanner("已切换到 codex exec 新会话", {
     detail: promptText ? "已带入待发内容，直接发送即可" : "直接输入内容发送即可",
   });
@@ -7652,7 +8171,7 @@ function dismissCodexCompatBanner(profileId) {
   if (!cleanId) return;
   state.codexExecSuggestedProfiles.delete(cleanId);
   renderCodexCompatBanner();
-  void apiPost("api/profile/meta", {
+  void apiPost("./api/profile/meta", {
     provider: "codex",
     profileId: cleanId,
     codexExecSuggested: false,
@@ -7670,6 +8189,9 @@ function renderInstanceLoginGuide(guide = null) {
   }
   if (!box) return;
   if (!guide) {
+    instanceLoginGeneration += 1;
+    instanceLoginActive = false;
+    instanceAuthPoller.stop();
     box.hidden = true;
     box.innerHTML = "";
     return;
@@ -7727,7 +8249,8 @@ function renderInstanceLoginGuide(guide = null) {
         },
         onExit: (payload) => {
           if (Number(payload?.code) === 0 && guide.provider && guide.profileId) {
-            void triggerProfileProbe({ provider: guide.provider, profileId: guide.profileId });
+            void apiGet(`./api/profiles/${guide.provider}/${encodeURIComponent(guide.profileId)}/auth-status`, { useEtagCache: false })
+              .then(() => refreshProviders()).catch(() => {});
           }
         },
       });
@@ -7739,11 +8262,34 @@ function renderInstanceLoginGuide(guide = null) {
 function renderInstanceManagerModal() {
   const modal = $("instanceManagerModal");
   if (!modal?.open) return;
-  const cleanProvider = state.instanceManagerProvider === "claude" ? "claude" : "codex";
-  for (const tab of document.querySelectorAll("#instProviderTabs [data-inst-provider]")) {
-    const active = tab.dataset.instProvider === cleanProvider;
-    tab.classList.toggle("is-active", active);
-    tab.setAttribute("aria-selected", active ? "true" : "false");
+  const cleanProvider = state.instanceManagerProvider || "codex";
+  const providers = [...new Set(["codex", "claude", ...state.profiles.map((p) => p.provider)])];
+  const isAccountProvider = ["codex", "claude"].includes(cleanProvider);
+  const introEl = $("instManagerIntro");
+  if (introEl) {
+    introEl.textContent = t(isAccountProvider
+      ? "每个账号使用独立隔离目录保存登录态；首次登录授权后即可关闭外部窗口，平时由 RemoDeck 在后台直接接管控制。"
+      : "查看与测试当前智能体的本机连接状态和额度。");
+  }
+  $("instProviderTabs").innerHTML = providers.map((provider) => {
+    const tabReady = state.profiles.some((p) => p.provider === provider && p.installed !== false && !p.needsLogin && p.status !== "needs_reauth" && !p.health?.disabled && (p.ready || p.authenticated || p.account?.signedIn || p.keyLast4 || p.online));
+    return `<button type="button" class="inst-provider-tab${provider === cleanProvider ? " is-active" : ""}" data-inst-provider="${escapeHtml(provider)}" aria-selected="${provider === cleanProvider}"><span class="inst-tab-dot ${tabReady ? "is-ready" : "is-idle"}" aria-hidden="true"></span><span>${escapeHtml(providerDisplayName(provider))}</span></button>`;
+  }).join("");
+  $("instanceCreateForm").hidden = !isAccountProvider;
+  $("instLoginMethodLabel").textContent = t(cleanProvider === "claude" ? "Claude 订阅" : "ChatGPT 账号");
+  $("instImportMethod").hidden = cleanProvider !== "codex";
+  if (cleanProvider !== "codex" && document.querySelector('[name="accountMethod"]:checked')?.value === "import") document.querySelector('[name="accountMethod"][value="oauth"]').checked = true;
+  const local = state.profiles.find((p) => p.provider === "codex" && p.isLocalDefault);
+  const localEl = $("instLocalSummary");
+  if (localEl) {
+    const showLocal = Boolean(local && cleanProvider === "codex");
+    localEl.hidden = !showLocal;
+    if (showLocal) {
+      const localParts = [accountTypeLabel(local), credentialSourceLabel(local)].filter((v, i, a) => v && a.indexOf(v) === i);
+      localEl.innerHTML = `<span class="inst-local-copy"><strong>${t("本机配置（只读）")}</strong>${localParts.length ? ` · ${escapeHtml(localParts.join(" · "))}` : ""}</span><button type="button" class="btn-secondary btn-xs" data-template-account="${escapeHtml(local.id)}">${t("以它为模板新建")}</button>`;
+    } else {
+      localEl.innerHTML = "";
+    }
   }
   const nameInput = $("instNameInput");
   if (nameInput) {
@@ -7756,19 +8302,22 @@ function renderInstanceManagerModal() {
     listEl.innerHTML = renderInstanceManagerListHtml(state.profiles, {
       provider: cleanProvider,
       probingKeys: state.probingProfileKeys,
+      hostName: state.hostName,
+      isRemoteRequest: state.isRemoteRequest,
     });
   }
 }
 
 function openInstanceManagerModal(provider = "") {
+  $("newAccountApiForm")?.remove();
+  $("engineConnectModal")?.close();
   const fallback = currentComposerProvider();
-  const resolved = (provider === "claude" || provider === "codex")
-    ? provider
-    : (fallback === "claude" ? "claude" : "codex");
+  const resolved = provider || fallback || "codex";
   state.instanceManagerProvider = resolved;
   closeCodexTokenImport();
   closeClaudeApiForm();
   renderInstanceLoginGuide(null);
+  if ($("instProbeStatus")) $("instProbeStatus").hidden = true;
   const modal = $("instanceManagerModal");
   if (modal && !modal.open) {
     modal.showModal();
@@ -7800,7 +8349,9 @@ function closeClaudeApiForm() {
   if (form) {
     form.hidden = true;
     delete form.dataset.profileId;
+    delete form.dataset.provider;
   }
+  if ($("instApiWireField")) $("instApiWireField").hidden = true;
   if ($("instClaudeApiStatus")) {
     $("instClaudeApiStatus").textContent = "";
     $("instClaudeApiStatus").classList.remove("is-error", "is-ok");
@@ -7808,49 +8359,90 @@ function closeClaudeApiForm() {
   if ($("instClaudeApiPresetHint")) $("instClaudeApiPresetHint").textContent = "";
 }
 
-function applyClaudeApiPresetFields(presetId) {
-  const preset = CLAUDE_API_PRESETS.find((item) => item.id === presetId) || CLAUDE_API_PRESETS[0];
+function apiPresetsForProvider(provider = "claude") {
+  return provider === "codex" ? CODEX_API_PRESETS : CLAUDE_API_PRESETS;
+}
+
+function applyClaudeApiPresetFields(presetId, provider = "") {
+  const activeProvider = provider || $("instClaudeApiForm")?.dataset.provider || "claude";
+  const presets = apiPresetsForProvider(activeProvider);
+  const preset = presets.find((item) => item.id === presetId) || presets[0];
   if (!preset) return;
   if ($("instClaudeApiBaseUrl")) $("instClaudeApiBaseUrl").value = preset.baseUrl || "";
   if ($("instClaudeApiModel")) $("instClaudeApiModel").value = preset.defaultModel || "";
+  if (activeProvider === "codex" && $("instCodexWireApi")) {
+    $("instCodexWireApi").value = preset.wireApi || "responses";
+  }
   if ($("instClaudeApiPresetHint")) $("instClaudeApiPresetHint").textContent = preset.hint || "";
 }
 
-function openClaudeApiForm(profileId) {
+function openClaudeApiForm(profileId, provider = "claude") {
+  $("newAccountApiForm")?.remove();
+  const cleanProvider = provider === "codex" ? "codex" : "claude";
   closeCodexTokenImport();
   closeClaudeApiForm();
   renderInstanceLoginGuide(null);
-  const profile = state.profiles.find((p) => p.provider === "claude" && p.id === profileId);
+  const profile = state.profiles.find((p) => p.provider === cleanProvider && p.id === profileId);
   const form = $("instClaudeApiForm");
   const presetSel = $("instClaudeApiPreset");
   if (!form || !profile || !presetSel) return;
-  if (!presetSel.options.length) {
-    presetSel.innerHTML = CLAUDE_API_PRESETS.map((item) => (
-      `<option value="${escapeHtml(item.id)}">${escapeHtml(item.label)}</option>`
-    )).join("");
-  }
-  const api = profile.apiConfig || {};
+  const presets = apiPresetsForProvider(cleanProvider);
+  presetSel.innerHTML = presets.map((item) => (
+    `<option value="${escapeHtml(item.id)}">${escapeHtml(item.label)}</option>`
+  )).join("");
+  const api = { ...apiTemplate(profile), ...(profile.apiConfig || {}) };
   const hasSavedKey = Boolean(api.hasApiKey);
   form.dataset.profileId = profileId;
+  form.dataset.provider = cleanProvider;
   form.hidden = false;
-  $("instClaudeApiTitle").textContent = `配置 Claude API · ${profile.label || profile.id}`;
-  if (api.configured) {
-    const matched = matchClaudeApiPreset(api.baseUrl || "");
+  $("instClaudeApiTitle").textContent = cleanProvider === "codex"
+    ? `配置 Codex API · ${profile.label || profile.id}`
+    : `配置 Claude API · ${profile.label || profile.id}`;
+  if ($("instApiConfigIntro")) {
+    $("instApiConfigIntro").innerHTML = cleanProvider === "codex"
+      ? "配置 OpenAI 官方 API Key，或填写 OpenRouter、DeepSeek、Kimi、智谱 GLM、阿里百炼、火山方舟、硅基流动与自定义 Codex 中转接口；仅写入该账号的原生 <code>auth.json</code> 与 <code>config.toml</code>，接口响应与界面均不回显密钥。"
+      : "配置 Anthropic 官方 API Key，或填写 DeepSeek、Kimi、智谱 GLM、MiniMax、阿里云百炼、火山方舟、硅基流动等 Anthropic 兼容接口；仅写入该账号的原生 <code>settings.json</code>，接口响应与界面均不回显密钥。";
+  }
+  if ($("instApiBaseUrlLabel")) {
+    $("instApiBaseUrlLabel").textContent = cleanProvider === "codex"
+      ? "Base URL（OpenAI 官方留空即可）"
+      : "Base URL（Anthropic 官方留空即可）";
+  }
+  if ($("instClaudeApiBaseUrl")) {
+    $("instClaudeApiBaseUrl").placeholder = cleanProvider === "codex"
+      ? "例如 https://openrouter.ai/api/v1 或 https://api.deepseek.com/v1"
+      : "例如 https://api.deepseek.com/anthropic";
+  }
+  if ($("instClaudeApiModel")) {
+    $("instClaudeApiModel").placeholder = cleanProvider === "codex"
+      ? "例如 gpt-5.3-codex / deepseek-chat / qwen3-coder-plus"
+      : "例如 deepseek-chat / glm-4.7 / kimi-k2.5";
+  }
+  if ($("instApiWireField")) {
+    $("instApiWireField").hidden = cleanProvider !== "codex";
+  }
+  if (api.configured || api.baseUrl || api.model) {
+    const matched = cleanProvider === "codex"
+      ? matchCodexApiPreset(api.baseUrl || "", api.wireApi || "")
+      : matchClaudeApiPreset(api.baseUrl || "");
     presetSel.value = matched;
     $("instClaudeApiBaseUrl").value = api.baseUrl || "";
     $("instClaudeApiModel").value = api.model || "";
-    const matchedMeta = CLAUDE_API_PRESETS.find((item) => item.id === matched);
+    if (cleanProvider === "codex" && $("instCodexWireApi")) {
+      $("instCodexWireApi").value = api.wireApi || "responses";
+    }
+    const matchedMeta = presets.find((item) => item.id === matched);
     $("instClaudeApiPresetHint").textContent = matchedMeta?.hint || "";
   } else {
-    presetSel.value = CLAUDE_API_PRESETS[0].id;
-    applyClaudeApiPresetFields(presetSel.value);
+    presetSel.value = presets[0].id;
+    applyClaudeApiPresetFields(presetSel.value, cleanProvider);
   }
   const keyInput = $("instClaudeApiKey");
   if (keyInput) {
     keyInput.value = "";
     keyInput.placeholder = hasSavedKey
       ? "已配置 API Key（留空保持不变，输入则覆盖）"
-      : "输入 API Key (sk-...)";
+      : "API Key";
   }
   const clearBtn = $("instClaudeApiClearBtn");
   if (clearBtn) clearBtn.hidden = !api.configured;
@@ -7865,20 +8457,27 @@ function openClaudeApiForm(profileId) {
 async function submitClaudeApiForm({ probeAfterSave = true } = {}) {
   const form = $("instClaudeApiForm");
   const profileId = form?.dataset.profileId;
+  const provider = form?.dataset.provider === "codex" ? "codex" : "claude";
+  const providerTitle = provider === "codex" ? "Codex" : "Claude";
   const keyInput = $("instClaudeApiKey");
   const baseInput = $("instClaudeApiBaseUrl");
   const modelInput = $("instClaudeApiModel");
+  const wireInput = $("instCodexWireApi");
   const statusEl = $("instClaudeApiStatus");
   const saveProbeBtn = $("instClaudeApiSaveProbeBtn");
   const saveOnlyBtn = $("instClaudeApiSaveOnlyBtn");
   const clearBtn = $("instClaudeApiClearBtn");
   if (!profileId || saveProbeBtn?.disabled) return;
 
-  const apiKey = String(keyInput?.value || "").trim();
-  if (keyInput) keyInput.value = "";
-  const baseUrl = String(baseInput?.value || "").trim();
+  let clean;
+  try { clean = normalizeApiInput(baseInput?.value, keyInput?.value); }
+  catch { statusEl.textContent = t("请输入有效的接口地址"); return; }
+  const { apiKey, baseUrl } = clean;
+  if (keyInput) keyInput.value = apiKey;
+  if (baseInput) baseInput.value = baseUrl;
   const model = String(modelInput?.value || "").trim();
-  const profile = state.profiles.find((p) => p.provider === "claude" && p.id === profileId);
+  const wireApi = provider === "codex" ? String(wireInput?.value || "responses").trim() : "";
+  const profile = state.profiles.find((p) => p.provider === provider && p.id === profileId);
   if (!apiKey && !profile?.apiConfig?.hasApiKey) {
     statusEl.textContent = "请输入 API Key";
     statusEl.classList.add("is-error");
@@ -7894,30 +8493,34 @@ async function submitClaudeApiForm({ probeAfterSave = true } = {}) {
   statusEl.textContent = probeAfterSave ? "正在保存 API 配置并测通…" : "正在保存 API 配置…";
 
   try {
-    const saveRes = await apiPostWithHotFallback("api/profile/login", {
-      provider: "claude",
+    const authorization = await authorizeProfileWrite(profile, "apikey");
+    if (authorization === null) return;
+    const saveRes = await apiPostWithHotFallback("./api/profile/login", {
+      provider,
       profileId,
       mode: "apikey",
       apiKey,
       baseUrl,
       model,
+      ...(wireApi ? { wireApi } : {}),
+      ...authorization,
     });
     applyProfileSnapshotPayload(saveRes);
-    if (currentComposerProvider() === "claude" && currentComposerProfileId() === profileId) {
-      void refreshModelsForProfile("claude", profileId);
+    if (currentComposerProvider() === provider && currentComposerProfileId() === profileId) {
+      void refreshModelsForProfile(provider, profileId);
     }
 
     if (!probeAfterSave) {
       if (form.dataset.profileId === profileId) closeClaudeApiForm();
-      showToastBanner("Claude API 配置已保存", {
+      showToastBanner(`${providerTitle} API 配置已保存`, {
         detail: saveRes?.endpointLabel ? `已接入 ${saveRes.endpointLabel}，点击「测通」即可验证连通性` : "",
       });
       return;
     }
 
-    statusEl.textContent = "API 配置已保存，正在调用 Claude CLI 测通…";
-    const probeRes = await apiPostWithHotFallback("api/profile/probe", {
-      provider: "claude",
+    statusEl.textContent = `API 配置已保存，正在调用 ${providerTitle} CLI 测通…`;
+    const probeRes = await apiPostWithHotFallback("./api/profile/probe", {
+      provider,
       profileId,
     });
     applyProfileSnapshotPayload(probeRes);
@@ -7929,11 +8532,12 @@ async function submitClaudeApiForm({ probeAfterSave = true } = {}) {
       const endpointText = saveRes?.endpointLabel || "API";
       const latencyText = entry.latencyMs ? `（${Math.round(entry.latencyMs)}ms）` : "";
       if (form.dataset.profileId === profileId) closeClaudeApiForm();
-      showToastBanner(`Claude API 已保存并测通 · ${endpointText}`, {
-        detail: latencyText ? `响应延迟 ${latencyText}` : "连接正常，可以直接新建会话使用",
+      setProfileProbeStatus("success", `${providerTitle} API 已保存并测通 · ${endpointText}${latencyText}`);
+      showToastBanner(`${providerTitle} API 已保存并测通 · ${endpointText}`, {
+        detail: latencyText ? `响应延迟 ${latencyText}` : "连接正常，可以直接新会话使用",
       });
     } else if (form.dataset.profileId === profileId) {
-      const errMsg = entry?.error || "CLI 测通未通过";
+      const errMsg = humanizeApiError();
       statusEl.textContent = `API 配置已保存，但测通失败：${errMsg}`;
       statusEl.classList.add("is-error");
       statusEl.classList.remove("is-ok");
@@ -7943,7 +8547,7 @@ async function submitClaudeApiForm({ probeAfterSave = true } = {}) {
     }
   } catch (error) {
     if (form.dataset.profileId === profileId) {
-      statusEl.textContent = formatActionError(error, "保存 Claude API 配置失败");
+      statusEl.textContent = humanizeApiError(error);
       statusEl.classList.add("is-error");
       statusEl.classList.remove("is-ok");
     }
@@ -7957,6 +8561,8 @@ async function submitClaudeApiForm({ probeAfterSave = true } = {}) {
 async function clearClaudeApiConfig() {
   const form = $("instClaudeApiForm");
   const profileId = form?.dataset.profileId;
+  const provider = form?.dataset.provider === "codex" ? "codex" : "claude";
+  const providerTitle = provider === "codex" ? "Codex" : "Claude";
   const statusEl = $("instClaudeApiStatus");
   const clearBtn = $("instClaudeApiClearBtn");
   if (!profileId || clearBtn?.disabled) return;
@@ -7964,17 +8570,20 @@ async function clearClaudeApiConfig() {
   statusEl.classList.remove("is-error", "is-ok");
   statusEl.textContent = "正在清除 API 配置…";
   try {
-    const res = await apiPostWithHotFallback("api/profile/login", {
-      provider: "claude",
+    const authorization = await authorizeProfileWrite(state.profiles.find((p) => p.provider === provider && p.id === profileId), "clear-apikey");
+    if (authorization === null) return;
+    const res = await apiPostWithHotFallback("./api/profile/login", {
+      provider,
       profileId,
+      ...authorization,
       mode: "clear-apikey",
     });
     applyProfileSnapshotPayload(res);
     if (form.dataset.profileId === profileId) closeClaudeApiForm();
-    if (currentComposerProvider() === "claude" && currentComposerProfileId() === profileId) {
-      void refreshModelsForProfile("claude", profileId);
+    if (currentComposerProvider() === provider && currentComposerProfileId() === profileId) {
+      void refreshModelsForProfile(provider, profileId);
     }
-    showToastBanner("已清除该实例的 Claude API 配置");
+    showToastBanner(`已清除该账号的 ${providerTitle} API 配置`);
   } catch (error) {
     if (form.dataset.profileId === profileId) {
       statusEl.textContent = formatActionError(error, "清除 API 配置失败");
@@ -7994,35 +8603,66 @@ function openCodexTokenImport(profileId) {
   if (!form || !profile) return;
   form.dataset.profileId = profileId;
   form.hidden = false;
-  $("instTokenImportTitle").textContent = `导入 Token · ${profile.label || profile.id}`;
+  for (const id of ["instImportEndpointChoice", "instImportModeChoice", "instImportDuplicateChoice", "instImportKeyringFix"]) $(id).hidden = true;
+  $("instTokenImportTitle").textContent = `${t("导入 auth.json")} · ${profile.label || profile.id}`;
   $("instTokenJsonInput")?.focus();
 }
 
-async function submitCodexTokenImport() {
+async function submitCodexTokenImport(duplicateAction = "") {
   const form = $("instTokenImportForm");
   const profileId = form?.dataset.profileId;
   const input = $("instTokenJsonInput");
   const status = $("instTokenImportStatus");
   const button = $("instTokenImportBtn");
   if (!profileId || !input?.value.trim() || button?.disabled) return;
-  let authJson = input.value;
-  input.value = "";
-  $("instTokenFileInput").value = "";
   button.disabled = true;
-  status.textContent = "正在导入凭证…";
+  status.textContent = t("正在导入凭证…");
   try {
-    const res = await apiPost("api/profile/login", { provider: "codex", profileId, mode: "token", authJson });
+    const profile = state.profiles.find((p) => p.provider === "codex" && p.id === profileId);
+    const authorization = await authorizeProfileWrite(profile, "token");
+    if (authorization === null) return;
+    const providerMode = $("instImportProviderMode")?.value || "";
+    const importMode = $("instImportMode")?.value || "";
+    const baseUrl = normalizeApiInput($("instImportBaseUrl")?.value || "").baseUrl;
+    if (providerMode === "custom" && !baseUrl) { status.textContent = t("请填写中转站接口地址"); return; }
+    const res = await apiPost("./api/profile/login", { provider: "codex", profileId, mode: "token", authJson: input.value, ...authorization, providerMode, importMode, baseUrl, duplicateAction });
     applyProfileSnapshotPayload(res);
+    if (res.imported !== true) {
+      if (res.needsEndpointChoice) {
+        $("instImportEndpointChoice").hidden = false;
+        status.textContent = t("请选择官方 Key 或中转站，并保留凭证重新提交");
+      } else if (res.needsImportModeChoice || res.needsImportMode) {
+        $("instImportModeChoice").hidden = false;
+        status.textContent = t("请选择 OAuth 或 API Key，再重新提交");
+      } else if (res.conflict === "local_same_account" || res.conflict === "managed_duplicate" || res.duplicateOf) {
+        const local = res.conflict === "local_same_account";
+        $("instImportDuplicateChoice").hidden = false;
+        $("instImportDuplicateChoice").innerHTML = local
+          ? `<p>${t("与本机账号相同，推荐重新登录独立副本")}</p><button type="button" data-import-relogin>${t("以同一账号重新登录独立副本")}</button><button type="button" data-import-duplicate-action="force_import">${t("确认继续导入")}</button>`
+          : `<p>${t("该账号已存在，请选择替换或仍作为新账号")}</p><button type="button" data-import-duplicate-action="replace">${t("替换已有账号")}</button><button type="button" data-import-duplicate-action="import_new">${t("仍作为新账号")}</button>`;
+        status.textContent = "";
+      } else status.textContent = t("凭证尚未导入，请检查选择后重新提交");
+      return;
+    }
+    if (res.status === "needs_reauth" || res.needsRelogin) {
+      input.value = "";
+      status.textContent = t("登录已过期，账号已保留，请重新登录");
+      $("instImportDuplicateChoice").hidden = false;
+      $("instImportDuplicateChoice").innerHTML = `<button type="button" data-login-profile="${escapeHtml(profileId)}" data-login-provider="codex">${t("重新登录")}</button>`;
+      await refreshProviders();
+      return;
+    }
     if (form.dataset.profileId === profileId) closeCodexTokenImport();
-    showToastBanner("Token 已导入", { detail: res.archivedId
-      ? "原始登录凭证已保存到「凭证收集箱」，可随时恢复"
-      : "可点击「刷新 Token」更新凭证，或点击「测通」检查连接" });
+    showToastBanner(t("Token 已导入"), { detail: t("替换前的凭证可在「凭证备份」中恢复") });
   } catch (error) {
-    if (form.dataset.profileId === profileId) status.textContent = formatActionError(error, "Token 导入失败，请重新选择文件或粘贴凭证");
-  } finally {
-    authJson = "";
-    button.disabled = false;
-  }
+    if (form.dataset.profileId === profileId) {
+      status.textContent = t("凭证导入失败，请检查凭证或重新登录");
+      if (/keyring|keychain|钥匙串/i.test(error?.message || "") || /keyring/i.test(error?.code || "")) {
+        $("instImportKeyringFix").hidden = false;
+        $("instImportKeyringFix").dataset.fixKeyring = profileId;
+      }
+    }
+  } finally { button.disabled = false; }
 }
 
 async function openCodexAuthInbox(profileId) {
@@ -8034,19 +8674,20 @@ async function openCodexAuthInbox(profileId) {
   if (!box || !profile) return;
   box.dataset.profileId = profileId;
   box.hidden = false;
-  $("instAuthInboxTitle").textContent = `凭证收集箱 · ${profile.label || profile.id}`;
+  $("instAuthInboxTitle").textContent = `凭证备份 · ${profile.label || profile.id}`;
   $("instAuthInboxStatus").textContent = "正在加载…";
   try {
-    const res = await apiGet(`api/profile/auth-inbox?provider=codex&profileId=${encodeURIComponent(profileId)}`);
+    const res = await apiGet(`./api/profile/auth-inbox?provider=codex&profileId=${encodeURIComponent(profileId)}`);
+    res.items = res.items || res.backups || [];
     if (box.hidden || box.dataset.profileId !== profileId) return;
     $("instAuthInboxList").innerHTML = res.items.length ? res.items.map((item) => `
       <div class="inst-auth-inbox-row">
         <span>${escapeHtml(item.label)}<br><small>${escapeHtml(new Date(item.savedAt).toLocaleString())}</small></span>
-        <button type="button" class="btn-secondary btn-xs" data-restore-codex-auth="${escapeHtml(item.id)}">恢复到该实例</button>
-      </div>`).join("") : '<p class="instance-mgr-intro">收集箱为空。替换登录凭证时会自动保存原始凭证。</p>';
+        <button type="button" class="btn-secondary btn-xs" data-restore-codex-auth="${escapeHtml(item.id)}">恢复到该账号</button>
+      </div>`).join("") : '<p class="instance-mgr-intro">凭证备份为空。替换登录凭证时会自动保存原始凭证。</p>';
     $("instAuthInboxStatus").textContent = "";
   } catch (error) {
-    if (box.dataset.profileId === profileId) $("instAuthInboxStatus").textContent = formatActionError(error, "加载收集箱失败");
+    if (box.dataset.profileId === profileId) $("instAuthInboxStatus").textContent = formatActionError(error, "加载凭证备份失败");
   }
 }
 
@@ -8056,11 +8697,13 @@ async function restoreCodexAuthFromInbox(button) {
   button.disabled = true;
   $("instAuthInboxStatus").textContent = "正在恢复凭证…";
   try {
-    const res = await apiPost("api/profile/login", {
-      provider: "codex", profileId, mode: "restore-token", archiveId: button.dataset.restoreCodexAuth,
+    const authorization = await authorizeProfileWrite(state.profiles.find((p) => p.provider === "codex" && p.id === profileId), "restore-token");
+    if (authorization === null) return;
+    const res = await apiPost("./api/profile/login", {
+      ...authorization, provider: "codex", profileId, mode: "restore-token", archiveId: button.dataset.restoreCodexAuth,
     });
     applyProfileSnapshotPayload(res);
-    showToastBanner("登录凭证已恢复", { detail: res.archivedId ? "替换前的凭证也已保存到收集箱" : "可点击「测通」检查连接" });
+    showToastBanner("登录凭证已恢复", { detail: res.archivedId ? "替换前的凭证也已保存到凭证备份" : "可点击「测通」检查连接" });
     if ($("instAuthInbox").dataset.profileId === profileId) await openCodexAuthInbox(profileId);
   } catch (error) {
     if ($("instAuthInbox").dataset.profileId === profileId) $("instAuthInboxStatus").textContent = formatActionError(error, "恢复凭证失败");
@@ -8074,8 +8717,10 @@ async function refreshCodexToken(button) {
   button.disabled = true;
   button.textContent = "刷新中…";
   try {
-    const res = await apiPost("api/profile/login", {
-      provider: "codex", profileId: button.dataset.refreshCodexToken, mode: "refresh",
+    const authorization = await authorizeProfileWrite(state.profiles.find((p) => p.provider === "codex" && p.id === button.dataset.refreshCodexToken), "refresh");
+    if (authorization === null) return;
+    const res = await apiPost("./api/profile/login", {
+      ...authorization, provider: "codex", profileId: button.dataset.refreshCodexToken, mode: "refresh",
     });
     applyProfileSnapshotPayload(res);
     showToastBanner("Token 已刷新");
@@ -8091,15 +8736,33 @@ async function triggerProfileLogin({ provider = "", profileId = "", mode = "" } 
   const cleanProvider = String(provider || "").trim().toLowerCase();
   const cleanProfileId = String(profileId || "").trim();
   if (!cleanProvider || !cleanProfileId) return;
-  const resolvedMode = mode || (cleanProvider === "codex" ? "oauth" : "embedded");
+  const remote = isRemoteHost(state);
+  if (remote && cleanProvider !== "codex") { showToastBanner(t("请在电脑上完成这一步")); return; }
+  const resolvedMode = remote ? "device" : mode || (cleanProvider === "codex" ? "oauth" : "embedded");
+  if (instanceLoginActive) return;
+  if (!$("instanceManagerModal").open) openInstanceManagerModal(cleanProvider);
+  const generation = instanceLoginGeneration;
+  instanceLoginActive = true;
   try {
-    setComposerStatus("pending", `正在为 ${cleanProfileId} 发起登录…`);
-    const res = await apiPostWithHotFallback("api/profile/login", {
+    const profile = state.profiles.find((p) => p.provider === cleanProvider && p.id === cleanProfileId);
+    const authorization = await authorizeProfileWrite(profile, resolvedMode);
+    if (authorization === null) { instanceLoginActive = false; return; }
+    if (generation !== instanceLoginGeneration || !$("instanceManagerModal").open) return;
+    const baseline = await apiGet(`./api/profiles/${cleanProvider}/${encodeURIComponent(cleanProfileId)}/auth-status`).catch(() => ({}));
+    if (generation !== instanceLoginGeneration || !$("instanceManagerModal").open) return;
+    setComposerStatus("pending", t("正在发起登录…"));
+    const res = await apiPostWithHotFallback("./api/profile/login", {
       provider: cleanProvider,
       profileId: cleanProfileId,
       mode: resolvedMode,
-      openOnHost: true,
+      openOnHost: !remote,
+      ...authorization,
     });
+    if (generation !== instanceLoginGeneration || !$("instanceManagerModal").open) {
+      if (res?.terminalSessionId) void apiRequest(`./api/terminals/${encodeURIComponent(res.terminalSessionId)}`, { method: "DELETE" }).catch(() => {});
+      return;
+    }
+    instanceAuthPoller.start(cleanProvider, cleanProfileId, baseline);
     if (res?.mode === "embedded" && res?.terminalSessionId) {
       renderInstanceLoginGuide({
         provider: cleanProvider,
@@ -8119,21 +8782,21 @@ async function triggerProfileLogin({ provider = "", profileId = "", mode = "" } 
         profileId: cleanProfileId,
         authUrl: res.authUrl,
         loginCommand: res.loginCommand || "",
-        title: res.openedBrowser ? "已在浏览器打开独立实例 OAuth 登录页" : "已生成独立实例 OAuth 登录链接",
+        title: res.openedBrowser ? "已在浏览器打开独立账号 OAuth 登录页" : "已生成独立账号 OAuth 登录链接",
         detail: "在浏览器完成授权后，RemoDeck 会自动接管并在后台保持在线；授权后即可关闭浏览器窗口。",
       });
       showToastBanner(
         res.openedBrowser ? "已打开独立登录页" : "已生成独立登录链接",
         { detail: "完成账号登录后将自动同步接管状态，之后无需保留浏览器或桌面客户端" },
       );
-      setComposerStatus("success", "已发起独立实例登录，请在浏览器完成授权", { autoClearMs: 4200 });
+      setComposerStatus("success", "已发起独立账号登录，请在浏览器完成授权", { autoClearMs: 4200 });
     } else if (res?.mode === "app") {
       renderInstanceLoginGuide({
         provider: cleanProvider,
         profileId: cleanProfileId,
         loginCommand: res.loginCommand || "",
         title: "已以独立隔离目录启动 Codex 桌面端",
-        detail: "完成登录或配置后可直接关闭桌面端窗口，RemoDeck 会在后台持续控制该实例。",
+        detail: "完成登录或配置后可直接关闭桌面端窗口，RemoDeck 会在后台持续控制该账号。",
       });
       showToastBanner("已拉起独立 Codex 客户端", {
         detail: "登录或操作完成后可随时关闭客户端窗口",
@@ -8157,31 +8820,32 @@ async function triggerProfileLogin({ provider = "", profileId = "", mode = "" } 
       setComposerStatus("success", "已准备好独立终端登录引导", { autoClearMs: 3500 });
     }
   } catch (error) {
+    if (generation !== instanceLoginGeneration) return;
+    instanceLoginActive = false;
+    instanceAuthPoller.stop();
     const errMsg = formatActionError(error, "发起登录失败");
     setComposerStatus("error", `发起登录失败：${errMsg}`);
     showToastBanner("发起登录失败", { detail: errMsg, error: true });
   }
 }
 
-async function handleCreateManagedProfile({ loginImmediately = true } = {}) {
+async function handleCreateManagedProfile({ loginImmediately = true, openApiConfig = false } = {}) {
   const provider = state.instanceManagerProvider === "claude" ? "claude" : "codex";
   const nameInput = $("instNameInput");
   const homeInput = $("instCustomHomeInput");
   const name = String(nameInput?.value || "").trim();
   const customHome = String(homeInput?.value || "").trim();
-  if (!name) {
-    nameInput?.focus();
-    showToastBanner("请填写实例名称", { error: true });
-    return;
-  }
+  if (openApiConfig) { openNewAccountApi(provider); return; }
   const createBtn = $("instCreateAndLoginBtn");
+  const createWithApiBtn = $("instCreateWithApiBtn");
   const createOnlyBtn = $("instCreateOnlyBtn");
   if (createBtn) createBtn.disabled = true;
+  if (createWithApiBtn) createWithApiBtn.disabled = true;
   if (createOnlyBtn) createOnlyBtn.disabled = true;
   try {
-    const res = await apiPostWithHotFallback("api/profile/create", {
+    const res = await apiPostWithHotFallback("./api/profile/create", {
       provider,
-      name,
+      name: name || `${provider} ${state.profiles.filter((p) => p.provider === provider).length + 1}`,
       customHome,
     });
     applyProfileSnapshotPayload(res);
@@ -8191,8 +8855,8 @@ async function handleCreateManagedProfile({ loginImmediately = true } = {}) {
       $("newProfileSelect").value = res.created.id;
       syncNewProfileSelect();
     }
-    showToastBanner(`已创建多开实例「${res?.created?.name || name}」`, {
-      detail: loginImmediately ? "正在启动独立登录流程…" : "可随时点击「去登录」绑定账号",
+    showToastBanner(`已创建多开账号「${res?.created?.name || name}」`, {
+      detail: loginImmediately ? "正在启动独立登录流程…" : "可随时点击「去登录」或「配置 API」绑定账号",
     });
     if (loginImmediately && res?.created?.id) {
       await triggerProfileLogin({
@@ -8202,10 +8866,11 @@ async function handleCreateManagedProfile({ loginImmediately = true } = {}) {
       });
     }
   } catch (error) {
-    const errMsg = formatActionError(error, "创建实例失败");
-    showToastBanner("创建多开实例失败", { detail: errMsg, error: true });
+    const errMsg = formatActionError(error, "创建账号失败");
+    showToastBanner("创建多开账号失败", { detail: errMsg, error: true });
   } finally {
     if (createBtn) createBtn.disabled = false;
+    if (createWithApiBtn) createWithApiBtn.disabled = false;
     if (createOnlyBtn) createOnlyBtn.disabled = false;
   }
 }
@@ -8213,12 +8878,12 @@ async function handleCreateManagedProfile({ loginImmediately = true } = {}) {
 async function handleDeleteManagedProfile({ provider = "", profileId = "" } = {}) {
   if (!provider || !profileId) return;
   try {
-    const res = await apiPostWithHotFallback("api/profile/delete", { provider, profileId });
+    const res = await apiPostWithHotFallback("./api/profile/delete", { provider, profileId });
     applyProfileSnapshotPayload(res);
-    showToastBanner("已移除托管多开实例", { detail: "本地目录中的历史会话文件已保留" });
+    showToastBanner("已移除托管多开账号", { detail: "本地目录中的历史会话文件已保留" });
   } catch (error) {
-    const errMsg = formatActionError(error, "移除实例失败");
-    showToastBanner("移除实例失败", { detail: errMsg, error: true });
+    const errMsg = formatActionError(error, "移除账号失败");
+    showToastBanner("移除账号失败", { detail: errMsg, error: true });
   }
 }
 
@@ -8381,7 +9046,7 @@ function connectEvents() {
   }
   syncConnectionDots("connecting");
   if (isDemoMode()) {
-    import("./demo-fixtures.js").then(({ createDemoEventSource }) => {
+    import("./demo-fixtures.js?v=20261210wave2j").then(({ createDemoEventSource }) => {
       const demoEs = createDemoEventSource();
       bindEventSourceListeners(demoEs);
     });
@@ -8522,6 +9187,18 @@ function bindEventSourceListeners(es) {
     } catch {}
   });
 
+  es.addEventListener("web_bridge_status", (ev) => {
+    try {
+      const snap = JSON.parse(ev.data || "{}");
+      state.webBridgeStatus = { ...(state.webBridgeStatus || {}), ...snap };
+      clearStaleWebBridgeWarning(state.webBridgeStatus);
+      void refreshProviders().catch(() => {});
+      if (isSettingsBridgeOpen()) {
+        renderMcpBridgeModal();
+      }
+    } catch {}
+  });
+
   es.addEventListener("host_offline", () => {
     state.sseConnected = false;
     syncConnectionDots("error");
@@ -8564,6 +9241,7 @@ function bindEventSourceListeners(es) {
 
   const markThreadLiveCompleted = (threadId, status, summary = "") => {
     if (!threadId) return;
+    if (status === "completed") usageTracker.funnel("first_reply_ok");
     state.liveActivityByThread.delete(threadId);
     const isVisibleActive = threadId === state.activeThreadId && !state.boardOpen && document.visibilityState !== "hidden";
     if (isVisibleActive) {
@@ -8718,47 +9396,7 @@ function bindEventSourceListeners(es) {
   es.addEventListener("settings_updated", (ev) => {
     try {
       const { settings } = JSON.parse(ev.data || "{}");
-      if (!settings || typeof settings !== "object") return;
-      const titleEl = $("agentAutoTitleToggle");
-      if (titleEl && Object.hasOwn(settings, "agentAutoTitle")) {
-        titleEl.checked = settings.agentAutoTitle !== false;
-      }
-      const cliEl = $("autoUpdateCliToggle");
-      if (cliEl && Object.hasOwn(settings, "autoUpdateCli")) {
-        cliEl.checked = settings.autoUpdateCli !== false;
-      }
-      const compactEl = $("agyAutoCompactToggle");
-      if (compactEl && Object.hasOwn(settings, "agyAutoCompact")) {
-        compactEl.checked = settings.agyAutoCompact !== false;
-      }
-      const retry401El = $("agyAutoRetryAuth401Toggle");
-      if (retry401El && Object.hasOwn(settings, "agyAutoRetryAuth401")) {
-        retry401El.checked = settings.agyAutoRetryAuth401 !== false;
-      }
-      const sharedMemEl = $("sharedMemoryToggle");
-      if (sharedMemEl && Object.hasOwn(settings, "sharedMemoryEnabled")) {
-        sharedMemEl.checked = settings.sharedMemoryEnabled !== false;
-      }
-      if (Object.hasOwn(settings, "localUsageTracking")) {
-        state.localUsageTracking = settings.localUsageTracking !== false;
-        const usageToggle = $("localUsageTrackingToggle");
-        if (usageToggle) usageToggle.checked = state.localUsageTracking;
-      }
-      if (Array.isArray(settings.hiddenProviderTabs)) {
-        applySyncedHiddenProviderTabs(settings.hiddenProviderTabs);
-      }
-      const compactTokensEl = $("agyAutoCompactTokensSelect");
-      if (compactTokensEl) {
-        if (settings.agyAutoCompactTokens) {
-          const value = String(settings.agyAutoCompactTokens);
-          if (![...compactTokensEl.options].some((opt) => opt.value === value)) {
-            compactTokensEl.append(new Option(`${Math.round(Number(value) / 1000)}K`, value));
-          }
-          compactTokensEl.value = value;
-        }
-        compactTokensEl.disabled = settings.agyAutoCompact === false;
-      }
-      updateSettingsTabBadge();
+      applySettingsToControls(settings);
     } catch {}
   });
 
@@ -8827,14 +9465,20 @@ function bindEventSourceListeners(es) {
     try {
       const data = JSON.parse(ev.data || "{}");
       if (data?.success) {
-        renderInstanceLoginGuide(null);
         renderInstanceManagerModal();
-        showToastBanner("实例已完成登录并由后台接管", {
-          detail: `${providerDisplayName(data.provider)} · ${data.profileId} 现可关闭外部窗口直接使用`,
+        showToastBanner(t("账号已完成登录并由后台接管"), {
+          detail: providerDisplayName(data.provider),
         });
       } else if (data?.error) {
-        showToastBanner("实例登录未完成", { detail: String(data.error), error: true });
+        showToastBanner("账号登录未完成", { detail: String(data.error), error: true });
       }
+    } catch {}
+  });
+
+  es.addEventListener("assistant_notice", (ev) => {
+    try {
+      const notice = JSON.parse(ev.data || "{}");
+      if (notice?.id) spriteController.handleAssistantNotice?.(notice);
     } catch {}
   });
 
@@ -8862,10 +9506,25 @@ function bindEventSourceListeners(es) {
           });
         }
       } else if (method === "item/agentMessage/delta" || method === "codex/event/agent_message_content_delta") {
-        updateThreadLiveTracker(evt.threadId, { status: "running", isStreamingText: true });
-      } else if (method === "error" && evt.profileId && isCodexOfficialClientErrorText(params?.error)) {
-        state.codexExecSuggestedProfiles.add(evt.profileId);
-        if (evt.threadId === state.activeThreadId) renderCodexCompatBanner();
+        updateThreadLiveTracker(evt.threadId, {
+          status: "running",
+          phase: "生成回复",
+          text: "",
+          isStreamingText: true,
+        });
+      } else if (method === "item/reasoning/summaryTextDelta") {
+        updateThreadLiveTracker(evt.threadId, {
+          status: "running",
+          phase: "思考中",
+          text: "",
+          isStreamingText: false,
+        });
+      } else if (method === "error") {
+        updateThreadLiveTracker(evt.threadId, { ...codexErrorActivity(params), isStreamingText: false });
+        if (evt.profileId && isCodexOfficialClientErrorText(params?.error)) {
+          state.codexExecSuggestedProfiles.add(evt.profileId);
+          if (evt.threadId === state.activeThreadId) renderCodexCompatBanner();
+        }
       } else if (method === "turn/completed") {
         const recoverableCodexErr = params?.turn?.status === "failed" && isRecoverableToolErrorText(params?.turn?.error);
         markThreadLiveCompleted(
@@ -8963,6 +9622,13 @@ function bindEventSourceListeners(es) {
     }
 
     if (evt.threadId === state.activeThreadId) {
+      if (evt.errorMeta && !evt.params?.willRetry) {
+        const meta = evt.errorMeta;
+        const turnId = evt.params?.turn?.id || evt.params?.turnId;
+        const turn = state.activeThread?.turns?.find((item) => item.id === turnId) || state.activeThread?.turns?.at(-1);
+        if (turn) turn.errorMeta = meta;
+        showInlineRepair(meta, { text: lastTurnUserText(turn) });
+      }
       if (evt.type === "codex_notification") {
         const { method, params } = evt;
         if (method === "turn/started") {
@@ -9004,6 +9670,16 @@ function bindEventSourceListeners(es) {
           }
         } else if (method === "item/agentMessage/delta" || method === "codex/event/agent_message_content_delta") {
           clearComposerStatus();
+          const wasRetryOrError = state.liveActivity?.phase === "等待重试"
+            || state.liveActivity?.phase === "执行出错"
+            || state.liveActivity?.status === "error";
+          if (wasRetryOrError) {
+            state.liveActivity = mergeLiveActivity(state.liveActivity, {
+              status: "running",
+              phase: "生成回复",
+              text: "",
+            });
+          }
           const deltaTurnId = String(params?.turnId || params?.msg?.turn_id || "").trim();
           if (deltaTurnId && state.streamingTurnId && deltaTurnId !== state.streamingTurnId) {
             state.streamingText = "";
@@ -9012,15 +9688,33 @@ function bindEventSourceListeners(es) {
           if (deltaTurnId) state.streamingTurnId = deltaTurnId;
           const wasEmpty = !state.streamingText;
           state.streamingText += String(params?.delta || params?.msg?.delta || "");
-          if (wasEmpty) {
+          if (wasEmpty || wasRetryOrError) {
             renderLiveBanner();
+            syncLiveTurnFrontier();
+          }
+          if (wasEmpty) {
             renderActiveMessages();
           } else renderStreamingTurn();
         } else if (method === "item/reasoning/summaryTextDelta") {
           clearComposerStatus();
+          const wasRetryOrError = state.liveActivity?.phase === "等待重试"
+            || state.liveActivity?.phase === "执行出错"
+            || state.liveActivity?.status === "error";
+          if (wasRetryOrError) {
+            state.liveActivity = mergeLiveActivity(state.liveActivity, {
+              status: "running",
+              phase: "思考中",
+              text: "",
+            });
+            renderLiveBanner();
+          }
           state.streamingThought += String(params?.delta || "");
           syncLiveTurnFrontier();
         } else if (method === "error") {
+          const activity = codexErrorActivity(params);
+          state.liveActivity = mergeLiveActivity(state.liveActivity, activity);
+          renderLiveBanner();
+          syncLiveTurnFrontier();
           if (evt.profileId && isCodexOfficialClientErrorText(params?.error)) {
             state.codexExecSuggestedProfiles.add(evt.profileId);
             renderCodexCompatBanner();
@@ -9413,11 +10107,7 @@ function updateSettingsTabBadge() {
     "autoCheckUpdateToggle",
     "autoUpdateToggle",
     "autoUpdateDesktopToggle",
-    "agentAutoTitleToggle",
     "autoUpdateCliToggle",
-    "agyAutoCompactToggle",
-    "agyAutoRetryAuth401Toggle",
-    "sharedMemoryToggle",
   ];
   const els = ids.map((id) => $(id)).filter(Boolean);
   if (!els.length) {
@@ -10087,7 +10777,7 @@ function renderAutomationsModal(snapshot = state.automationsSnapshot) {
       ? `${task.model}${task.reasoningEffort ? ` (${task.reasoningEffort})` : ""}`
       : "默认模型";
     const profileMetaHtml = task.source === "agent-control" && task.profileLabel && task.profileId !== "default" && task.profileLabel !== task.provider
-      ? `<span>实例：${escapeHtml(task.profileLabel)}</span>`
+      ? `<span>账号：${escapeHtml(task.profileLabel)}</span>`
       : "";
     const modelMetaHtml = `<span>模型：${escapeHtml(modelLabel)}</span>`;
     const threadBtn = task.lastThreadId
@@ -10264,6 +10954,252 @@ async function renderCliVersionsInModal(cliStatus = null) {
   }).join("");
 }
 
+function applySettingsToControls(settings) {
+  if (!settings || typeof settings !== "object") return;
+  const titleEl = $("agentAutoTitleToggle");
+  if (titleEl && Object.hasOwn(settings, "agentAutoTitle")) {
+    titleEl.checked = settings.agentAutoTitle !== false;
+  }
+  const cliEl = $("autoUpdateCliToggle");
+  if (cliEl && Object.hasOwn(settings, "autoUpdateCli")) {
+    cliEl.checked = settings.autoUpdateCli !== false;
+  }
+  const compactEl = $("agyAutoCompactToggle");
+  if (compactEl && Object.hasOwn(settings, "agyAutoCompact")) {
+    compactEl.checked = settings.agyAutoCompact !== false;
+  }
+  const retry401El = $("agyAutoRetryAuth401Toggle");
+  if (retry401El && Object.hasOwn(settings, "agyAutoRetryAuth401")) {
+    retry401El.checked = settings.agyAutoRetryAuth401 !== false;
+  }
+  const sharedMemEl = $("sharedMemoryToggle");
+  if (sharedMemEl && Object.hasOwn(settings, "sharedMemoryEnabled")) {
+    sharedMemEl.checked = settings.sharedMemoryEnabled !== false;
+  }
+  if (Object.hasOwn(settings, "computerUseEnabled")) {
+    state.computerUseEnabled = Boolean(settings.computerUseEnabled);
+    const cuMainEl = $("computerUseToggle");
+    if (cuMainEl) cuMainEl.checked = state.computerUseEnabled;
+    renderComputerUseGuideBox();
+  }
+  if (Object.hasOwn(settings, "computerUseAcpMcp")) {
+    state.computerUseAcpMcp = Boolean(settings.computerUseAcpMcp);
+    const cuAcpEl = $("computerUseAcpMcpToggle");
+    if (cuAcpEl) cuAcpEl.checked = state.computerUseAcpMcp;
+  }
+  if (Object.hasOwn(settings, "localUsageTracking")) {
+    state.localUsageTracking = settings.localUsageTracking !== false;
+    const usageToggle = $("localUsageTrackingToggle");
+    if (usageToggle) usageToggle.checked = state.localUsageTracking;
+    const settingsUsageToggle = $("settingsLocalUsageTrackingToggle");
+    if (settingsUsageToggle) settingsUsageToggle.checked = state.localUsageTracking;
+  }
+  if (Array.isArray(settings.hiddenProviderTabs)) {
+    applySyncedHiddenProviderTabs(settings.hiddenProviderTabs);
+  }
+  const compactTokensEl = $("agyAutoCompactTokensSelect");
+  if (compactTokensEl) {
+    if (settings.agyAutoCompactTokens) {
+      const value = String(settings.agyAutoCompactTokens);
+      if (![...compactTokensEl.options].some((opt) => opt.value === value)) {
+        compactTokensEl.append(new Option(`${Math.round(Number(value) / 1000)}K`, value));
+      }
+      compactTokensEl.value = value;
+    }
+    compactTokensEl.disabled = settings.agyAutoCompact === false;
+  }
+  updateSettingsTabBadge();
+}
+
+function isSettingsBridgeOpen() {
+  return Boolean($("settingsModal")?.open && state.settingsModalTab === "bridge");
+}
+
+function isLocalWebBridgePage() {
+  return ["127.0.0.1", "localhost"].includes(window.location.hostname)
+    && ["/", "/index.html"].includes(window.location.pathname);
+}
+
+function isWebBridgeExtensionConnected(wb) {
+  return Boolean(wb?.extensionConnected ?? wb?.connected);
+}
+
+function clearStaleWebBridgeWarning(wb) {
+  if ((wb?.connected || wb?.extensionConnected) && !state.webBridgePairing && state.webBridgePairFeedback?.tone === "warning") {
+    state.webBridgePairFeedback = null;
+  }
+}
+
+function setWebBridgePairFeedback(tone, text) {
+  state.webBridgePairFeedback = { tone, text };
+  renderMcpBridgeModal();
+}
+
+function stopWebBridgePairing() {
+  clearTimeout(state.webBridgePairTimer);
+  state.webBridgePairTimer = null;
+  state.webBridgePairing = null;
+}
+
+function finishWebBridgePairing(tone, text) {
+  stopWebBridgePairing();
+  setWebBridgePairFeedback(tone, text);
+}
+
+async function pollWebBridgeConnection(pairing, deadline, intervalMs) {
+  if (state.webBridgePairing !== pairing || !$("settingsModal")?.open) return;
+  const wb = await apiGet("api/web-bridge/status?reveal=1").catch(() => null);
+  if (state.webBridgePairing !== pairing) return;
+  if (wb) state.webBridgeStatus = wb;
+  if (isWebBridgeExtensionConnected(wb)) {
+    finishWebBridgePairing("success", pairing.automatic
+      ? "Chrome 扩展已自动配对连接！可关闭此标签页返回 RemoDeck 桌面端使用网页 AI 额度。"
+      : "Chrome 扩展已配对并连接成功");
+    void refreshProviders().catch(() => {});
+    return;
+  }
+  if (Date.now() >= deadline) {
+    finishWebBridgePairing("warning", "尚未确认扩展回连，请确认扩展已启用并刷新重试；可在 chrome://extensions 检查扩展状态。");
+    return;
+  }
+  state.webBridgePairTimer = setTimeout(() => void pollWebBridgeConnection(pairing, deadline, intervalMs), intervalMs);
+}
+
+function sendWebBridgePair(pairing) {
+  const wb = state.webBridgeStatus;
+  if (!wb?.token) {
+    finishWebBridgePairing("error", "仅限本机控制台执行一键配对");
+    return;
+  }
+  pairing.awaitingReply = true;
+  state.webBridgePairTimer = setTimeout(() => {
+    finishWebBridgePairing("warning", "扩展配对响应超时，请确认扩展已启用并刷新重试。");
+  }, 3000);
+  window.postMessage({
+    source: "remodeck-console",
+    type: "REMODECK_BRIDGE_PAIR",
+    port: wb.port || 43310,
+    token: wb.token,
+  }, window.location.origin);
+}
+
+async function connectWebBridgeExtension(pairing) {
+  if (state.webBridgePairing !== pairing) return;
+  if (state.webBridgeExtensionDetected) {
+    sendWebBridgePair(pairing);
+    return;
+  }
+  try {
+    await apiPost("api/web-bridge/open-pair-browser", { mode: "pair" });
+    if (state.webBridgePairing !== pairing) return;
+    setWebBridgePairFeedback("pending", "当前窗口无法直连浏览器扩展，已在浏览器打开自动配对页，正在等待扩展回连…");
+    void pollWebBridgeConnection(pairing, Date.now() + 15000, 1000);
+  } catch (err) {
+    if (state.webBridgePairing === pairing) finishWebBridgePairing("error", `打开配对浏览器失败：${formatActionError(err)}`);
+  }
+}
+
+function pairWebBridgeExtension() {
+  stopWebBridgePairing();
+  if (!state.webBridgeStatus?.token) {
+    setWebBridgePairFeedback("error", "仅限本机控制台执行一键配对");
+    return;
+  }
+  const pairing = { automatic: false, awaitingReply: false };
+  state.webBridgePairing = pairing;
+  setWebBridgePairFeedback("pending", "正在检测并连接 Chrome 扩展…");
+  if (!state.webBridgeExtensionDetected && isLocalWebBridgePage()) {
+    window.postMessage({ source: "remodeck-console", type: "REMODECK_BRIDGE_PING" }, window.location.origin);
+    state.webBridgePairTimer = setTimeout(() => void connectWebBridgeExtension(pairing), 350);
+  } else {
+    void connectWebBridgeExtension(pairing);
+  }
+}
+
+function consumeWebBridgeAutoPairParam() {
+  const url = new URL(window.location.href);
+  if (url.searchParams.get("web_bridge_autopair") !== "1") return false;
+  url.searchParams.delete("web_bridge_autopair");
+  history.replaceState(history.state, "", url);
+  return isLocalWebBridgePage();
+}
+
+function startWebBridgeAutoPair() {
+  stopWebBridgePairing();
+  void openSettingsModal({ tab: "bridge" });
+  const pairing = { automatic: true, awaitingReply: false };
+  state.webBridgePairing = pairing;
+  setWebBridgePairFeedback("pending", "正在自动检测并连接 Chrome 扩展…");
+  const deadline = Date.now() + 3000;
+  const detect = async () => {
+    if (state.webBridgePairing !== pairing) return;
+    if (state.webBridgeExtensionDetected) {
+      try {
+        const wb = await apiGet("api/web-bridge/status?reveal=1");
+        if (state.webBridgePairing !== pairing) return;
+        state.webBridgeStatus = wb;
+        sendWebBridgePair(pairing);
+      } catch (err) {
+        if (state.webBridgePairing === pairing) finishWebBridgePairing("error", `读取配对配置失败：${formatActionError(err)}`);
+      }
+      return;
+    }
+    if (Date.now() >= deadline) {
+      finishWebBridgePairing("warning", "未检测到 Chrome 扩展，请到 chrome://extensions 检查扩展是否启用，然后刷新重试。");
+      return;
+    }
+    window.postMessage({ source: "remodeck-console", type: "REMODECK_BRIDGE_PING" }, window.location.origin);
+    state.webBridgePairTimer = setTimeout(() => void detect(), 250);
+  };
+  void detect();
+}
+
+function syncSettingsModalTabs() {
+  const modal = $("settingsModal");
+  if (!modal) return;
+  const validTabs = ["general", "engine", "memory", "bridge"];
+  const activeTab = validTabs.includes(state.settingsModalTab)
+    ? state.settingsModalTab
+    : "general";
+  state.settingsModalTab = activeTab;
+  for (const btn of modal.querySelectorAll("[data-settings-tab]")) {
+    const isAct = btn.getAttribute("data-settings-tab") === activeTab;
+    btn.classList.toggle("is-active", isAct);
+    btn.setAttribute("aria-selected", isAct ? "true" : "false");
+  }
+  for (const panel of modal.querySelectorAll("[data-settings-panel]")) {
+    panel.hidden = panel.getAttribute("data-settings-panel") !== activeTab;
+  }
+}
+
+async function openSettingsModal({ tab = "" } = {}) {
+  setTopbarMenuOpen(false);
+  setComposerConfigOpen(false);
+  setSidebarOpen(false);
+  const modal = $("settingsModal");
+  if (!modal) return;
+  if (["general", "engine", "memory", "bridge"].includes(tab)) {
+    state.settingsModalTab = tab;
+  }
+  syncSettingsModalTabs();
+  const settingsUsageToggle = $("settingsLocalUsageTrackingToggle");
+  if (settingsUsageToggle) {
+    settingsUsageToggle.checked = state.localUsageTracking !== false;
+  }
+  if (!modal.open) modal.showModal();
+  try {
+    await Promise.all([
+      apiGet("api/settings").then((res) => {
+        applySettingsToControls(res?.settings);
+      }).catch(() => {}),
+      loadMemoryAndSkillSettings(),
+      state.settingsModalTab === "bridge" ? refreshMcpBridgeModal() : Promise.resolve(),
+    ]);
+  } catch {
+    // Keep existing modal content when load is transiently unavailable.
+  }
+}
+
 async function openUpdateModal() {
   setTopbarMenuOpen(false);
   setComposerConfigOpen(false);
@@ -10280,42 +11216,9 @@ async function openUpdateModal() {
     await Promise.all([
       refreshUpdateStatus(),
       apiGet("api/settings").then((res) => {
-        const titleEl = $("agentAutoTitleToggle");
-        if (titleEl && res?.settings) {
-          titleEl.checked = res.settings.agentAutoTitle !== false;
-        }
-        const cliEl = $("autoUpdateCliToggle");
-        if (cliEl && res?.settings) {
-          cliEl.checked = res.settings.autoUpdateCli !== false;
-        }
-        const compactEl = $("agyAutoCompactToggle");
-        if (compactEl && res?.settings) {
-          compactEl.checked = res.settings.agyAutoCompact !== false;
-        }
-        const retry401El = $("agyAutoRetryAuth401Toggle");
-        if (retry401El && res?.settings) {
-          retry401El.checked = res.settings.agyAutoRetryAuth401 !== false;
-        }
-        const sharedMemEl = $("sharedMemoryToggle");
-        if (sharedMemEl && res?.settings) {
-          sharedMemEl.checked = res.settings.sharedMemoryEnabled !== false;
-        }
-        if (Array.isArray(res?.settings?.hiddenProviderTabs)) {
-          applySyncedHiddenProviderTabs(res.settings.hiddenProviderTabs);
-        }
-        const compactTokensEl = $("agyAutoCompactTokensSelect");
-        if (compactTokensEl && res?.settings?.agyAutoCompactTokens) {
-          const value = String(res.settings.agyAutoCompactTokens);
-          if (![...compactTokensEl.options].some((opt) => opt.value === value)) {
-            compactTokensEl.append(new Option(`${Math.round(Number(value) / 1000)}K`, value));
-          }
-          compactTokensEl.value = value;
-          compactTokensEl.disabled = res.settings.agyAutoCompact === false;
-        }
-        updateSettingsTabBadge();
+        applySettingsToControls(res?.settings);
       }).catch(() => {}),
       renderCliVersionsInModal(),
-      loadMemoryAndSkillSettings(),
     ]);
   } catch {
     // Keep existing modal content when status check is transient.
@@ -10361,6 +11264,256 @@ async function openUsageModal() {
   await refreshUsageSummary({ days: state.usageDays });
 }
 
+function renderMcpBridgeModal() {
+  const body = $("mcpBridgeModalBody");
+  if (!body) return;
+  const mcp = state.mcpConfig;
+  const wb = state.webBridgeStatus;
+  if (!mcp && !wb) {
+    body.innerHTML = `<div class="empty-state">正在读取 MCP 与网页桥接配置…</div>`;
+    return;
+  }
+  const siteLabels = { gemini: "Gemini 网页版", aistudio: "Google AI Studio", chatgpt: "ChatGPT 网页版" };
+  const sites = Array.isArray(wb?.sites) ? wb.sites : [];
+  const sitePills = sites.map((s) => {
+    const label = siteLabels[s.id] || s.id;
+    const statusText = s.open ? (s.loggedIn === false ? "需登录" : "标签页就绪") : "未打开";
+    return `<span class="host-pill">${escapeHtml(label)} · ${escapeHtml(statusText)}</span>`;
+  }).join("");
+  const mcpUrl = mcp?.remoteMcpUrl || mcp?.localMcpUrl || "";
+  const mcpSnippet = mcp?.snippets?.mcpJson || "";
+  const claudeCmd = mcp?.snippets?.claudeAdd || "";
+  const rootsText = Array.isArray(mcp?.allowedRoots) ? mcp.allowedRoots.join("\n") : "";
+  const extConnected = isWebBridgeExtensionConnected(wb);
+  const transportLabel = extConnected && wb?.userscriptCount > 0
+    ? "扩展 + 油猴在线"
+    : (extConnected ? "Chrome 扩展已连接" : (wb?.userscriptCount > 0 ? "油猴脚本已连接" : "未连接"));
+  const extDetectedLabel = extConnected
+    ? `扩展已连接${wb.extensionVersion ? ` v${wb.extensionVersion}` : ""}`
+    : (state.webBridgeExtensionDetected
+      ? `已检测到扩展${state.webBridgeExtensionVersion ? ` v${state.webBridgeExtensionVersion}` : ""}`
+      : "当前窗口未检测到扩展");
+  const feedback = state.webBridgePairFeedback;
+
+  body.innerHTML = `
+    <div style="display:grid;gap:12px;">
+      <section class="tunnel-card settings-bridge-card">
+        <div class="settings-bridge-card-head">
+          <strong class="tunnel-card-title">网页 AI 额度桥接（Gemini / AI Studio / ChatGPT）</strong>
+          <span class="host-pill">${escapeHtml(transportLabel)}</span>
+        </div>
+        <div class="settings-bridge-sites">${sitePills || "<span>暂无站点状态</span>"}</div>
+
+        <div style="display:grid;gap:8px;font-size:12px;">
+          <div class="settings-bridge-method is-primary">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>方式 A · 油猴脚本（免开发者模式，1 秒安装）</strong>
+              <button type="button" class="btn-primary btn-xs" data-mb-action="install-userscript" ${wb?.userscriptUrl ? "" : "disabled"}>一键安装油猴脚本 (.user.js)</button>
+            </div>
+            <div style="opacity:.82;margin-top:4px;">已内置本机端口与密钥；安装后在浏览器打开 Gemini / AI Studio / ChatGPT 标签页即连上。</div>
+          </div>
+
+          <div class="settings-bridge-method">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>方式 B · Chrome / Edge 扩展（支持后台自动开标签页）</strong>
+              <span class="host-pill">${escapeHtml(extDetectedLabel)}</span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+              <button type="button" class="btn-primary btn-xs" data-mb-action="pair-extension" ${state.webBridgePairing ? "disabled" : ""}>一键连接已装扩展</button>
+              <button type="button" class="btn-secondary btn-xs" data-mb-action="reveal-extension">打开扩展目录</button>
+              <button type="button" class="btn-secondary btn-xs" data-mb-action="download-extension-zip" ${wb?.extensionZipUrl ? "" : "disabled"}>下载扩展 .zip</button>
+            </div>
+            ${feedback ? `<div role="status" aria-live="polite" data-web-bridge-feedback="${escapeHtml(feedback.tone)}" class="settings-bridge-feedback is-${escapeHtml(feedback.tone)}">${escapeHtml(feedback.text)}</div>` : ""}
+            <div style="opacity:.8;margin-top:5px;">首次加载：点「打开扩展目录」，在 <code>chrome://extensions</code> 开启开发者模式后拖入即可；之后点「一键连接已装扩展」免密配对。</div>
+          </div>
+        </div>
+
+        <details style="font-size:12px;">
+          <summary style="cursor:pointer;opacity:.85;">手动配对信息与密钥管理</summary>
+          <div style="margin-top:6px;display:grid;gap:6px;">
+            <div>扩展目录：<code>${escapeHtml(wb?.extensionPath || "extensions/remodeck-web-bridge")}</code></div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <code style="flex:1;min-width:180px;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(wb?.token || wb?.maskedToken || "仅限本机控制台查看")}</code>
+              <button type="button" class="btn-secondary btn-xs" data-mb-action="copy-wb-token">复制桥接密钥</button>
+              <button type="button" class="btn-secondary btn-xs" data-mb-action="rotate-wb-token">重置密钥</button>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <section class="tunnel-card settings-bridge-card">
+        <div class="settings-bridge-card-head">
+          <strong class="tunnel-card-title">RemoDeck 薄 MCP Server（记忆 · 任务树 · 交接 · 只读工作区）</strong>
+          <span class="host-pill">${mcp?.enabled !== false ? "已启用" : "已禁用"}</span>
+        </div>
+        <div style="display:grid;gap:6px;font-size:12px;">
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="mcpEnabledCheck" ${mcp?.enabled !== false ? "checked" : ""} />
+            <span>启用 HTTP /mcp 接口</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="mcpWriteMemoryCheck" ${mcp?.allowMemoryWrite !== false ? "checked" : ""} />
+            <span>允许通过 MCP 写入记忆与任务日志（自动动态秘钥脱敏）</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="mcpReadWorkspaceCheck" ${mcp?.allowWorkspaceRead ? "checked" : ""} />
+            <span>允许 MCP 只读访问以下授权工作区目录（每行一个绝对路径）</span>
+          </label>
+          <textarea id="mcpAllowedRootsInput" rows="3" placeholder="/Users/alice/demo-app" style="width:100%;box-sizing:border-box;">${escapeHtml(rootsText)}</textarea>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn-primary btn-xs" data-mb-action="save-mcp">保存 MCP 设置</button>
+            <button type="button" class="btn-secondary btn-xs" data-mb-action="rotate-mcp-token">重置 MCP Token</button>
+          </div>
+        </div>
+        <div style="font-size:12px;display:grid;gap:6px;">
+          <div>本地入口：<code>${escapeHtml(mcp?.localMcpUrl || "")}</code></div>
+          ${mcp?.remoteMcpUrl ? `<div>远程 HTTPS：<code>${escapeHtml(mcp.remoteMcpUrl)}</code></div>` : ""}
+          <div>Bearer Token：<code>${escapeHtml(mcp?.token || mcp?.maskedToken || "仅限本机控制台查看")}</code>
+            <button type="button" class="btn-secondary btn-xs" data-mb-action="copy-mcp-token">复制</button>
+            <button type="button" class="btn-secondary btn-xs" data-mb-action="copy-mcp-url">复制地址</button>
+          </div>
+          ${claudeCmd ? `<div>Claude / CLI 一键接入：<button type="button" class="btn-secondary btn-xs" data-mb-action="copy-claude-cmd">复制命令</button></div>` : ""}
+          ${mcpSnippet ? `<details><summary>mcpServers JSON 配置示例（${escapeHtml(mcpUrl)}）</summary><pre style="white-space:pre-wrap;font-size:11px;">${escapeHtml(mcpSnippet)}</pre><button type="button" class="btn-secondary btn-xs" data-mb-action="copy-mcp-json">复制 JSON</button></details>` : ""}
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+async function refreshMcpBridgeModal() {
+  try {
+    window.postMessage({ source: "remodeck-console", type: "REMODECK_BRIDGE_PING" }, window.location.origin);
+  } catch {}
+  const [mcpRes, wbRes] = await Promise.all([
+    apiGet("api/mcp/config?reveal=1").catch(() => null),
+    apiGet("api/web-bridge/status?reveal=1").catch(() => null),
+  ]);
+  if (mcpRes) state.mcpConfig = mcpRes;
+  if (wbRes) state.webBridgeStatus = wbRes;
+  clearStaleWebBridgeWarning(state.webBridgeStatus);
+  renderMcpBridgeModal();
+}
+
+function stopComputerUsePermPolling() {
+  if (state.computerUsePermPollTimer) {
+    clearTimeout(state.computerUsePermPollTimer);
+    state.computerUsePermPollTimer = null;
+  }
+}
+
+function renderComputerUseGuideBox() {
+  const box = $("computerUseGuideBox");
+  if (!box) return;
+  if (state.computerUseBusy) {
+    box.hidden = false;
+    box.className = "computer-use-guide-box is-pending";
+    box.innerHTML = `<div class="computer-use-guide-head"><strong>正在开启桌面操控…</strong></div><div class="computer-use-guide-copy">正在自动安装 Cua Driver、同步跨端技能并检查系统权限（首次下载约需数十秒）。</div>`;
+    return;
+  }
+  const diag = state.computerUseDiag;
+  if (diag?.errorMessage && !state.computerUseEnabled) {
+    box.hidden = false;
+    box.className = "computer-use-guide-box is-warn";
+    box.innerHTML = `<div class="computer-use-guide-head"><strong>开启未成功</strong></div><div class="computer-use-guide-copy">${escapeHtml(diag.errorMessage)}</div>`;
+    return;
+  }
+  if (!state.computerUseEnabled) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  if (diag?.needsPermissions) {
+    const ps = diag.permissionsState || {};
+    const axOn = ps.accessibility === true;
+    const srOn = ps.screenRecording === true;
+    box.hidden = false;
+    box.className = "computer-use-guide-box is-warn";
+    box.innerHTML = `
+      <div class="computer-use-guide-head">
+        <strong>还差一步：授予 macOS 系统权限</strong>
+      </div>
+      <div class="computer-use-perm-pills">
+        <span class="skill-sync-pill ${axOn ? "is-ok" : "is-warn"}">辅助功能：${axOn ? "已开启" : "待开启"}</span>
+        <span class="skill-sync-pill ${srOn ? "is-ok" : "is-warn"}">录屏与系统录音：${srOn ? "已开启" : "待开启"}</span>
+      </div>
+      <div class="computer-use-guide-copy">请在弹出的「系统设置 → 隐私与安全性」中打开 <code>Cua Driver</code> 的上述两个开关；开启后此处会自动检测完成（若未看到弹窗，点下方按钮重新打开）。</div>
+      <div class="computer-use-guide-actions">
+        <button type="button" id="openComputerUsePermGuideBtn" class="btn-primary btn-xs">打开系统权限引导</button>
+        <button type="button" id="recheckComputerUsePermBtn" class="btn-secondary btn-xs">我已开启，重新检测</button>
+      </div>
+    `;
+    return;
+  }
+  if (diag) {
+    box.hidden = false;
+    box.className = `computer-use-guide-box ${diag.ok ? "is-ok" : "is-warn"}`;
+    box.innerHTML = `
+      <div class="computer-use-guide-head">
+        <strong>${diag.ok ? "桌面操控已就绪" : "自检发现提示项"}</strong>
+        <button type="button" id="recheckComputerUsePermBtn" class="btn-secondary btn-xs">重新检测</button>
+      </div>
+      <div class="computer-use-guide-copy">${escapeHtml(diag.summary || (diag.ok ? "Cua Driver 后台操控、MCP 与 ACP 已接通。" : "请前往「记忆与技能」页签展开高级选项查看自检详情。"))}</div>
+    `;
+    return;
+  }
+  box.hidden = false;
+  box.className = "computer-use-guide-box is-ok";
+  box.innerHTML = `
+    <div class="computer-use-guide-head">
+      <strong>桌面操控已开启</strong>
+      <button type="button" id="recheckComputerUsePermBtn" class="btn-secondary btn-xs">检测状态</button>
+    </div>
+    <div class="computer-use-guide-copy">已启用 Cua Driver 与跨端技能接入，点击右侧可随时核验权限与连通状态。</div>
+  `;
+}
+
+function startComputerUsePermPolling(attempt = 0) {
+  stopComputerUsePermPolling();
+  if (!state.computerUseEnabled || !state.computerUseDiag?.needsPermissions || attempt >= 20) return;
+  const modal = $("settingsModal");
+  if (!modal || !modal.open) return;
+  state.computerUsePermPollTimer = setTimeout(async () => {
+    state.computerUsePermPollTimer = null;
+    const currentModal = $("settingsModal");
+    if (!state.computerUseEnabled || !currentModal || !currentModal.open) return;
+    try {
+      const res = await apiPost("api/skills/computer-use/diagnose", {});
+      state.computerUseDiag = res;
+      const outEl = $("computerUseDiagOutput");
+      if (outEl) outEl.innerHTML = formatComputerUseDiagHtml(res);
+      renderComputerUseGuideBox();
+      if (!res?.needsPermissions && res?.ok) {
+        showToastBanner("桌面操控权限已就绪");
+        return;
+      }
+      if (res?.needsPermissions) {
+        startComputerUsePermPolling(attempt + 1);
+      }
+    } catch {
+      startComputerUsePermPolling(attempt + 1);
+    }
+  }, 3000);
+}
+
+function formatComputerUseDiagHtml(diag) {
+  if (!diag || typeof diag !== "object") return "";
+  const probes = Array.isArray(diag?.doctor?.probes) ? diag.doctor.probes : [];
+  const probeLines = probes.slice(0, 6).map((p) => {
+    const st = String(p?.status || "ok").toLowerCase();
+    const cls = st === "err" ? "is-err" : (st === "warn" ? "is-warn" : "is-ok");
+    return `<div class="computer-use-diag-line"><span class="computer-use-diag-tag ${cls}">[${escapeHtml(st)}]</span> <strong>${escapeHtml(p?.label || "")}</strong>：${escapeHtml(p?.message || "")}</div>`;
+  }).join("");
+  const rawBlock = !probeLines && (diag?.doctor?.raw || diag?.output)
+    ? `<pre class="computer-use-diag-raw">${escapeHtml(String(diag?.doctor?.raw || diag?.output || "").slice(0, 600))}</pre>`
+    : "";
+  return `
+    <div class="computer-use-diag ${diag.ok ? "is-ok" : "is-warn"}">
+      <div class="computer-use-diag-summary">${escapeHtml(diag.summary || (diag.ok ? "自检通过" : "自检发现异常"))}</div>
+      ${probeLines}${rawBlock}
+    </div>
+  `;
+}
+
 function renderSkillSyncStatus(status) {
   const container = $("skillSyncTargets");
   if (!container) return;
@@ -10376,6 +11529,7 @@ function renderSkillSyncStatus(status) {
     "remodeck-memory": "共享记忆与树状任务 (remodeck-memory)",
     "remodeck-computer-use": "通用桌面操作 (remodeck-computer-use)",
     "remodeck-usage": "使用习惯分析 (remodeck-usage)",
+    "remodeck-model-dispatch": "模型调度与额度查询 (remodeck-model-dispatch)",
   };
   const groupsHtml = skillsList.map((skill) => {
     const targets = Array.isArray(skill?.targets) ? skill.targets : [];
@@ -10397,12 +11551,91 @@ function renderSkillSyncStatus(status) {
   }).join("");
 
   const runtime = status?.computerUseRuntime || null;
-  const runtimeHtml = runtime ? `
-    <div class="skill-runtime-row">
-      <span>Computer Use 运行时（<code>agent-desktop</code>）：<strong>${runtime.installed ? "已就绪" : "未安装"}</strong>${runtime.executable ? ` · <code>${escapeHtml(runtime.executable)}</code>` : ""}</span>
-      ${runtime.installed ? "" : `<button type="button" id="installComputerUseRuntimeBtn" class="btn-secondary btn-xs">一键安装 agent-desktop</button>`}
-    </div>
-  ` : "";
+  let runtimeHtml = "";
+  if (runtime) {
+    const cua = runtime.runtimes?.cuaDriver || {
+      tool: "cua-driver",
+      installed: runtime.tool === "cua-driver" && Boolean(runtime.installed),
+      executable: runtime.tool === "cua-driver" ? (runtime.executable || "") : "",
+      installCommand: runtime.installCommand || "",
+    };
+    const agentDesktop = runtime.runtimes?.agentDesktop || {
+      tool: "agent-desktop",
+      installed: runtime.tool === "agent-desktop" && Boolean(runtime.installed),
+      executable: runtime.tool === "agent-desktop" ? (runtime.executable || "") : "",
+    };
+    const mcpConfigured = runtime.mcpConfigured || {};
+    const mcpCommands = runtime.mcpCommands || {};
+    const acpMcpEnabled = Boolean(
+      Object.hasOwn(status || {}, "computerUseAcpMcp")
+        ? status.computerUseAcpMcp
+        : state.computerUseAcpMcp,
+    );
+    state.computerUseAcpMcp = acpMcpEnabled;
+
+    const mcpPills = [
+      { id: "claude", label: "Claude Code" },
+      { id: "codex", label: "Codex" },
+      { id: "antigravity", label: "Antigravity" },
+      { id: "gemini", label: "Gemini CLI" },
+    ].map((item) => {
+      const ok = Boolean(mcpConfigured[item.id]);
+      return `<span class="skill-sync-pill ${ok ? "is-ok" : "is-idle"}">${escapeHtml(item.label)} MCP：${ok ? "已接入" : "未接入"}</span>`;
+    }).join("");
+
+    const guideCmds = [
+      !cua.installed && runtime.installCommand ? { label: "安装 Cua Driver", cmd: runtime.installCommand } : null,
+      mcpCommands.claude ? { label: "Claude Code MCP", cmd: mcpCommands.claude } : null,
+      mcpCommands.codex ? { label: "Codex MCP", cmd: mcpCommands.codex } : null,
+      mcpCommands.permissions ? { label: "macOS 授权辅助功能与录屏", cmd: mcpCommands.permissions } : null,
+    ].filter(Boolean);
+
+    const fallbackNote = agentDesktop.installed
+      ? `<div class="computer-use-fallback-note">兼容后端 <code>agent-desktop</code> 已就绪（<code>${escapeHtml(agentDesktop.executable)}</code>）</div>`
+      : "";
+
+    const diagHtml = state.computerUseDiag ? formatComputerUseDiagHtml(state.computerUseDiag) : "";
+
+    const guideHtml = `
+      <details class="computer-use-guide">
+        <summary>高级选项与手工排查</summary>
+        <div class="computer-use-advanced-body">
+          <div class="computer-use-actions">
+            ${cua.installed ? "" : `<button type="button" id="installComputerUseRuntimeBtn" class="btn-primary btn-xs">一键安装 Cua Driver</button>`}
+            ${(cua.installed || agentDesktop.installed) ? `<button type="button" id="diagnoseComputerUseBtn" class="btn-secondary btn-xs">权限与连通自检</button>` : ""}
+            ${cua.installed ? `<button type="button" id="connectComputerUseMcpBtn" class="btn-secondary btn-xs">一键接入 Claude / Codex MCP</button>` : ""}
+          </div>
+          ${fallbackNote}
+          <label class="computer-use-toggle-row">
+            <input id="computerUseAcpMcpToggle" type="checkbox" ${acpMcpEnabled ? "checked" : ""} />
+            <span>ACP 会话自动透传 Cua Driver MCP（Antigravity / Gemini CLI / Qoder）</span>
+          </label>
+          <div id="computerUseDiagOutput">${diagHtml}</div>
+          ${guideCmds.length ? `
+            <div class="computer-use-cmd-list">
+              ${guideCmds.map((item) => `
+                <div class="computer-use-cmd-row">
+                  <span class="computer-use-cmd-label">${escapeHtml(item.label)}</span>
+                  <code>${escapeHtml(item.cmd)}</code>
+                  <button type="button" class="btn-secondary btn-xs" data-copy-cu-cmd="${escapeHtml(item.cmd)}">复制</button>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
+        </div>
+      </details>
+    `;
+
+    runtimeHtml = `
+      <div class="computer-use-panel">
+        <div class="computer-use-head">
+          <span>Computer Use 运行时（<code>Cua Driver</code>）：<strong>${cua.installed ? "已就绪" : "未安装"}</strong>${cua.executable ? ` · <code>${escapeHtml(cua.executable)}</code>` : ""}</span>
+        </div>
+        <div class="skill-sync-targets">${mcpPills}</div>
+        ${guideHtml}
+      </div>
+    `;
+  }
 
   container.innerHTML = `<div class="skill-sync-group-list">${groupsHtml}</div>${runtimeHtml}`;
 }
@@ -10415,6 +11648,11 @@ async function loadMemoryAndSkillSettings() {
     ]);
     state.memoryConfig = memCfg;
     state.skillSyncStatus = skillStatus;
+    if (skillStatus && Object.hasOwn(skillStatus, "computerUseEnabled")) {
+      state.computerUseEnabled = Boolean(skillStatus.computerUseEnabled);
+      const cuMainEl = $("computerUseToggle");
+      if (cuMainEl) cuMainEl.checked = state.computerUseEnabled;
+    }
     const sharedMemEl = $("sharedMemoryToggle");
     if (sharedMemEl && memCfg) sharedMemEl.checked = memCfg.enabled !== false;
     const weeklyCompactEl = $("memoryWeeklyCompactToggle");
@@ -10431,7 +11669,24 @@ async function loadMemoryAndSkillSettings() {
         : `当前生效：${memCfg.effectiveVaultPath || "未启用"}`;
     }
     renderSkillSyncStatus(skillStatus);
+    renderComputerUseGuideBox();
     updateSettingsTabBadge();
+    if (
+      state.computerUseEnabled
+      && !state.computerUseBusy
+      && skillStatus?.computerUseRuntime?.runtimes?.cuaDriver?.installed
+      && (!state.computerUseDiag || state.computerUseDiag.needsPermissions)
+    ) {
+      apiPost("api/skills/computer-use/diagnose", {}).then((diagRes) => {
+        state.computerUseDiag = diagRes;
+        const outEl = $("computerUseDiagOutput");
+        if (outEl) outEl.innerHTML = formatComputerUseDiagHtml(diagRes);
+        renderComputerUseGuideBox();
+        if (diagRes?.needsPermissions) {
+          startComputerUsePermPolling();
+        }
+      }).catch(() => {});
+    }
   } catch {
     // Keep modal usable if settings load fails transiently.
   }
@@ -11367,7 +12622,7 @@ async function browseLocalDirectoryForNewThread() {
   }
 }
 
-async function openNewThreadModal({ cwd = "", provider = "", model = "", promptText = "", preserveTaskDraft = false } = {}) {
+async function openNewThreadModal({ cwd = "", provider = "", profileId = "", model = "", promptText = "", preserveTaskDraft = false } = {}) {
   setTopbarMenuOpen(false);
   setComposerConfigOpen(false);
   if (typeof closeNewThreadCwdPicker === "function") closeNewThreadCwdPicker();
@@ -11375,6 +12630,11 @@ async function openNewThreadModal({ cwd = "", provider = "", model = "", promptT
   await selectThread("", { newThreadCwd: cwd, preserveTaskDraft });
   $("composerProviderSelect").value = chosenProvider;
   syncComposerProfileSelect();
+  const profileSelect = $("composerProfileSelect");
+  if (profileId && [...profileSelect.options].some((option) => option.value === profileId)) {
+    profileSelect.value = profileId;
+    syncComposerProfileSelect();
+  }
   if (model) saveNewThreadPrefs(chosenProvider, { model });
   syncModelAndEffortSelectors();
   state.composerGoal = false;
@@ -11501,9 +12761,9 @@ async function inductOverviewWorkspace(cwd = "") {
       tycoon3dInstance?.flyToTopic?.(res.topic.id);
     }
     renderProjectBoard();
-    showToastBanner(`已收录为产线「${res?.topic?.name || name}」`);
+    showToastBanner(`已收录为项目「${res?.topic?.name || name}」`);
   } catch (error) {
-    showToastBanner("收录产线失败", { detail: formatActionError(error), error: true });
+    showToastBanner("收录项目失败", { detail: formatActionError(error), error: true });
   }
 }
 
@@ -11677,7 +12937,7 @@ async function submitSmartDispatch({ confirmOnly = false } = {}) {
       }
     }
   } catch (error) {
-    showToastBanner("智能派工失败", { detail: formatActionError(error), error: true });
+    showToastBanner("智能分配任务失败", { detail: formatActionError(error), error: true });
   } finally {
     state.dispatchBusy = false;
     renderProjectBoard();
@@ -11704,7 +12964,7 @@ async function saveOverviewTopicContext(topicId, formEl) {
     }
     state.editingContextTopicId = "";
     renderProjectBoard();
-    showToastBanner(val ? "已保存产线归档记忆摘要（已同步至项目目录）" : "已清除产线归档记忆摘要");
+    showToastBanner(val ? "已保存项目归档记忆摘要（已同步至项目目录）" : "已清除项目归档记忆摘要");
   } catch (error) {
     showToastBanner("保存归档摘要失败", { detail: formatActionError(error), error: true });
   }
@@ -12505,6 +13765,7 @@ function applyThemeMode(mode = loadThemeMode(), { persist = false } = {}) {
     root.dataset.themeMode = safeMode;
     root.style.colorScheme = resolved;
   }
+  if ($("themeModeSelect")) $("themeModeSelect").value = safeMode;
   const btn = $("themeToggleBtn");
   const iconEl = $("themeToggleIcon");
   if (iconEl) {
@@ -12548,6 +13809,32 @@ function toggleThemeMode() {
 
 function bindEvents() {
   bindSidebarResizer();
+  const goHome = () => { setBoardViewMode("folders"); openProjectBoardView(); };
+  $("brandHomeBtn").addEventListener("click", goHome);
+  $("themeModeSelect").addEventListener("change", (event) => applyThemeMode(event.target.value, { persist: true }));
+  const palette = bindCommandPalette({
+    onError: (error) => showToastBanner("操作失败", { detail: formatActionError(error), error: true }),
+    dialog: $("commandPalette"), input: $("commandPaletteInput"), list: $("commandPaletteList"),
+    getCommands: () => [
+      { label: "新会话", run: () => openNewThreadModal() },
+      ...getProjectGroups({ ignoreFilters: true }).flatMap((group) => [
+        { label: "新会话", detail: group.name, run: () => openNewThreadModal({ cwd: group.cwd }) },
+        { label: group.name, detail: "项目", run: () => {
+          state.searchText = group.cwd;
+          goHome();
+        } },
+      ]),
+      ...state.threads.slice(0, 12).map((thread) => ({ label: thread.title || thread.id, detail: "会话", run: () => selectThread(thread.id) })),
+      { label: "首页", run: goHome },
+      { label: "看板", run: () => { setBoardViewMode("overview"); openProjectBoardView(); } },
+      { label: "3D", run: () => { setBoardViewMode("tycoon3d"); openProjectBoardView(); } },
+      { label: "智能体与账号", run: () => openInstanceManagerModal() },
+      { label: "添加项目", run: () => openAddProject() },
+      { label: "切换主题", run: () => toggleThemeMode() },
+      { label: "设置", run: () => openSettingsModal() },
+    ],
+  });
+  $("commandPaletteBtn").addEventListener("click", palette.open);
   const themeBtn = $("themeToggleBtn");
   if (themeBtn) {
     themeBtn.addEventListener("click", () => toggleThemeMode());
@@ -12576,6 +13863,11 @@ function bindEvents() {
     "continueAgentSelect",
     "continueModelSelect",
     "continueEffortSelect",
+    "contextAccountSelect",
+    "contextProjectSelect",
+    "contextModelSelect",
+    "contextEffortSelect",
+    "contextPermissionSelect",
   ]);
   terminalDrawerController = createTerminalDrawerController({
     drawerEl: $("terminalDrawer"),
@@ -12617,11 +13909,12 @@ function bindEvents() {
 
   engineConnectController = createEngineConnectController({
     modalEl: $("engineConnectModal"),
-    getSnapshot: () => ({ profiles: state.profiles, providers: state.providers, cliStatus: state.cliStatus }),
+    getSnapshot: () => ({ profiles: state.profiles, providers: state.providers, cliStatus: state.cliStatus, hostName: state.hostName, isRemoteRequest: state.isRemoteRequest }),
     onRefreshAll: () => refreshProvidersAndModels(),
-    onStartChat: (provider) => {
+    onStartChat: (provider, profileId) => {
       openNewThreadModal({
         provider: provider || defaultNewThreadProvider(),
+        profileId,
         cwd: state.scopedProjectCwd || "",
       });
     },
@@ -12645,7 +13938,7 @@ function bindEvents() {
   });
   $("openEngineConnectBtn")?.addEventListener("click", () => {
     setTopbarMenuOpen(false);
-    engineConnectController?.open();
+    openInstanceManagerModal();
   });
   $("openIqBenchMenuBtn")?.addEventListener("click", () => {
     setTopbarMenuOpen(false);
@@ -12656,6 +13949,94 @@ function bindEvents() {
     closeCodexTokenImport();
   });
 
+  $("instanceManagerModal")?.addEventListener("cancel", (event) => { if (!confirmInstanceLoginClose()) event.preventDefault(); });
+  globalThis.addEventListener("pagehide", () => { instanceAuthPoller.stop(); invalidateProjectValidation(); });
+  document.addEventListener("click", (event) => {
+    if (event.target.closest("[data-add-project]")) void openAddProject();
+    if (event.target.closest("[data-open-engine-connect]")) { openInstanceManagerModal(); return; }
+    const recent = event.target.closest("[data-register-project]");
+    if (recent) void registerProjectPath(recent.dataset.registerProject).catch(() => { $("projectPathStatus").textContent = t("添加项目失败，请重试"); });
+    const shell = event.target.closest("[data-read-login-shell]");
+    if (shell) { event.preventDefault(); void runAccountFlow("read-login-shell-env", shell.dataset.readLoginShell); }
+    const isolate = event.target.closest("[data-isolate-account]");
+    if (isolate) void runAccountFlow("isolate", isolate.dataset.isolateAccount);
+    const clone = event.target.closest("[data-clone-account]");
+    if (clone) void runAccountFlow("clone", clone.dataset.cloneAccount);
+    const copy = event.target.closest("[data-relogin-copy]");
+    if (copy) void loginIndependentCopy();
+    const install = event.target.closest("[data-account-install]");
+    if (install) void installAccountEngine(install.dataset.accountInstall);
+    const supplement = event.target.closest("[data-supplement-key]");
+    if (supplement) void supplementAccountKey(supplement.dataset.supplementKey);
+    const keyring = event.target.closest("[data-fix-keyring]");
+    if (keyring) void fixAccountKeyring(keyring.dataset.fixKeyring);
+    const template = event.target.closest("[data-template-account]");
+    if (template) { const profile = state.profiles.find((p) => p.provider === "codex" && p.id === template.dataset.templateAccount); openNewAccountApi("codex", profile); }
+    if (event.target.closest("[data-import-relogin]")) void loginIndependentCopy();
+    const duplicate = event.target.closest("[data-import-duplicate-action]");
+    if (duplicate) void submitCodexTokenImport(duplicate.dataset.importDuplicateAction);
+    if (event.target.closest("[data-home-context]")) openComposerContext();
+    const browse = event.target.closest("[data-browse-directory]");
+    if (browse) void browseProjectDirectory(browse.dataset.browseDirectory);
+    if (event.target.closest("[data-seed-dismiss]")) void dismissHistoryProjectSeed();
+    if (event.target.closest("[data-seed-add]")) void addHistoryProjectSeed();
+    const repair = event.target.closest("[data-inline-repair]");
+    if (repair) void performInlineRepair(repair.dataset.inlineRepair);
+    if (event.target.closest('[data-board-action="clear-filters"]')) {
+      state.searchText = ""; state.providerFilter = "all"; state.profileFilter = "all"; state.followUpOnlyFilter = false; renderProjectBoard();
+    }
+  });
+  document.addEventListener("submit", (event) => {
+    if (event.target.id !== "homeLaunchForm") return;
+    event.preventDefault();
+    void handleHomeLaunchSubmit();
+  });
+  document.addEventListener("input", (event) => {
+    if (event.target.id === "homeLaunchInput") state.homeLaunchDraft = event.target.value;
+  });
+  document.addEventListener("change", (event) => {
+    if (event.target.matches("[data-show-hidden]")) { projectShowHidden = event.target.checked; void browseProjectDirectory(projectDirectoryPath); }
+    if (event.target.matches("[data-seed-project]")) {
+      const count = document.querySelectorAll("[data-seed-project]:checked").length;
+      const button = document.querySelector("[data-seed-add]");
+      button.querySelector("[data-seed-count]").textContent = count; button.disabled = count === 0;
+    }
+  });
+  $("composerContextForm").addEventListener("submit", (event) => { event.preventDefault(); void applyComposerContext(); });
+  $("contextAccountSelect").addEventListener("change", async () => {
+    const [provider, profileId] = JSON.parse($("contextAccountSelect").value);
+    await refreshModelsForProfile(provider, profileId);
+    const models = resolveModelsForProvider(state.modelsByProvider, state.allModels, provider);
+    $("contextModelSelect").innerHTML = models.map((m) => `<option value="${escapeHtml(m.id || m.model)}">${escapeHtml(m.displayName || m.name || m.id || m.model)}</option>`).join("");
+    syncContextModalEffortSelect(getNewThreadPrefs(provider).effort || "");
+  });
+  $("contextModelSelect")?.addEventListener("change", () => {
+    syncContextModalEffortSelect("");
+  });
+  $("projectPathInput")?.addEventListener("input", () => {
+    invalidateProjectValidation();
+    const version = projectValidationVersion;
+    const path = $("projectPathInput").value.trim();
+    $("projectPathStatus").textContent = path ? t("正在校验目录…") : "";
+    if (!path) return;
+    projectValidationTimer = setTimeout(async () => {
+      try {
+        const res = await apiPost("./api/projects/validate", { path });
+        if (version !== projectValidationVersion || !$("addProjectModal").open) return;
+        validatedProject = res.valid ? res : null;
+        $("projectPathStatus").textContent = res.valid ? `${t("✓ 目录存在")}${res.gitBranch ? ` · git ${res.gitBranch}` : ""}` : t(res.error || "目录不存在");
+        $("projectRegisterBtn").disabled = !res.valid;
+      } catch { if (version === projectValidationVersion) $("projectPathStatus").textContent = t("无法读取该目录，请检查路径或权限"); }
+    }, 300);
+  });
+  $("addProjectModal")?.addEventListener("close", invalidateProjectValidation);
+  $("projectRegisterForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!validatedProject || $("projectRegisterBtn").disabled) return;
+    $("projectRegisterBtn").disabled = true;
+    try { await registerProjectPath(validatedProject.path); }
+    catch { $("projectPathStatus").textContent = t("添加项目失败，请重试"); $("projectRegisterBtn").disabled = false; }
+  });
   $("menuBtn").addEventListener("click", () => setSidebarOpen(true));
   $("sidebarBackdrop").addEventListener("click", () => setSidebarOpen(false));
 
@@ -12730,6 +14111,15 @@ function bindEvents() {
     if (e.key !== "Escape") return;
     const panel = $("providerTabsSettings");
     if (panel && !panel.hidden) setProviderTabsSettingsOpen(false);
+  });
+  $("providerTabsSettings").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-overflow-provider]");
+    if (!button) return;
+    state.providerFilter = button.dataset.overflowProvider;
+    syncProfileSelectors();
+    renderThreadList();
+    if (isBoardViewActive()) renderProjectBoard();
+    setProviderTabsSettingsOpen(false);
   });
   $("providerTabsSettingsMenu").addEventListener("change", (e) => {
     const input = e.target.closest("[data-provider-tab-visible]");
@@ -14090,7 +15480,7 @@ function bindEvents() {
 
     const openEngineBtn = e.target.closest("[data-open-engine-connect]");
     if (openEngineBtn) {
-      engineConnectController?.open();
+      openInstanceManagerModal();
       return;
     }
 
@@ -14320,22 +15710,45 @@ function bindEvents() {
   $("instProviderTabs")?.addEventListener("click", (e) => {
     const tab = e.target.closest("[data-inst-provider]");
     if (!tab) return;
-    state.instanceManagerProvider = tab.dataset.instProvider === "claude" ? "claude" : "codex";
+    state.instanceManagerProvider = tab.dataset.instProvider;
+    $("newAccountApiForm")?.remove();
     closeCodexTokenImport();
     closeClaudeApiForm();
     renderInstanceLoginGuide(null);
+    if ($("instProbeStatus")) $("instProbeStatus").hidden = true;
     renderInstanceManagerModal();
   });
 
   $("instanceCreateForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
-    void handleCreateManagedProfile({ loginImmediately: true });
+    const mode = document.querySelector('[name="accountMethod"]:checked')?.value || "oauth";
+    if (mode === "api") openNewAccountApi(state.instanceManagerProvider);
+    else if (mode === "import") void createAccount("codex").then(async (id) => { await refreshProviders(); openCodexTokenImport(id); }).catch(() => showToastBanner(t("创建账号失败，请重试"), { error: true }));
+    else void handleCreateManagedProfile({ loginImmediately: true });
+  });
+
+  $("instCreateWithApiBtn")?.addEventListener("click", () => {
+    void handleCreateManagedProfile({ loginImmediately: false, openApiConfig: true });
   });
 
   $("instCreateOnlyBtn")?.addEventListener("click", () => {
     void handleCreateManagedProfile({ loginImmediately: false });
   });
 
+  for (const id of ["instClaudeApiBaseUrl", "instClaudeApiKey"]) $(id)?.addEventListener("change", () => {
+    try {
+      const clean = normalizeApiInput($("instClaudeApiBaseUrl").value, $("instClaudeApiKey").value);
+      $("instClaudeApiBaseUrl").value = clean.baseUrl; $("instClaudeApiKey").value = clean.apiKey;
+      $("instClaudeApiStatus").textContent = clean.notices.join(" · ");
+    } catch { $("instClaudeApiStatus").textContent = t("请输入有效的接口地址"); }
+  });
+  $("instApiGetModelsBtn")?.addEventListener("click", async () => {
+    const form = $("instClaudeApiForm");
+    try {
+      const res = await apiGet(`./api/models?provider=${form.dataset.provider}&profileId=${encodeURIComponent(form.dataset.profileId)}`);
+      $("instApiModels").innerHTML = (res.data || []).map((m) => `<option value="${escapeHtml(m.id || m.model)}"></option>`).join("");
+    } catch { $("instClaudeApiStatus").textContent = t("获取模型失败，请手动填写"); }
+  });
   $("instClaudeApiPreset")?.addEventListener("change", (e) => {
     applyClaudeApiPresetFields(e.target.value);
   });
@@ -14373,10 +15786,16 @@ function bindEvents() {
   });
 
   const handleProfilePillClick = (e, { isNewModal = false } = {}) => {
+    const codexApiBtn = e.target.closest("[data-config-codex-api]");
+    if (codexApiBtn) {
+      e.stopPropagation();
+      openNewAccountApi("codex", null, state.profiles.find((p) => p.provider === "codex" && p.id === codexApiBtn.dataset.configCodexApi));
+      return;
+    }
     const claudeApiBtn = e.target.closest("[data-config-claude-api]");
     if (claudeApiBtn) {
       e.stopPropagation();
-      openClaudeApiForm(claudeApiBtn.dataset.configClaudeApi);
+      openNewAccountApi("claude", null, state.profiles.find((p) => p.provider === "claude" && p.id === claudeApiBtn.dataset.configClaudeApi));
       return;
     }
     const inboxBtn = e.target.closest("[data-codex-auth-inbox]");
@@ -14460,6 +15879,16 @@ function bindEvents() {
       });
       return;
     }
+    const noteBtn = e.target.closest("[data-edit-profile-note]");
+    if (noteBtn) {
+      e.stopPropagation();
+      void editProfileNote({
+        provider: noteBtn.dataset.profileProvider,
+        profileId: noteBtn.dataset.editProfileNote,
+        currentNote: noteBtn.dataset.currentNote || "",
+      });
+      return;
+    }
     const disableBtn = e.target.closest("[data-toggle-disable-profile]");
     if (disableBtn) {
       e.stopPropagation();
@@ -14504,7 +15933,24 @@ function bindEvents() {
 
   $("composerProfilePills")?.addEventListener("click", (e) => handleProfilePillClick(e, { isNewModal: false }));
   $("newProfilePills")?.addEventListener("click", (e) => handleProfilePillClick(e, { isNewModal: true }));
-  $("instanceManagerModal")?.addEventListener("click", (e) => handleProfilePillClick(e, { isNewModal: false }));
+  $("instanceManagerModal")?.addEventListener("click", (e) => {
+    if (e.target === $("instanceManagerModal")) return;
+    const insideMenu = e.target.closest(".account-more-menu");
+    if (insideMenu && e.target.closest("button")) {
+      const details = insideMenu.closest("details.account-more");
+      if (details) details.open = false;
+    } else if (!e.target.closest("details.account-more")) {
+      for (const d of $("instanceManagerModal").querySelectorAll("details.account-more[open]")) d.open = false;
+    }
+    handleProfilePillClick(e, { isNewModal: false });
+  });
+  $("instanceManagerModal")?.addEventListener("toggle", (e) => {
+    const opened = e.target;
+    if (!opened?.matches?.("details.account-more") || !opened.open) return;
+    for (const d of $("instanceManagerModal").querySelectorAll("details.account-more[open]")) {
+      if (d !== opened) d.open = false;
+    }
+  }, true);
   $("newProfileSelect")?.addEventListener("change", () => {
     syncNewProfileSelect();
     void refreshModelsForProfile($("newProviderSelect").value || defaultProviderValue(), $("newProfileSelect").value);
@@ -14645,16 +16091,32 @@ function bindEvents() {
     }
   });
 
+  $("composerSlashBtn")?.addEventListener("mousedown", (e) => {
+    // Preserve selection without cancelling touch/pointer events or the subsequent click.
+    e.preventDefault();
+  });
   $("composerSlashBtn")?.addEventListener("click", (e) => {
     e.stopPropagation();
     if (state.slashMenuOpen) {
       closeSlashCommandMenu();
       return;
     }
-    void updateSlashCommandMenu({ manual: true });
-    $("promptInput")?.focus();
+    const input = $("promptInput");
+    if (!input) return;
+    // An untouched, unfocused textarea reports 0 even when it contains a draft.
+    const useEnd = document.activeElement !== input && input.selectionStart === 0 && input.selectionEnd === 0;
+    const applied = prepareSlashCommandInput(input.value, useEnd ? null : input.selectionStart, useEnd ? null : input.selectionEnd);
+    const changed = input.value !== applied.text;
+    input.value = applied.text;
+    input.focus();
+    input.setSelectionRange(applied.cursorPos, applied.cursorPos);
+    if (changed) input.dispatchEvent(new Event("input", { bubbles: true }));
+    else void updateSlashCommandMenu({ manual: true });
   });
 
+  $("slashCommandMenu")?.addEventListener("mousedown", (e) => {
+    if (e.target.closest("[data-slash-index]")) e.preventDefault();
+  });
   $("slashCommandMenu")?.addEventListener("click", (e) => {
     const itemBtn = e.target.closest("[data-slash-index]");
     if (!itemBtn) return;
@@ -14664,7 +16126,7 @@ function bindEvents() {
 
   document.addEventListener("click", (e) => {
     if (!state.slashMenuOpen) return;
-    if (e.target.closest("#slashCommandMenu") || e.target.closest("#composerSlashBtn")) return;
+    if (e.target.closest("#slashCommandMenu") || e.target.closest("#composerSlashBtn") || e.target.closest("#promptInput")) return;
     closeSlashCommandMenu();
   });
 
@@ -15920,15 +17382,16 @@ function bindEvents() {
             if (tailTurn && (tailTurn.status === "inProgress" || tailTurn.status === "running")) {
               tailTurn.items = [
                 ...(Array.isArray(tailTurn.items) ? tailTurn.items : []),
-                { type: "userMessage", id: `user-steer-${Date.now()}`, content: userContent },
+                { type: "userMessage", id: `user-steer-${Date.now()}`, createdAt: Math.floor(Date.now() / 1000), content: userContent },
               ];
             } else {
               const turnId = res.result?.turn?.id || `optimistic-turn-${Date.now()}`;
+              const startedAt = Math.floor(Date.now() / 1000);
               state.activeThread.turns.push({
                 id: turnId,
                 status: "inProgress",
-                startedAt: Math.floor(Date.now() / 1000),
-                items: [{ type: "userMessage", id: `user-${turnId}`, content: userContent }],
+                startedAt,
+                items: [{ type: "userMessage", id: `user-${turnId}`, createdAt: startedAt, content: userContent }],
               });
             }
           }
@@ -16223,69 +17686,171 @@ function bindEvents() {
     }
   });
 
-  $("newThreadForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const submitBtn = $("createThreadSubmitBtn");
-    const errEl = $("newThreadError");
-    errEl.hidden = true;
-    errEl.textContent = "";
-    if (submitBtn) {
-      submitBtn.disabled = true;
-      submitBtn.textContent = "创建中…";
-    }
-    const provider = $("newProviderSelect").value;
-    const profileId = $("newProfileSelect").value || defaultProfileForProvider(provider);
-    const model = $("newModelSelect")?.value || "";
-    const effort = getNewThreadPrefs(provider).effort || "";
-    const cwd = $("newCwdInput").value.trim();
-    const permissionMode = normalizeUiPermissionMode($("newPermissionSelect").value || "turbo", "turbo");
-    state.defaultPermissionMode = saveDefaultPermissionMode(permissionMode);
-    const goalMode = $("newGoalCheckbox").checked;
-    const text = $("newPromptInput").value;
-    try {
-      const created = await apiPost("api/thread/new", {
-        provider,
-        profileId,
-        model,
-        effort,
-        cwd,
-        text,
-        permissionMode,
-        goalMode,
-      });
-      saveNewThreadPrefs(provider, { model, effort });
-      $("newPromptInput").value = "";
-      $("newGoalCheckbox").checked = false;
-      $("newThreadModal").close();
-      const createdProvider = created?.thread?.provider || provider;
-      if (state.providerFilter !== "all" && createdProvider && state.providerFilter !== createdProvider) {
-        setProviderFilter("all");
-      }
-      await refreshThreads();
-      if (created?.thread?.id) {
-        saveLocalThreadPrefs(created.thread.id, { model, effort, permissionMode });
-        await selectThread(created.thread.id);
-      }
-    } catch (error) {
-      const errMsg = formatActionError(error, "创建会话失败");
-      errEl.textContent = `创建失败：${errMsg}`;
-      errEl.hidden = false;
-    } finally {
-      if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.textContent = "创建会话";
-      }
-    }
-  });
 
   $("sidebarUpdateBtn")?.addEventListener("click", () => {
     setSidebarOpen(false);
     void openUpdateModal();
   });
+  $("sidebarSettingsBtn")?.addEventListener("click", () => {
+    setSidebarOpen(false);
+    void openSettingsModal();
+  });
+  $("openSettingsModalBtn")?.addEventListener("click", () => void openSettingsModal());
   $("openUpdateModalBtn")?.addEventListener("click", () => void openUpdateModal());
+  $("updateGoToSettingsBtn")?.addEventListener("click", () => {
+    $("updateModal")?.close();
+    void openSettingsModal({ tab: "general" });
+  });
   $("openUsageModalBtn")?.addEventListener("click", () => {
     setTopbarMenuOpen(false);
     void openUsageModal();
+  });
+  $("settingsLocalUsageTrackingToggle")?.addEventListener("change", async (e) => {
+    const toggle = e.currentTarget;
+    const enabled = Boolean(toggle.checked);
+    state.localUsageTracking = enabled;
+    const modalToggle = $("localUsageTrackingToggle");
+    if (modalToggle) modalToggle.checked = enabled;
+    try {
+      await apiPost("api/settings", { localUsageTracking: enabled });
+      showToastBanner(enabled ? "已开启本机操作埋点" : "已关闭本机操作埋点");
+    } catch (error) {
+      state.localUsageTracking = !enabled;
+      toggle.checked = !enabled;
+      if (modalToggle) modalToggle.checked = !enabled;
+      showToastBanner("保存埋点设置失败", { detail: formatActionError(error), error: true });
+    }
+  });
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || event.origin !== window.location.origin) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== "object" || msg.source !== "remodeck-extension") return;
+    if (msg.type === "REMODECK_EXTENSION_READY") {
+      state.webBridgeExtensionDetected = true;
+      state.webBridgeExtensionVersion = String(msg.version || "");
+      if (isSettingsBridgeOpen()) renderMcpBridgeModal();
+    } else if (msg.type === "REMODECK_BRIDGE_PAIRED") {
+      state.webBridgeExtensionDetected = true;
+      if (msg.version) state.webBridgeExtensionVersion = String(msg.version);
+      const pairing = state.webBridgePairing;
+      if (!pairing?.awaitingReply) return;
+      pairing.awaitingReply = false;
+      clearTimeout(state.webBridgePairTimer);
+      state.webBridgePairTimer = null;
+      if (!msg.ok) {
+        finishWebBridgePairing("error", `扩展配对失败：${msg.error || "请检查扩展状态"}`);
+        return;
+      }
+      setWebBridgePairFeedback("pending", "已收到配对响应，正在确认扩展回连…");
+      void pollWebBridgeConnection(pairing, Date.now() + 2500, 250);
+    }
+  });
+  $("settingsModal")?.addEventListener("close", () => {
+    stopComputerUsePermPolling();
+    stopWebBridgePairing();
+  });
+  $("settingsModal")?.addEventListener("click", async (e) => {
+    if (e.target === $("settingsModal")) {
+      $("settingsModal").close();
+      return;
+    }
+    const tabBtn = e.target?.closest?.("[data-settings-tab]");
+    if (tabBtn) {
+      const tab = tabBtn.getAttribute("data-settings-tab");
+      if (tab) {
+        state.settingsModalTab = tab;
+        syncSettingsModalTabs();
+        if (tab === "bridge") {
+          void refreshMcpBridgeModal();
+        }
+      }
+      return;
+    }
+    const openTargetBtn = e.target?.closest?.("[data-settings-open]");
+    if (openTargetBtn) {
+      const target = openTargetBtn.getAttribute("data-settings-open");
+      $("settingsModal").close();
+      if (target === "usage") {
+        void openUsageModal();
+      } else if (target === "engine-connect") {
+        openInstanceManagerModal();
+      } else if (target === "update-cli") {
+        state.updateModalTab = "cli";
+        void openUpdateModal();
+      }
+      return;
+    }
+    const actBtn = e.target?.closest?.("[data-mb-action]");
+    if (!actBtn) return;
+    const act = actBtn.getAttribute("data-mb-action");
+    try {
+      if (act === "install-userscript") {
+        const u = state.webBridgeStatus?.userscriptUrl || "";
+        if (!u) {
+          setWebBridgePairFeedback("error", "仅限本机控制台安装油猴脚本");
+          return;
+        }
+        if (!/(Chrome|Chromium|Edg)\//.test(navigator.userAgent)) {
+          try {
+            await apiPost("api/web-bridge/open-pair-browser", { mode: "userscript" });
+            setWebBridgePairFeedback("success", "已在浏览器打开油猴脚本安装页。");
+            return;
+          } catch {
+            // Fall back to opening the local install URL in the current container.
+          }
+        }
+        window.open(u, "_blank", "noopener");
+      } else if (act === "download-extension-zip") {
+        const u = state.webBridgeStatus?.extensionZipUrl || "";
+        if (!u) {
+          showToastBanner("仅限本机控制台下载扩展包", { error: true });
+          return;
+        }
+        window.open(u, "_blank", "noopener");
+      } else if (act === "reveal-extension") {
+        await apiPost("api/web-bridge/reveal-extension", {});
+        showToastBanner("已打开扩展目录，可拖入 chrome://extensions");
+      } else if (act === "pair-extension") {
+        pairWebBridgeExtension();
+      } else if (act === "copy-wb-token") {
+        const ok = await copyTextToClipboard(state.webBridgeStatus?.token || "");
+        showToastBanner(ok ? "已复制网页桥接密钥" : "当前环境不可查看完整密钥", { error: !ok });
+      } else if (act === "rotate-wb-token") {
+        await apiPost("api/web-bridge/rotate-token", {});
+        await refreshMcpBridgeModal();
+        showToastBanner("已重置网页桥接密钥");
+      } else if (act === "copy-mcp-token") {
+        const ok = await copyTextToClipboard(state.mcpConfig?.token || "");
+        showToastBanner(ok ? "已复制 MCP Bearer Token" : "当前环境不可查看完整 Token", { error: !ok });
+      } else if (act === "copy-mcp-url") {
+        const urlVal = state.mcpConfig?.remoteMcpUrl || state.mcpConfig?.localMcpUrl || "";
+        const ok = await copyTextToClipboard(urlVal);
+        showToastBanner(ok ? "已复制 MCP 地址" : "暂无可复制地址", { error: !ok });
+      } else if (act === "copy-claude-cmd") {
+        const ok = await copyTextToClipboard(state.mcpConfig?.snippets?.claudeAdd || "");
+        showToastBanner(ok ? "已复制 CLI 接入命令" : "复制失败", { error: !ok });
+      } else if (act === "copy-mcp-json") {
+        const ok = await copyTextToClipboard(state.mcpConfig?.snippets?.mcpJson || "");
+        showToastBanner(ok ? "已复制 mcpServers JSON" : "复制失败", { error: !ok });
+      } else if (act === "rotate-mcp-token") {
+        await apiPost("api/mcp/config", { rotateToken: true, reveal: true });
+        await refreshMcpBridgeModal();
+        showToastBanner("已重置 MCP Token");
+      } else if (act === "save-mcp") {
+        const enabled = Boolean($("mcpEnabledCheck")?.checked);
+        const allowMemoryWrite = Boolean($("mcpWriteMemoryCheck")?.checked);
+        const allowWorkspaceRead = Boolean($("mcpReadWorkspaceCheck")?.checked);
+        const allowedRoots = String($("mcpAllowedRootsInput")?.value || "")
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+        await apiPost("api/mcp/config", { enabled, allowMemoryWrite, allowWorkspaceRead, allowedRoots, reveal: true });
+        await refreshMcpBridgeModal();
+        showToastBanner("MCP 配置已保存");
+      }
+    } catch (err) {
+      showToastBanner("操作失败", { detail: formatActionError(err), error: true });
+    }
   });
   $("usageModal")?.addEventListener("click", async (e) => {
     if (e.target === $("usageModal")) {
@@ -16335,6 +17900,8 @@ function bindEvents() {
     if (!toggle) return;
     const enabled = Boolean(toggle.checked);
     state.localUsageTracking = enabled;
+    const settingsUsageToggle = $("settingsLocalUsageTrackingToggle");
+    if (settingsUsageToggle) settingsUsageToggle.checked = enabled;
     try {
       await apiPost("api/settings", { localUsageTracking: enabled });
       await refreshUsageSummary({ days: state.usageDays });
@@ -16342,6 +17909,7 @@ function bindEvents() {
     } catch (error) {
       state.localUsageTracking = !enabled;
       toggle.checked = !enabled;
+      if (settingsUsageToggle) settingsUsageToggle.checked = !enabled;
       showToastBanner("保存埋点设置失败", { detail: formatActionError(error), error: true });
     }
   });
@@ -16503,7 +18071,9 @@ function bindEvents() {
     e.stopPropagation();
     void triggerDesktopAppUpdate({ openAfterBuild: choice.dataset.desktopOpen === "1" });
   });
-  $("updateModal")?.addEventListener("close", () => setDesktopUpdateMenuOpen(false));
+  $("updateModal")?.addEventListener("close", () => {
+    setDesktopUpdateMenuOpen(false);
+  });
   $("updateModal")?.addEventListener("cancel", (e) => {
     const menu = $("desktopUpdateMenu");
     if (menu && !menu.hidden) {
@@ -16614,6 +18184,105 @@ function bindEvents() {
       showToastBanner("保存设置失败", { detail: error?.message || "未知错误", error: true });
     }
   });
+  $("computerUseToggle")?.addEventListener("change", async (e) => {
+    const toggle = e.target;
+    const enabled = Boolean(toggle.checked);
+    if (enabled) {
+      state.computerUseBusy = true;
+      state.computerUseDiag = null;
+      toggle.disabled = true;
+      renderComputerUseGuideBox();
+      try {
+        const res = await apiPost("api/skills/computer-use/enable", {});
+        state.computerUseEnabled = Boolean(res?.ok && res?.computerUseEnabled !== false);
+        state.computerUseAcpMcp = Boolean(res?.computerUseAcpMcp ?? res?.ok);
+        state.computerUseDiag = res?.diagnose || res;
+        state.computerUseBusy = false;
+        toggle.checked = state.computerUseEnabled;
+        await loadMemoryAndSkillSettings();
+        if (res?.needsPermissions) {
+          startComputerUsePermPolling();
+        }
+        showToastBanner(res?.message || "已开启桌面操控", { error: !res?.ok });
+      } catch (error) {
+        state.computerUseBusy = false;
+        state.computerUseEnabled = false;
+        toggle.checked = false;
+        state.computerUseDiag = { errorMessage: formatActionError(error) };
+        showToastBanner("开启桌面操控失败", { detail: formatActionError(error), error: true });
+      } finally {
+        state.computerUseBusy = false;
+        toggle.disabled = false;
+        updateSettingsTabBadge();
+        renderComputerUseGuideBox();
+      }
+      return;
+    }
+
+    stopComputerUsePermPolling();
+    toggle.disabled = true;
+    try {
+      const res = await apiPost("api/skills/computer-use/disable", {});
+      state.computerUseEnabled = false;
+      state.computerUseAcpMcp = false;
+      state.computerUseDiag = null;
+      await loadMemoryAndSkillSettings();
+      showToastBanner(res?.message || "已关闭桌面操控");
+    } catch (error) {
+      toggle.checked = true;
+      state.computerUseEnabled = true;
+      showToastBanner("关闭桌面操控失败", { detail: formatActionError(error), error: true });
+    } finally {
+      toggle.disabled = false;
+      updateSettingsTabBadge();
+      renderComputerUseGuideBox();
+    }
+  });
+  $("computerUseGuideBox")?.addEventListener("click", async (e) => {
+    const guideBtn = e.target?.closest?.("#openComputerUsePermGuideBtn");
+    if (guideBtn) {
+      guideBtn.disabled = true;
+      try {
+        const res = await apiPost("api/skills/computer-use/permissions-guide", {});
+        showToastBanner(res?.message || "已尝试打开系统权限引导", {
+          detail: res?.command || "",
+          error: !res?.ok,
+        });
+        if (state.computerUseDiag?.needsPermissions) {
+          startComputerUsePermPolling();
+        }
+      } catch (error) {
+        showToastBanner("打开系统权限引导失败", { detail: formatActionError(error), error: true });
+      } finally {
+        guideBtn.disabled = false;
+      }
+      return;
+    }
+    const recheckBtn = e.target?.closest?.("#recheckComputerUsePermBtn");
+    if (recheckBtn) {
+      recheckBtn.disabled = true;
+      const origLabel = recheckBtn.textContent;
+      recheckBtn.textContent = "检测中…";
+      try {
+        const res = await apiPost("api/skills/computer-use/diagnose", {});
+        state.computerUseDiag = res;
+        const outEl = $("computerUseDiagOutput");
+        if (outEl) outEl.innerHTML = formatComputerUseDiagHtml(res);
+        renderComputerUseGuideBox();
+        if (res?.needsPermissions) {
+          startComputerUsePermPolling();
+        } else {
+          stopComputerUsePermPolling();
+        }
+        showToastBanner(res?.summary || (res?.ok ? "桌面操控权限已就绪" : "自检发现异常"), { error: !res?.ok });
+      } catch (error) {
+        showToastBanner("权限检测失败", { detail: formatActionError(error), error: true });
+      } finally {
+        recheckBtn.disabled = false;
+        recheckBtn.textContent = origLabel;
+      }
+    }
+  });
   $("memoryWeeklyCompactToggle")?.addEventListener("change", async (e) => {
     const weeklyCompactEnabled = Boolean(e.target.checked);
     e.target.disabled = true;
@@ -16691,14 +18360,85 @@ function bindEvents() {
       installRuntimeBtn.disabled = true;
       installRuntimeBtn.textContent = "安装中…";
       try {
-        const res = await apiPost("api/skills/install-runtime", {});
+        const res = await apiPost("api/skills/install-runtime", { tool: "cua-driver" });
         await loadMemoryAndSkillSettings();
-        showToastBanner(res?.message || "agent-desktop 安装完成", { error: !res?.ok });
+        showToastBanner(res?.message || "Cua Driver 安装完成", {
+          detail: res?.nextStep || "",
+          error: !res?.ok,
+        });
       } catch (error) {
         installRuntimeBtn.disabled = false;
-        installRuntimeBtn.textContent = "一键安装 agent-desktop";
-        showToastBanner("安装 agent-desktop 失败", { detail: formatActionError(error), error: true });
+        installRuntimeBtn.textContent = "一键安装 Cua Driver";
+        showToastBanner("安装 Cua Driver 失败", { detail: formatActionError(error), error: true });
       }
+      return;
+    }
+    const diagBtn = e.target?.closest?.("#diagnoseComputerUseBtn");
+    if (diagBtn) {
+      diagBtn.disabled = true;
+      const origLabel = diagBtn.textContent;
+      diagBtn.textContent = "自检中…";
+      try {
+        const res = await apiPost("api/skills/computer-use/diagnose", {});
+        state.computerUseDiag = res;
+        const outEl = $("computerUseDiagOutput");
+        if (outEl) outEl.innerHTML = formatComputerUseDiagHtml(res);
+        showToastBanner(res?.summary || (res?.ok ? "自检通过" : "自检发现异常"), { error: !res?.ok });
+      } catch (error) {
+        showToastBanner("Computer Use 自检失败", { detail: formatActionError(error), error: true });
+      } finally {
+        diagBtn.disabled = false;
+        diagBtn.textContent = origLabel;
+      }
+      return;
+    }
+    const connectMcpBtn = e.target?.closest?.("#connectComputerUseMcpBtn");
+    if (connectMcpBtn) {
+      connectMcpBtn.disabled = true;
+      const origLabel = connectMcpBtn.textContent;
+      connectMcpBtn.textContent = "接入中…";
+      try {
+        const res = await apiPost("api/skills/computer-use/connect", {});
+        await loadMemoryAndSkillSettings();
+        showToastBanner(res?.message || "MCP 连接检查完成", {
+          detail: res?.output ? String(res.output).slice(0, 180) : "",
+          error: !res?.ok,
+        });
+      } catch (error) {
+        showToastBanner("接入 Cua Driver MCP 失败", { detail: formatActionError(error), error: true });
+      } finally {
+        connectMcpBtn.disabled = false;
+        connectMcpBtn.textContent = origLabel;
+      }
+      return;
+    }
+    const copyCmdBtn = e.target?.closest?.("[data-copy-cu-cmd]");
+    if (copyCmdBtn) {
+      const cmd = copyCmdBtn.getAttribute("data-copy-cu-cmd") || "";
+      if (cmd) {
+        const copied = await copyTextToClipboard(cmd);
+        showToastBanner(copied ? "已复制命令" : "复制命令失败", {
+          detail: cmd,
+          error: !copied,
+        });
+      }
+    }
+  });
+  $("skillSyncTargets")?.addEventListener("change", async (e) => {
+    const toggle = e.target?.closest?.("#computerUseAcpMcpToggle");
+    if (!toggle) return;
+    const enabled = Boolean(toggle.checked);
+    state.computerUseAcpMcp = enabled;
+    toggle.disabled = true;
+    try {
+      await apiPost("api/settings", { computerUseAcpMcp: enabled });
+      showToastBanner(enabled ? "已开启 ACP 会话自动透传 Cua Driver MCP" : "已关闭 ACP 会话自动透传 Cua Driver MCP");
+    } catch (error) {
+      state.computerUseAcpMcp = !enabled;
+      toggle.checked = !enabled;
+      showToastBanner("保存设置失败", { detail: formatActionError(error), error: true });
+    } finally {
+      toggle.disabled = false;
     }
   });
   const runRescanLocalClis = async (btn = null) => {
@@ -17069,8 +18809,26 @@ function bindEvents() {
   });
 
   for (const btn of document.querySelectorAll("[data-close-modal]")) {
-    btn.addEventListener("click", () => $(btn.dataset.closeModal)?.close());
+    btn.addEventListener("click", () => {
+      if (btn.dataset.closeModal === "engineConnectModal") engineConnectController?.requestClose();
+      else if (btn.dataset.closeModal === "instanceManagerModal" && !confirmInstanceLoginClose()) return;
+      else $(btn.dataset.closeModal)?.close();
+    });
   }
+  const bindDialogBackdropClose = (dialogId, canClose = () => true) => {
+    const dialog = $(dialogId);
+    if (!dialog) return;
+    dialog.addEventListener("click", (e) => {
+      if (e.target !== dialog) return;
+      const pop = document.getElementById("acCustomSelectPopover");
+      if (pop && !pop.hidden) return;
+      if (canClose()) dialog.close();
+    });
+  };
+  for (const dialogId of ["composerContextModal", "addProjectModal", "continueThreadModal", "remoteModal"]) {
+    bindDialogBackdropClose(dialogId);
+  }
+  bindDialogBackdropClose("instanceManagerModal", () => !instanceLoginActive);
   usageTracker.installDomListeners(document, window);
 
   const vp = $("messagesViewport");
@@ -17525,6 +19283,7 @@ function recoverFromPageShow(event) {
 }
 
 async function init() {
+  const webBridgeAutoPair = consumeWebBridgeAutoPairParam();
   consumeStayRemoteParam();
   consumePendingLanSwitchFailure();
   renderProviderTabs();
@@ -17627,6 +19386,7 @@ async function init() {
   syncPermissionSelectors();
   syncNetworkSwitchMenuButton();
   bindEvents();
+  if (webBridgeAutoPair) startWebBridgeAutoPair();
   connectEvents();
   startLiveActivityPolling();
   hasInitializedApp = true;
@@ -17645,6 +19405,8 @@ async function init() {
     void apiGet("api/settings").then((res) => {
       if (res?.settings && Object.hasOwn(res.settings, "localUsageTracking")) {
         state.localUsageTracking = res.settings.localUsageTracking !== false;
+        const settingsUsageToggle = $("settingsLocalUsageTrackingToggle");
+        if (settingsUsageToggle) settingsUsageToggle.checked = state.localUsageTracking;
       }
       if (Array.isArray(res?.settings?.hiddenProviderTabs)) {
         applySyncedHiddenProviderTabs(res.settings.hiddenProviderTabs);
@@ -17715,16 +19477,16 @@ async function init() {
       } else {
         renderTopbarAndControls();
         renderActiveMessages();
-        if (isFirstRunNeedsOnboarding({ profiles: state.profiles, threads: state.threads })) {
-          try {
-            if (!sessionStorage.getItem("ac-onboarding-prompted")) {
-              sessionStorage.setItem("ac-onboarding-prompted", "1");
-              engineConnectController?.open();
-            }
-          } catch {}
-        }
+
       }
     }
+    try {
+      migrateWave1Preferences({ storage: localStorage, profiles: state.profiles, threads: state.threads });
+      state.boardViewMode = localStorage.getItem("ac-board-view-mode-v3") || "folders";
+      state.defaultPermissionMode = loadDefaultPermissionMode();
+      syncModelAndEffortSelectors();
+      renderProjectBoard();
+    } catch {}
   } catch (error) {
     state.initialThreadLoading = false;
     const errMsg = formatActionError(error, "初始化控制台失败");

@@ -2,6 +2,19 @@ function isTerminalStatus(status) {
   return Boolean(status && status !== "running" && status !== "inProgress");
 }
 
+export function codexErrorActivity(params = {}) {
+  const error = params.error;
+  const text = [...new Set([typeof error === "string" ? error : error?.message, error?.additionalDetails]
+    .map((value) => String(value || "").trim()).filter(Boolean))].join("\n");
+  return {
+    turnId: params.turnId || "",
+    status: "running",
+    phase: params.willRetry ? "等待重试" : "执行出错",
+    text: /selected model is at capacity/i.test(text) ? `模型容量已满，可换模型后重发。\n${text}` : text,
+    updatedAt: Date.now() / 1000,
+  };
+}
+
 export function mergeLiveActivity(current = {}, incoming = {}, { expectedTurnId } = {}) {
   const previous = current ?? {};
   const next = incoming ?? {};
@@ -50,12 +63,16 @@ function cleanDisplayDetail(detail, phase, rawPhase) {
 }
 
 export function humanizeLiveActivity(activity = {}, { isStreamingText = false } = {}) {
+  const rawPhase = String(activity?.phase || "").trim();
+  const rawText = String(activity?.text || "").trim();
+
+  if (rawPhase === "等待重试" || rawPhase === "执行出错") {
+    return { phase: rawPhase, detail: rawText };
+  }
+
   if (isStreamingText) {
     return { phase: "正在生成回复…", detail: "" };
   }
-
-  const rawPhase = String(activity?.phase || "").trim();
-  const rawText = String(activity?.text || "").trim();
 
   let detail = "";
   if (rawText && !RAW_STATUS_NOISE_RE.test(rawText) && !/[\r\n]/.test(rawText) && rawText.length <= 90) {

@@ -33,6 +33,10 @@ test("Task HTTP APIs: lazy sibling/child thread creation, same-cwd warning, plan
     HOME: root,
     USERPROFILE: root,
     AC_MEMORY_VAULT: "",
+    AGENT_CONTROL_DATA_DIR: "",
+    AGENT_CONTROL_NO_HOST_OPEN: "1",
+    CUA_DRIVER_BIN: "/nonexistent/cua-driver",
+    AGENT_DESKTOP_BIN: "/nonexistent/agent-desktop",
     AGENT_CONTROL_DISABLE_AUTOMATIONS: "1",
     CODEX_BIN: fileURLToPath(new URL("./helpers/mock-codex-cli.mjs", import.meta.url)),
     AGENT_CONTROL_CODEX_HOMES: JSON.stringify([{ id: "default", home: codexHome }]),
@@ -41,6 +45,7 @@ test("Task HTTP APIs: lazy sibling/child thread creation, same-cwd warning, plan
   const provider = new CodexProvider({ env });
   const srv = await createAgentControlServer({
     port: 0,
+    host: "127.0.0.1",
     dataDir,
     env,
     providers: [provider],
@@ -195,6 +200,30 @@ test("Task HTTP APIs: lazy sibling/child thread creation, same-cwd warning, plan
   const skillStatus = await request("/api/skills/status");
   assert.equal(skillStatus.status, 200);
   assert.equal(skillStatus.body.skillName, "remodeck-memory");
+  assert.equal(skillStatus.body.computerUseEnabled, false);
+  assert.equal(skillStatus.body.computerUseAcpMcp, false);
+  assert.equal(skillStatus.body.computerUseRuntime?.runtimes?.cuaDriver?.tool, "cua-driver");
+
+  const acpSettingRes = await request("/api/settings", { computerUseAcpMcp: true });
+  assert.equal(acpSettingRes.status, 200);
+  assert.equal(acpSettingRes.body.settings.computerUseAcpMcp, true);
+  const skillStatusAfter = await request("/api/skills/status");
+  assert.equal(skillStatusAfter.body.computerUseAcpMcp, true);
+
+  const disableCuRes = await request("/api/skills/computer-use/disable", {});
+  assert.equal(disableCuRes.status, 200);
+  assert.equal(disableCuRes.body.computerUseEnabled, false);
+  assert.equal(disableCuRes.body.computerUseAcpMcp, false);
+
+  const diagRes = await request("/api/skills/computer-use/diagnose", {});
+  assert.equal(diagRes.status, 200);
+  assert.equal(diagRes.body.tool, "cua-driver");
+
+  const permGuideMissingRes = await request("/api/skills/computer-use/permissions-guide", {});
+  assert.equal(permGuideMissingRes.status, 400);
+
+  const badConnect = await request("/api/skills/computer-use/connect", { clients: ["badclient"] });
+  assert.equal(badConnect.status, 400);
 
   // 8. CLI `ac-task.mjs new` auto-captures non-loose cwd and AGENT_CONTROL_THREAD_ID, while skipping loose /tmp cwd
   const repoRootDir = fileURLToPath(new URL("..", import.meta.url));
@@ -247,6 +276,10 @@ test("Task suggestions API: alias resolution on POST /api/tasks and promote / me
     HOME: root,
     USERPROFILE: root,
     AC_MEMORY_VAULT: "",
+    AGENT_CONTROL_DATA_DIR: "",
+    AGENT_CONTROL_NO_HOST_OPEN: "1",
+    CUA_DRIVER_BIN: "/nonexistent/cua-driver",
+    AGENT_DESKTOP_BIN: "/nonexistent/agent-desktop",
     AGENT_CONTROL_DISABLE_AUTOMATIONS: "1",
     CODEX_BIN: fileURLToPath(new URL("./helpers/mock-codex-cli.mjs", import.meta.url)),
     AGENT_CONTROL_CODEX_HOMES: JSON.stringify([{ id: "default", home: codexHome }]),

@@ -15,6 +15,7 @@ export class NdjsonWorkerClient {
   #resolveLaunch;
   #child = null;
   #readyPromise = null;
+  #ready = false;
   #stdoutBuf = "";
   #pending = new Map();
 
@@ -39,10 +40,15 @@ export class NdjsonWorkerClient {
     this.#resolveLaunch = resolveLaunch;
   }
 
+  get ready() {
+    return this.#ready;
+  }
+
   reset(reason = `${this.#label} 进程已关闭`) {
     const child = this.#child;
     this.#child = null;
     this.#readyPromise = null;
+    this.#ready = false;
     this.#stdoutBuf = "";
     if (child && !child.killed) {
       try { child.kill("SIGTERM"); } catch {}
@@ -100,6 +106,7 @@ export class NdjsonWorkerClient {
 
       this.#child = child;
       child.stdin?.on?.("error", () => {});
+      child.stdout.setEncoding?.("utf8");
       let stderrTail = "";
 
       child.stderr?.on?.("data", (chunk) => {
@@ -108,7 +115,7 @@ export class NdjsonWorkerClient {
 
       child.stdout.on("data", (chunk) => {
         if (this.#child !== child) return;
-        this.#stdoutBuf += chunk.toString("utf8");
+        this.#stdoutBuf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
         while (true) {
           const nl = this.#stdoutBuf.indexOf("\n");
           if (nl === -1) break;
@@ -125,6 +132,7 @@ export class NdjsonWorkerClient {
             settledReady = true;
             clearTimeout(readyTimer);
             if (msg.ready) {
+              this.#ready = true;
               resolveReady(child);
             } else {
               const errMsg = msg.error || `${this.#label} 初始化失败`;
@@ -180,6 +188,7 @@ export class NdjsonWorkerClient {
     timeoutMessage = `${this.#label} 请求超时`,
     errorMessage = `${this.#label} 请求失败`,
     launchArg = undefined,
+    resetOnTimeout = true,
   } = {}) {
     const child = await this.ensureReady(launchArg);
     const reqId = id || (idPrefix ? `${idPrefix}${randomUUID().slice(0, 10)}` : randomUUID());
@@ -188,7 +197,9 @@ export class NdjsonWorkerClient {
     return new Promise((resolveDone, rejectDone) => {
       const timer = setTimeout(() => {
         this.#pending.delete(reqId);
-        this.reset(timeoutMessage);
+        if (resetOnTimeout) {
+          this.reset(timeoutMessage);
+        }
         rejectDone(new Error(timeoutMessage));
       }, effectiveTimeout);
       timer.unref?.();

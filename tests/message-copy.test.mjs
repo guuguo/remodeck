@@ -115,3 +115,56 @@ test("messages render formatted timestamps when turn or item timestamps exist", 
   });
   assert.doesNotMatch(noTimeHtml, /class="msg-time"/);
 });
+
+test("multi-reply and running turns guard against leaking turn.completedAt onto earlier replies", () => {
+  const ts1 = Math.floor(new Date(2026, 10, 20, 14, 3, 0).getTime() / 1000);
+  const ts2 = Math.floor(new Date(2026, 10, 20, 14, 18, 0).getTime() / 1000);
+  const ts3 = Math.floor(new Date(2026, 10, 20, 15, 35, 0).getTime() / 1000);
+
+  // 1. When each agentMessage has its own completedAt, each renders its own timestamp.
+  const ownTimesHtml = renderTurnHtml({
+    status: "completed",
+    startedAt: ts1,
+    completedAt: ts3,
+    items: [
+      { type: "userMessage", createdAt: ts1, content: [{ type: "text", text: "开始" }] },
+      { type: "agentMessage", text: "第一段回复", completedAt: ts2 },
+      { type: "commandExecution", command: "echo step", status: "completed" },
+      { type: "agentMessage", text: "第二段回复", completedAt: ts3 },
+    ],
+  });
+  assert.match(ownTimesHtml, /title="2026-11-20 14:03:00"/);
+  assert.match(ownTimesHtml, /title="2026-11-20 14:18:00"/);
+  assert.equal((ownTimesHtml.match(/title="2026-11-20 15:35:00"/g) || []).length, 1);
+
+  // 2. When earlier agentMessage lacks item timestamp, only the final primary reply falls back to turn.completedAt.
+  const fallbackGuardedHtml = renderTurnHtml({
+    status: "completed",
+    startedAt: ts1,
+    completedAt: ts3,
+    items: [
+      { type: "userMessage", content: [{ type: "text", text: "开始" }] },
+      { type: "agentMessage", text: "早期无时间戳回复" },
+      { type: "commandExecution", command: "echo next", status: "completed" },
+      { type: "agentMessage", text: "最终回复" },
+    ],
+  });
+  assert.equal((fallbackGuardedHtml.match(/class="msg-time"/g) || []).length, 2);
+  assert.match(fallbackGuardedHtml, /title="2026-11-20 14:03:00"/);
+  assert.equal((fallbackGuardedHtml.match(/title="2026-11-20 15:35:00"/g) || []).length, 1);
+
+  // 3. While running with trailing process items, an agentMessage without item timestamp must not render moving turn.completedAt.
+  const runningTailHtml = renderTurnHtml({
+    status: "inProgress",
+    startedAt: ts1,
+    completedAt: ts3,
+    items: [
+      { type: "userMessage", content: [{ type: "text", text: "开始" }] },
+      { type: "agentMessage", text: "中间汇报" },
+      { type: "commandExecution", command: "npm test", status: "inProgress" },
+    ],
+  });
+  assert.equal((runningTailHtml.match(/class="msg-time"/g) || []).length, 1);
+  assert.match(runningTailHtml, /title="2026-11-20 14:03:00"/);
+  assert.doesNotMatch(runningTailHtml, /title="2026-11-20 15:35:00"/);
+});

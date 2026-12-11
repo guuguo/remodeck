@@ -1,4 +1,6 @@
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261204c";
+import { renderUnifiedAccountRows } from "./unified-accounts.js?v=20261210wave2j";
+import { accountTypeLabel, credentialSourceLabel, MISSING_KEY_HINT } from "./account-setup.js?v=20261210wave2j";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261210wave2j";
 
 export const PROVIDER_META = Object.freeze({
   all: { id: "all", label: "全部", short: "全部" },
@@ -77,13 +79,126 @@ export const CLAUDE_API_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "custom",
-    label: "自定义 Anthropic 兼容中转 / 网关",
+    label: "Anthropic 中转站",
     shortName: "自定义 API",
     baseUrl: "",
     defaultModel: "",
     hint: "填写兼容 Anthropic Messages 协议的网关 Base URL、API Key 与可选模型 ID。",
   }),
 ]);
+
+export const CODEX_API_PRESETS = Object.freeze([
+  Object.freeze({
+    id: "custom_responses",
+    label: "Codex 中转站（Responses API）",
+    shortName: "Codex 中转站",
+    baseUrl: "",
+    wireApi: "responses",
+    defaultModel: "gpt-5.3-codex",
+    hint: "适用于支持 OpenAI Responses API (/v1/responses) 的 Codex 中转站或代理网关。",
+  }),
+  Object.freeze({
+    id: "openrouter",
+    label: "OpenRouter（OpenAI 兼容）",
+    shortName: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    wireApi: "chat",
+    defaultModel: "openai/gpt-5.3-codex",
+    hint: "OpenRouter 官方 OpenAI 兼容接口，可调度 GPT、Claude、DeepSeek 等多模型。",
+  }),
+  Object.freeze({
+    id: "deepseek",
+    label: "DeepSeek（OpenAI 兼容）",
+    shortName: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    wireApi: "chat",
+    defaultModel: "deepseek-chat",
+    hint: "DeepSeek 官方 OpenAI 兼容端点，使用 chat 协议。",
+  }),
+  Object.freeze({
+    id: "kimi",
+    label: "Kimi（月之暗面 OpenAI 兼容）",
+    shortName: "Kimi API",
+    baseUrl: "https://api.moonshot.cn/v1",
+    wireApi: "chat",
+    defaultModel: "kimi-k2.5",
+    hint: "Moonshot 开放平台官方 OpenAI 兼容端点。",
+  }),
+  Object.freeze({
+    id: "glm",
+    label: "智谱 GLM（BigModel OpenAI 兼容）",
+    shortName: "智谱 GLM",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    wireApi: "chat",
+    defaultModel: "glm-4.7",
+    hint: "智谱开放平台标准 OpenAI 兼容接口。",
+  }),
+  Object.freeze({
+    id: "bailian",
+    label: "阿里云百炼（OpenAI 兼容）",
+    shortName: "阿里百炼",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    wireApi: "chat",
+    defaultModel: "qwen3-coder-plus",
+    hint: "阿里云百炼官方 OpenAI 兼容接口。",
+  }),
+  Object.freeze({
+    id: "ark",
+    label: "火山方舟（OpenAI 兼容）",
+    shortName: "火山方舟",
+    baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+    wireApi: "chat",
+    defaultModel: "doubao-seed-2.0-code",
+    hint: "火山方舟官方 OpenAI 兼容接口。",
+  }),
+  Object.freeze({
+    id: "siliconflow",
+    label: "硅基流动 SiliconFlow",
+    shortName: "硅基流动",
+    baseUrl: "https://api.siliconflow.cn/v1",
+    wireApi: "chat",
+    defaultModel: "Qwen/Qwen3-Coder-480B-A35B-Instruct",
+    hint: "硅基流动官方 OpenAI 兼容端点。",
+  }),
+  Object.freeze({
+    id: "openai",
+    label: "OpenAI 官方 API",
+    shortName: "OpenAI API",
+    baseUrl: "",
+    wireApi: "responses",
+    defaultModel: "gpt-5.3-codex",
+    hint: "留空 Base URL 即直连 OpenAI 官方 API（仅写入 auth.json 的 OPENAI_API_KEY）。",
+  }),
+  Object.freeze({
+    id: "custom_chat",
+    label: "OpenAI 中转站（Chat Completions）",
+    shortName: "自定义 API",
+    baseUrl: "",
+    wireApi: "chat",
+    defaultModel: "",
+    hint: "填写兼容 OpenAI Chat Completions (/v1/chat/completions) 的 Base URL 与模型 ID。",
+  }),
+]);
+
+export function matchCodexApiPreset(baseUrl = "", wireApi = "") {
+  const clean = String(baseUrl || "").trim().replace(/\/+$/, "").toLowerCase();
+  if (!clean) {
+    return String(wireApi || "").trim().toLowerCase() === "chat" ? "custom_chat" : "openai";
+  }
+  for (const item of CODEX_API_PRESETS) {
+    if (!item.baseUrl) continue;
+    if (clean === item.baseUrl.replace(/\/+$/, "").toLowerCase()) return item.id;
+  }
+  if (/openrouter\.ai/.test(clean)) return "openrouter";
+  if (/deepseek\.com/.test(clean)) return "deepseek";
+  if (/moonshot\.cn|moonshot\.ai/.test(clean)) return "kimi";
+  if (/bigmodel\.cn|api\.z\.ai/.test(clean)) return "glm";
+  if (/aliyuncs\.com/.test(clean)) return "bailian";
+  if (/volces\.com/.test(clean)) return "ark";
+  if (/siliconflow\.(?:cn|com)/.test(clean)) return "siliconflow";
+  if (/^https?:\/\/api\.openai\.com(?:\/|$)/.test(clean)) return "openai";
+  return String(wireApi || "").trim().toLowerCase() === "chat" ? "custom_chat" : "custom_responses";
+}
 
 export function matchClaudeApiPreset(baseUrl = "") {
   const clean = String(baseUrl || "").trim().replace(/\/+$/, "").toLowerCase();
@@ -116,6 +231,7 @@ export const KNOWN_ACP_PROVIDER_META = Object.freeze({
   codebuddy: { id: "codebuddy", label: "CodeBuddy", short: "CodeBuddy" },
   iflow: { id: "iflow", label: "iFlow CLI", short: "iFlow" },
   vibe: { id: "vibe", label: "Mistral Vibe", short: "Vibe" },
+  web: { id: "web", label: "网页 AI", short: "Web" },
 });
 
 const DYNAMIC_PROVIDER_META = globalThis[Symbol.for("agentControl.dynamicProviderMeta")]
@@ -138,10 +254,10 @@ export function getDynamicProviderIds() {
 }
 
 export const UI_PERMISSION_MODES = Object.freeze([
-  { value: "turbo", label: "Turbo（自动批准）" },
+  { value: "turbo", label: "Turbo · 全自动·不询问" },
   { value: "workspace", label: "工作区读写" },
   { value: "full", label: "自动安全命令 (Auto)" },
-  { value: "safe", label: "只读 / 询问" },
+  { value: "safe", label: "先问我" },
   { value: "plan", label: "仅规划 (Plan)" },
 ]);
 
@@ -458,7 +574,7 @@ export function permissionModeDisplayLabel(mode) {
 
 export function resolveModelsForProvider(modelsByProvider = {}, allModels = [], provider = "antigravity") {
   const direct = Array.isArray(modelsByProvider?.[provider]) ? modelsByProvider[provider] : [];
-  if (direct.length) return direct;
+  if (direct.length) return direct.filter((model) => !model.provider || model.provider === provider);
   const filtered = (Array.isArray(allModels) ? allModels : []).filter((m) => m.provider === provider);
   if (filtered.length) return filtered;
   if (CLIENT_FALLBACK_MODELS[provider]) {
@@ -530,7 +646,7 @@ export function permissionVisualMeta(mode = "turbo") {
     case "workspace":
       return { value: "workspace", iconName: "edit", icon: iconSvg("edit", { size: 12 }), shortLabel: "读写", tone: "workspace", label };
     case "safe":
-      return { value: "safe", iconName: "shield", icon: iconSvg("shield", { size: 12 }), shortLabel: "询问", tone: "safe", label };
+      return { value: "safe", iconName: "shield", icon: iconSvg("shield", { size: 12 }), shortLabel: "先问我", tone: "safe", label };
     case "plan":
       return { value: "plan", iconName: "compass", icon: iconSvg("compass", { size: 12 }), shortLabel: "规划", tone: "plan", label };
     default:
@@ -1314,9 +1430,9 @@ export function summarizeTelemetryMobileBadge(profiles = [], telemetry = null, v
 }
 
 function renderTelemetryPickerPanelHtml(items, visibleSet) {
-  return `<div class="telemetry-picker-panel" role="group" aria-label="选择要显示的 Agent 实例">
+  return `<div class="telemetry-picker-panel" role="group" aria-label="选择要显示的 Agent 账号">
     <div class="telemetry-picker-head">
-      <span class="telemetry-picker-title">勾选展示实例 (${visibleSet.size}/${items.length})</span>
+      <span class="telemetry-picker-title">勾选展示账号 (${visibleSet.size}/${items.length})</span>
       <div class="telemetry-picker-quick">
         <button type="button" class="telemetry-picker-link" data-telemetry-pick-action="default">恢复默认</button>
         <button type="button" class="telemetry-picker-link" data-telemetry-pick-action="all">全选</button>
@@ -1584,7 +1700,7 @@ export function renderAgentTelemetryBarHtml(profiles = [], telemetry = null, {
     : (worstTone === "danger" ? "is-danger" : (worstTone === "warn" ? "is-warn" : ""));
 
   const gridOrEmptyHtml = items.length && !visibleItems.length
-    ? `<div class="telemetry-empty-hint">未选择展示任何实例 · 点击上方「显示」勾选需要展示的 Agent</div>`
+    ? `<div class="telemetry-empty-hint">未选择展示任何账号 · 点击上方「显示」勾选需要展示的 Agent</div>`
     : `<div class="telemetry-bar-grid">${cardsHtml}</div>`;
 
   return `<div class="telemetry-bar-shell is-expanded">
@@ -1598,8 +1714,8 @@ export function renderAgentTelemetryBarHtml(profiles = [], telemetry = null, {
       </div>
       <div class="telemetry-summary-actions">
         <button type="button" class="telemetry-action-btn is-iq-bench" data-open-iq-bench="" title="用经典 SVG 动画题横评各 Agent 与模型智商">${iconSvg("sparkles", { size: 12 })} <span>测智</span></button>
-        <button type="button" class="telemetry-action-btn" data-open-instance-modal="" title="多开独立实例并登录接管">${iconSvg("plus", { size: 12 })} <span>多开实例</span></button>
-        ${items.length ? `<button type="button" class="telemetry-action-btn ${pickerOpen ? "is-open" : ""}" data-telemetry-picker-toggle aria-expanded="${pickerOpen ? "true" : "false"}" title="选择要显示的 Agent 实例">${iconSvg("settings", { size: 12 })} <span>显示 (${visibleItems.length}/${items.length})</span></button>` : ""}
+        <button type="button" class="telemetry-action-btn" data-open-instance-modal="" title="多开独立账号并登录接管">${iconSvg("plus", { size: 12 })} <span>管理账号</span></button>
+        ${items.length ? `<button type="button" class="telemetry-action-btn ${pickerOpen ? "is-open" : ""}" data-telemetry-picker-toggle aria-expanded="${pickerOpen ? "true" : "false"}" title="选择要显示的 Agent 账号">${iconSvg("settings", { size: 12 })} <span>显示 (${visibleItems.length}/${items.length})</span></button>` : ""}
         <button type="button" class="telemetry-action-btn" data-telemetry-refresh ${refreshing ? "disabled" : ""} title="手动刷新 Agent 额度与状态">${refreshing ? "刷新中…" : `${iconSvg("refresh", { size: 12 })} <span>刷新</span>`}</button>
         <button type="button" class="telemetry-action-btn ${expanded ? "is-open" : ""}" data-telemetry-toggle aria-expanded="${expanded ? "true" : "false"}">${expanded ? `<span>收起</span>${iconSvg("chevron-up", { size: 11 })}` : `<span>详情</span>${iconSvg("chevron-down", { size: 11 })}`}</button>
         <button type="button" class="telemetry-action-btn mobile-only" data-telemetry-mobile-close title="收起监控面板" aria-label="收起监控面板">${iconSvg("close", { size: 12 })}</button>
@@ -2002,7 +2118,7 @@ export function renderProfilePillsHtml(profiles = [], {
   const resolvedProvider = String(provider || sorted[0]?.provider || "").trim().toLowerCase();
   const canManageProvider = resolvedProvider === "codex" || resolvedProvider === "claude";
   if (!sorted.length) {
-    return `<div class="profile-pills-empty">未检测到可用实例${allowManageButton && canManageProvider ? ` <button type="button" class="profile-pill-add-btn" data-open-instance-modal="${escapeAttrHtml(resolvedProvider)}" title="新建或管理多开独立实例">${iconSvg("plus", { size: 11 })}<span>多开</span></button>` : ""}</div>`;
+    return `<div class="profile-pills-empty">未检测到可用账号${allowManageButton && canManageProvider ? ` <button type="button" class="profile-pill-add-btn" data-open-instance-modal="${escapeAttrHtml(resolvedProvider)}" title="新建或管理多开独立账号">${iconSvg("plus", { size: 11 })}<span>多开</span></button>` : ""}</div>`;
   }
   const showDisableToggle = sorted.length >= 2;
   const cardsHtml = sorted.map((p) => {
@@ -2054,50 +2170,13 @@ export function renderProfilePillsHtml(profiles = [], {
             ${hasQuotaPct ? `<span class="quota-mini-bar profile-pill-meter" aria-hidden="true"><span class="quota-mini-fill ${toneClass}" style="width:${Math.max(0, Math.min(100, Math.round(quotaPct)))}%"></span></span>` : ""}
           </span>
         </button>
-        <div class="profile-pill-actions">
-          ${showQuickLogin ? `
-            <button
-              type="button"
-              class="profile-pill-action-btn is-copy-login"
-              data-login-profile="${escapeAttrHtml(p.id)}"
-              data-login-provider="${escapeAttrHtml(p.provider || "")}"
-              data-login-mode="${p.provider === "codex" ? "oauth" : "terminal"}"
-              title="登录此独立实例并交给 RemoDeck 后台控制"
-            >去登录</button>
-          ` : ""}
-          ${copyLoginCmd ? `
-            <button
-              type="button"
-              class="profile-pill-action-btn is-copy-login"
-              data-copy-login-cmd="${escapeAttrHtml(copyLoginCmd)}"
-              title="复制终端登录命令：${escapeAttrHtml(copyLoginCmd)}"
-            >复制登录</button>
-          ` : ""}
-          <button
-            type="button"
-            class="profile-pill-action-btn"
-            data-probe-profile="${escapeAttrHtml(p.id)}"
-            data-probe-provider="${escapeAttrHtml(p.provider || "")}"
-            ${isProbing ? "disabled" : ""}
-            title="手动测通该实例"
-          >${isProbing ? "…" : "测通"}</button>
-          ${(showDisableToggle || meta.status === "disabled") ? `
-            <button
-              type="button"
-              class="profile-pill-action-btn ${meta.status === "disabled" ? "is-enable" : "is-disable"}"
-              data-toggle-disable-profile="${escapeAttrHtml(p.id)}"
-              data-profile-provider="${escapeAttrHtml(p.provider || "")}"
-              data-next-disabled="${meta.status === "disabled" ? "0" : "1"}"
-              title="${meta.status === "disabled" ? "重新启用该实例" : "停用该实例（不再作为默认首选项）"}"
-            >${meta.status === "disabled" ? "启用" : "停用"}</button>
-          ` : ""}
-        </div>
+        <div class="profile-pill-actions"><button type="button" class="profile-pill-action-btn" data-open-instance-modal="${escapeAttrHtml(resolvedProvider)}">智能体与账号</button></div>
       </div>
     `;
   }).join("");
 
   if (allowManageButton && canManageProvider) {
-    return `${cardsHtml}<button type="button" class="profile-pill-add-btn" data-open-instance-modal="${escapeAttrHtml(resolvedProvider)}" title="新建或管理多开独立实例">${iconSvg("plus", { size: 11 })}<span>多开</span></button>`;
+    return `${cardsHtml}<button type="button" class="profile-pill-add-btn" data-open-instance-modal="${escapeAttrHtml(resolvedProvider)}" title="新建或管理多开独立账号">${iconSvg("plus", { size: 11 })}<span>多开</span></button>`;
   }
   return cardsHtml;
 }
@@ -2105,132 +2184,10 @@ export function renderProfilePillsHtml(profiles = [], {
 export function renderInstanceManagerListHtml(profiles = [], {
   provider = "codex",
   probingKeys = new Set(),
+  hostName = "",
+  isRemoteRequest = false,
 } = {}) {
-  const cleanProvider = String(provider || "codex").trim().toLowerCase();
-  const list = sortProfilesByAvailability(filterProfilesByProvider(profiles, cleanProvider));
-  if (!list.length) {
-    return `<div class="empty-state">暂未发现 ${escapeAttrHtml(providerDisplayName(cleanProvider))} 实例，可在上方创建新的独立多开实例。</div>`;
-  }
-  const showDisableToggle = list.length >= 2;
-  return list.map((p) => {
-    const meta = profileHealthVisualMeta(p);
-    const key = p.key || `${p.provider}:${p.id}`;
-    const isProbing = probingKeys?.has?.(key) || probingKeys?.has?.(`${p.provider}:*`);
-    const displayName = compactProfileDisplayLabel(p.label || p.id || "默认", p.provider);
-    const hint = formatProfileIdentityHint(p);
-    const apiLabel = cleanProvider === "claude" && p.apiConfig?.configured
-      ? `API · ${p.apiConfig.endpointLabel || "已配置"}${p.apiConfig.model ? ` (${p.apiConfig.model})` : ""}`
-      : "";
-    const primaryHint = (apiLabel && !p.account?.email && !p.health?.alias) ? apiLabel : hint;
-    const quotaSummary = String(p.quota?.summaryText || "").trim();
-    const subParts = [
-      primaryHint,
-      apiLabel && primaryHint !== apiLabel ? apiLabel : "",
-      meta.badgeText,
-    ];
-    if (quotaSummary && quotaSummary !== meta.badgeText) subParts.push(quotaSummary);
-    const subText = subParts.filter(Boolean).join(" · ");
-    const sourceBadge = p.managed ? "托管多开" : "本机发现";
-    const dirText = String(p.cliConfigDir || p.home || "");
-
-    const codexActions = cleanProvider === "codex"
-      ? `
-        <button
-          type="button"
-          class="btn-secondary btn-xs is-primary-outline"
-          data-login-profile="${escapeAttrHtml(p.id)}"
-          data-login-provider="codex"
-          data-login-mode="oauth"
-          title="拉起独立浏览器 OAuth 登录，完成后自动由 RemoDeck 接管"
-        >${p.needsLogin ? "浏览器登录" : "换绑账号"}</button>
-        <button
-          type="button"
-          class="btn-secondary btn-xs"
-          data-login-profile="${escapeAttrHtml(p.id)}"
-          data-login-provider="codex"
-          data-login-mode="app"
-          title="使用该独立实例目录打开 Codex 桌面端，登录或查看后可随时关闭"
-        >开客户端</button>
-        <button type="button" class="btn-secondary btn-xs"
-          data-import-codex-token="${escapeAttrHtml(p.id)}">导入 Token</button>
-        <button type="button" class="btn-secondary btn-xs"
-          data-refresh-codex-token="${escapeAttrHtml(p.id)}"
-          title="通过 Codex 官方登录流程刷新该实例的 OAuth Token">刷新 Token</button>
-        <button type="button" class="btn-secondary btn-xs"
-          data-codex-auth-inbox="${escapeAttrHtml(p.id)}">凭证收集箱</button>
-      `
-      : "";
-
-    const claudeActions = cleanProvider === "claude"
-      ? `
-        <button
-          type="button"
-          class="btn-secondary btn-xs is-primary-outline"
-          data-config-claude-api="${escapeAttrHtml(p.id)}"
-          title="配置 Anthropic API Key 或 DeepSeek / Kimi / 智谱 / 百炼 / 火山方舟等兼容接口"
-        >${p.apiConfig?.configured ? "编辑 API" : "配置 API"}</button>
-        <button
-          type="button"
-          class="btn-secondary btn-xs"
-          data-login-profile="${escapeAttrHtml(p.id)}"
-          data-login-provider="claude"
-          data-login-mode="terminal"
-          title="打开终端以独立目录执行 claude auth login"
-        >终端登录</button>
-        ${p.loginCommand ? `
-          <button
-            type="button"
-            class="btn-secondary btn-xs"
-            data-copy-login-cmd="${escapeAttrHtml(p.loginCommand)}"
-            title="复制独立终端登录命令"
-          >复制命令</button>
-        ` : ""}
-      `
-      : "";
-
-    return `
-      <div class="instance-mgr-card ${meta.dotClass}${isProbing ? " is-probing" : ""}" data-profile-key="${escapeAttrHtml(key)}">
-        <div class="instance-mgr-main">
-          <div class="instance-mgr-head">
-            <span class="profile-status-dot ${meta.dotClass}" aria-hidden="true"></span>
-            <strong class="instance-mgr-name">${escapeAttrHtml(displayName)}</strong>
-            <span class="instance-mgr-badge${p.managed ? " is-managed" : ""}">${sourceBadge}</span>
-          </div>
-          <div class="instance-mgr-meta">${escapeAttrHtml(subText || "已就绪")}</div>
-          ${dirText ? `<div class="instance-mgr-path" title="${escapeAttrHtml(dirText)}">${escapeAttrHtml(dirText)}</div>` : ""}
-        </div>
-        <div class="instance-mgr-actions">
-          ${codexActions}
-          ${claudeActions}
-          <button
-            type="button"
-            class="btn-secondary btn-xs"
-            data-probe-profile="${escapeAttrHtml(p.id)}"
-            data-probe-provider="${escapeAttrHtml(p.provider || "")}"
-            ${isProbing ? "disabled" : ""}
-          >${isProbing ? "测通中…" : "测通"}</button>
-          ${(showDisableToggle || meta.status === "disabled") ? `
-            <button
-              type="button"
-              class="btn-secondary btn-xs"
-              data-toggle-disable-profile="${escapeAttrHtml(p.id)}"
-              data-profile-provider="${escapeAttrHtml(p.provider || "")}"
-              data-next-disabled="${meta.status === "disabled" ? "0" : "1"}"
-            >${meta.status === "disabled" ? "启用" : "停用"}</button>
-          ` : ""}
-          ${p.managed ? `
-            <button
-              type="button"
-              class="btn-secondary btn-xs is-danger-outline"
-              data-delete-profile="${escapeAttrHtml(p.id)}"
-              data-profile-provider="${escapeAttrHtml(p.provider || "")}"
-              title="从托管多开列表移除（保留本地目录文件）"
-            >移除</button>
-          ` : ""}
-        </div>
-      </div>
-    `;
-  }).join("");
+  return renderUnifiedAccountRows(profiles, { provider, probingKeys, hostName, isRemoteRequest });
 }
 
 export function filterProfilesByProvider(profiles = [], provider = "all") {
@@ -2290,7 +2247,7 @@ export function resolveVisibleProviderOrder(
   const providersWithVisibleItems = new Set(
     items.filter((item) => visibleItemKeys.has(item.key)).map((item) => item.provider),
   );
-  return baseOrder.filter((prov) => !providersWithItems.has(prov) || providersWithVisibleItems.has(prov));
+  return baseOrder.filter((prov) => prov === "web" || !providersWithItems.has(prov) || providersWithVisibleItems.has(prov));
 }
 
 export function renderProviderPillsHtml({

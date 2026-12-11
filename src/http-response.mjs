@@ -78,7 +78,7 @@ export function mergeVaryHeader(existing, token = "Accept-Encoding") {
   return parts.join(", ");
 }
 
-export function sendJson(response, status, payload, { requestId, request = null } = {}) {
+export function sendJson(response, status, payload, { requestId, request = null, extraHeaders = null } = {}) {
   if (response.headersSent || response.writableEnded || response.destroyed || pendingJsonResponses.has(response)) {
     return false;
   }
@@ -122,6 +122,7 @@ export function sendJson(response, status, payload, { requestId, request = null 
       Vary: "Accept-Encoding",
       ...(compressed ? { "Content-Encoding": "gzip" } : {}),
       ...(requestId ? { "X-Request-Id": requestId } : {}),
+      ...(extraHeaders && typeof extraHeaders === "object" ? extraHeaders : {}),
     });
     response.end(isHead ? undefined : body);
     return true;

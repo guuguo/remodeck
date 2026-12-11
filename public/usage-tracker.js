@@ -1,3 +1,4 @@
+export const FUNNEL_EVENTS = Object.freeze(["app_open", "account_usable", "project_selected", "first_send", "first_reply_ok"]);
 const INTERACTIVE_SELECTOR = "button, a, summary, [role='button'], [role='tab']";
 
 function detectDeviceType() {
@@ -49,7 +50,7 @@ function classifyByDataset(el) {
       type: "ui.click",
       area: "inspector",
       target: "inspector.details",
-      label: "展开产线详情",
+      label: "展开项目详情",
       meta: { expanded: willOpen },
     };
   }
@@ -78,13 +79,13 @@ function classifyByDataset(el) {
     return { type: "ui.click", area: "inspector", target: "inspector.assign_topic", label: "调整会话归属" };
   }
   if ("moSelectDispatchTopic" in ds) {
-    return { type: "ui.click", area: "inspector", target: "inspector.dispatch", label: "弹窗定向派工" };
+    return { type: "ui.click", area: "inspector", target: "inspector.dispatch", label: "弹窗定向分配任务" };
   }
   if ("newInCwd" in ds) {
     return { type: "ui.click", area: "inspector", target: "inspector.new_thread", label: "弹窗新建会话" };
   }
   if ("spriteSummonTopic" in ds) {
-    return { type: "ui.click", area: "inspector", target: "inspector.sprite", label: "产线召唤小精灵" };
+    return { type: "ui.click", area: "inspector", target: "inspector.sprite", label: "项目召唤小精灵" };
   }
   if ("tycoonSelectTopic" in ds) {
     return { type: "ui.click", area: "tycoon", target: "tycoon.select_topic", label: "3D 打开项目弹窗" };
@@ -105,7 +106,7 @@ function classifyByDataset(el) {
     return { type: "ui.click", area: "tycoon", target: "tycoon.open_incubator", label: "灵感孵化温室" };
   }
   if ("tycoonOpenDirectory" in ds) {
-    return { type: "ui.click", area: "tycoon", target: "tycoon.open_directory", label: "全园区目录" };
+    return { type: "ui.click", area: "tycoon", target: "tycoon.open_directory", label: "全工作区目录" };
   }
   if ("tycoonOpenRecentDone" in ds) {
     return { type: "ui.click", area: "tycoon", target: "tycoon.open_recent_done", label: "新完成未读面板" };
@@ -198,6 +199,14 @@ function classifyByDataset(el) {
       label: "更新弹窗 Tab",
     };
   }
+  if ("settingsTab" in ds) {
+    return {
+      type: "ui.click",
+      area: "modal",
+      target: `settings.tab.${String(ds.settingsTab || "general").toLowerCase()}`,
+      label: "设置弹窗 Tab",
+    };
+  }
   return null;
 }
 
@@ -209,6 +218,7 @@ const STATIC_ID_EVENTS = Object.freeze({
   sidebarBatchSelectBtn: { type: "ui.click", area: "sidebar", target: "sidebar.batch_select", label: "批量多选" },
   sidebarAutomationsBtn: { type: "ui.click", area: "sidebar", target: "topbar.more.automations", label: "定时任务托管" },
   sidebarUpdateBtn: { type: "ui.click", area: "sidebar", target: "topbar.more.update", label: "版本与更新" },
+  sidebarSettingsBtn: { type: "ui.click", area: "sidebar", target: "settings.open", label: "打开设置" },
   themeToggleBtn: { type: "ui.click", area: "sidebar", target: "sidebar.theme_toggle", label: "切换日夜主题" },
   voiceModeBtn: { type: "ui.click", area: "topbar", target: "topbar.voice", label: "小精灵助手" },
   terminalToggleBtn: { type: "ui.click", area: "topbar", target: "topbar.terminal", label: "内置交互终端" },
@@ -217,7 +227,8 @@ const STATIC_ID_EVENTS = Object.freeze({
   openTasksModalBtn: { type: "ui.click", area: "topbar", target: "topbar.more.tasks", label: "树状任务管理" },
   openIqBenchMenuBtn: { type: "ui.click", area: "topbar", target: "topbar.more.iq_bench", label: "SVG 测智实验室" },
   openAutomationsModalBtn: { type: "ui.click", area: "topbar", target: "topbar.more.automations", label: "定时任务托管" },
-  openEngineConnectBtn: { type: "ui.click", area: "topbar", target: "topbar.more.engine_connect", label: "连接 AI 引擎" },
+  openEngineConnectBtn: { type: "ui.click", area: "topbar", target: "topbar.more.engine_connect", label: "连接智能体" },
+  openSettingsModalBtn: { type: "ui.click", area: "topbar", target: "settings.open", label: "打开设置" },
   openUpdateModalBtn: { type: "ui.click", area: "topbar", target: "topbar.more.update", label: "版本与更新" },
   openUsageModalBtn: { type: "ui.click", area: "topbar", target: "topbar.more.usage", label: "使用习惯分析" },
 });
@@ -417,6 +428,7 @@ export function createUsageTracker({
 
   function installDomListeners(doc = typeof document !== "undefined" ? document : null, win = typeof window !== "undefined" ? window : null) {
     if (!doc) return () => {};
+    funnel("app_open");
     const onClick = (event) => {
       trackClick(event?.target);
     };
@@ -444,7 +456,14 @@ export function createUsageTracker({
     };
   }
 
+  const funnelSeen = new Set();
+  function funnel(name) {
+    if (!FUNNEL_EVENTS.includes(name) || funnelSeen.has(name) || !enabled()) return;
+    funnelSeen.add(name);
+    enqueue({ type: name, area: "onboarding", target: name, label: name });
+  }
   return {
+    funnel,
     track(evt) {
       enqueue(evt);
     },

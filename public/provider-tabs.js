@@ -4,7 +4,7 @@ import {
   getDynamicProviderIds,
   providerDisplayName,
   providerShortBadge,
-} from "./instance-switcher.js?v=20261203u";
+} from "./instance-switcher.js?v=20261210wave2j";
 
 export const PROVIDER_TABS_PREF_KEY = "agentControl.hiddenProviderTabs.v1";
 const coreProviders = Object.keys(PROVIDER_META).filter((id) => id !== "all");
@@ -57,17 +57,15 @@ function isProviderTabProfileAvailable(profile) {
   if (profile.account?.signedIn === false) return false;
   return (
     Boolean(profile?.account?.signedIn || profile?.authenticated)
-    || (Boolean(profile?.autoDiscovered || profile?.customConfigured) && Boolean(profile?.installed && profile?.online))
-    || (profile?.provider === "qoder" && Boolean(profile?.installed && profile?.online))
+    || Boolean(profile?.installed && profile?.online)
   );
 }
 
-export function computeDefaultHiddenProviderTabs(profiles = [], activeProviders = null) {
-  if (!Array.isArray(profiles) || profiles.length === 0) return [];
+export function computeDefaultHiddenProviderTabs(profiles = [], activeProviders = null, threads = []) {
   const providers = resolveActiveProviderList(activeProviders);
   return providers.filter((id) => !profiles.some(
-    (profile) => profile?.provider === id && isProviderTabProfileAvailable(profile),
-  ));
+    (profile) => profile?.provider === id && (id === "web" || isProviderTabProfileAvailable(profile)),
+  ) && !threads.some((thread) => (thread.provider || String(thread.id || "").split(":")[0]) === id));
 }
 
 export function loadHiddenProviderTabs(storage, activeProviders = null) {
@@ -97,12 +95,12 @@ export function renderProviderTabsHtml(hidden = [], selected = "all", activeProv
     const short = id === "all" ? "全部" : providerShortBadge(id);
     return `<button type="button" role="tab" aria-selected="${id === selected}" class="provider-tab${id === selected ? " is-active" : ""}" data-provider="${escapeHtml(id)}" title="${escapeHtml(label)}">${escapeHtml(short)}</button>`;
   }).join("");
-  return `${tabButtons}<button type="button" class="provider-tab-config-btn" data-provider-tabs-config title="配置显示的智能体" aria-label="配置显示的智能体">${PROVIDER_TABS_CONFIG_ICON_SVG}</button>`;
+  return `${tabButtons}<button type="button" class="provider-tab-config-btn" data-provider-tabs-config title="更多智能体" aria-label="更多智能体">${PROVIDER_TABS_CONFIG_ICON_SVG}</button>`;
 }
 
 export function renderProviderTabsSettingsHtml(hidden = [], activeProviders = null) {
   const providers = resolveActiveProviderList(activeProviders);
-  return `<strong>显示智能体入口</strong>${providers.map((id) => `<label><input type="checkbox" data-provider-tab-visible="${escapeHtml(id)}"${hidden.includes(id) ? "" : " checked"}>${escapeHtml(providerDisplayName(id))}</label>`).join("")}
+  return `${providers.filter((id) => hidden.includes(id)).map((id) => `<button type="button" data-overflow-provider="${escapeHtml(id)}">${escapeHtml(providerDisplayName(id))}</button>`).join("")}<strong>显示智能体入口</strong>${providers.map((id) => `<label><input type="checkbox" data-provider-tab-visible="${escapeHtml(id)}"${hidden.includes(id) ? "" : " checked"}>${escapeHtml(providerDisplayName(id))}</label>`).join("")}
     <span class="provider-tabs-settings-note">仅隐藏筛选入口，会话仍保留在“全部”中。</span>
     <button type="button" data-provider-tabs-reset>全部显示</button>`;
 }
@@ -111,16 +109,19 @@ export function visibleProviderFilter(selected, hidden = []) {
   return hidden.includes(selected) ? "all" : selected;
 }
 
-export function isComposerProfileUsable(profile) {
+export function isComposerProviderEligibleProfile(profile) {
   if (!profile) return false;
   if (profile.installed === false) return false;
   if (profile.online === false) return false;
   if (profile.health?.disabled) return false;
-  if (profile.health?.status === "unavailable") return false;
   if (profile.quota?.status === "unavailable") return false;
   if (profile.authenticated === false) return false;
   if (profile.account?.signedIn === false) return false;
   return true;
+}
+
+export function isComposerProfileUsable(profile) {
+  return isComposerProviderEligibleProfile(profile) && profile.health?.status !== "unavailable";
 }
 
 export function filterComposerProviders(
@@ -131,16 +132,17 @@ export function filterComposerProviders(
   const providers = Array.isArray(visibleProviders) ? visibleProviders : [];
   const hidden = new Set(Array.isArray(hiddenProviderTabs) ? hiddenProviderTabs : []);
   const safeProfiles = Array.isArray(profiles) ? profiles : [];
-  const usableProviders = new Set(
-    safeProfiles.filter((p) => isComposerProfileUsable(p)).map((p) => p.provider),
+  const eligibleProviders = new Set(
+    safeProfiles.filter((p) => isComposerProviderEligibleProfile(p)).map((p) => p.provider),
   );
+  if (safeProfiles.some((p) => p?.provider === "web")) eligibleProviders.add("web");
   const displayed = providers.filter((id) => !hidden.has(id));
   if (!safeProfiles.length) {
     return displayed.length ? displayed : providers;
   }
-  const filtered = displayed.filter((id) => usableProviders.has(id));
+  const filtered = displayed.filter((id) => eligibleProviders.has(id));
   if (filtered.length) return filtered;
-  const anyUsable = providers.filter((id) => usableProviders.has(id));
-  if (anyUsable.length) return anyUsable;
-  return displayed.length ? displayed : providers;
+  const anyEligible = providers.filter((id) => eligibleProviders.has(id) && !(id === "web" && hidden.has(id)));
+  if (anyEligible.length) return anyEligible;
+  return displayed.length ? displayed : providers.filter((id) => !(id === "web" && hidden.has(id)));
 }

@@ -74,6 +74,112 @@ export function resolveAssistantDispatchAgent(rawAgentKey, availableProfiles = [
   return { agentKey: "", preferredProvider: "" };
 }
 
+const MODEL_PROVIDER_PREFIX_PATTERNS = [
+  { re: /^(?:gemini|gpt-oss)/i, provider: "antigravity" },
+  { re: /^claude-/i, provider: "claude" },
+  { re: /^(?:gpt-|o1|o3|o4|codex)/i, provider: "codex" },
+  { re: /^grok/i, provider: "grok" },
+];
+
+export function resolveAssistantDispatchModel(rawModel, availableProfiles = [], modelsByProvider = null) {
+  const raw = String(rawModel || "").trim();
+  if (!raw || raw.toLowerCase() === "auto") return { model: "", inferredProvider: "" };
+  const lower = raw.toLowerCase();
+  const norm = lower.replace(/[\s_-]+/g, "");
+  const profiles = Array.isArray(availableProfiles) ? availableProfiles : [];
+  const hasProvider = (prov) => !profiles.length || profiles.some((p) => p.provider === prov);
+
+  const rawEntries = modelsByProvider instanceof Map
+    ? [...modelsByProvider.entries()]
+    : (modelsByProvider && typeof modelsByProvider === "object" ? Object.entries(modelsByProvider) : []);
+  // Prefer native provider for claude-* / gpt-* over Antigravity proxy entries when both are installed.
+  const entries = [...rawEntries].sort(([a], [b]) => {
+    const rank = (p) => (p === "claude" || p === "codex" ? 0 : p === "antigravity" ? 2 : 1);
+    return rank(a) - rank(b);
+  });
+
+  for (const [prov, items] of entries) {
+    if (!hasProvider(prov)) continue;
+    for (const item of Array.isArray(items) ? items : []) {
+      const id = String(item?.id || item?.model || item || "").trim();
+      const disp = String(item?.displayName || "").trim();
+      if (!id) continue;
+      if (id.toLowerCase() === lower || disp.toLowerCase() === lower || id.toLowerCase().replace(/[\s_-]+/g, "") === norm) {
+        return { model: id, inferredProvider: prov };
+      }
+    }
+  }
+
+  let model = raw;
+  let inferredProvider = "";
+  const isExplicitModelId = /^(?:claude|gemini|gpt|o[134]|grok)-/i.test(raw);
+  const isOrchestrator = /(?:orchestrator|协调|指挥|\bob\b)/i.test(lower);
+  if (isExplicitModelId) {
+    for (const pat of MODEL_PROVIDER_PREFIX_PATTERNS) {
+      if (pat.re.test(raw)) {
+        inferredProvider = pat.provider;
+        break;
+      }
+    }
+  } else if (norm.includes("neon")) {
+    model = isOrchestrator ? "gemini-pro-orchestrator-neon" : "gemini-4-neon";
+    inferredProvider = "antigravity";
+  } else if (norm.includes("carbon")) {
+    model = isOrchestrator ? "gemini-pro-orchestrator" : "gemini-4-carbon";
+    inferredProvider = "antigravity";
+  } else if (norm.includes("argon")) {
+    model = isOrchestrator ? "gemini-pro-orchestrator-argon" : "gemini-4-argon";
+    inferredProvider = "antigravity";
+  } else if (norm.includes("hydrogen")) {
+    model = "gemini-4-hydrogen-low";
+    inferredProvider = "antigravity";
+  } else if (norm.includes("flash")) {
+    model = "gemini-3.8-flash";
+    inferredProvider = "antigravity";
+  } else if (norm.includes("opus")) {
+    model = "claude-opus-5-5";
+    inferredProvider = "claude";
+  } else if (norm.includes("sonnet")) {
+    model = "claude-sonnet-5-5";
+    inferredProvider = "claude";
+  } else if (norm.includes("haiku")) {
+    model = "claude-haiku-4-5";
+    inferredProvider = "claude";
+  } else if (norm.includes("terra")) {
+    model = "gpt-6.1-terra";
+    inferredProvider = "codex";
+  } else {
+    for (const [prov, items] of entries) {
+      if (!hasProvider(prov)) continue;
+      for (const item of Array.isArray(items) ? items : []) {
+        const id = String(item?.id || item?.model || item || "").trim();
+        const disp = String(item?.displayName || "").trim();
+        if (!id) continue;
+        if (id.toLowerCase().includes(lower) || (disp && disp.toLowerCase().includes(lower))) {
+          return { model: id, inferredProvider: prov };
+        }
+      }
+    }
+    for (const pat of MODEL_PROVIDER_PREFIX_PATTERNS) {
+      if (pat.re.test(raw)) {
+        inferredProvider = pat.provider;
+        break;
+      }
+    }
+  }
+
+  if (inferredProvider && profiles.length && !profiles.some((p) => p.provider === inferredProvider)) {
+    for (const [prov, items] of entries) {
+      if (profiles.some((p) => p.provider === prov) && (Array.isArray(items) ? items : []).some((m) => (m?.id || m?.model || m) === model)) {
+        inferredProvider = prov;
+        break;
+      }
+    }
+  }
+
+  return { model, inferredProvider };
+}
+
 /**
  * Owns risk classification, pending proposal cache, action validation, dispatch enrichment,
  * and execution of confirmed/auto-executed assistant actions.
@@ -195,12 +301,15 @@ export class AssistantProposalManager {
     }
   }
 
-  async enrichDispatchProposal(proposal) {
+  async enrichDispatchProposal(proposal, { preferFastSingleRoute = false, rawText = "" } = {}) {
     const dispatchImpl = this.#ctx.getDispatchImpl?.();
     if (!proposal || proposal.intent !== "dispatch" || typeof dispatchImpl !== "function") {
       return null;
     }
     const payload = proposal.payload || {};
+    const splitRe = /(?:分别|同时|顺便|以及|两路|多路|拆成|拆单|并且|1[.、].*2[.、]|[;；\n])/;
+    const multiOrAmbiguous = splitRe.test(String(payload.instruction || "")) || splitRe.test(String(rawText || ""));
+    const useAiPlanner = !preferFastSingleRoute || !String(payload.topicId || "").trim() || multiOrAmbiguous;
     const preview = await dispatchImpl({
       text: payload.instruction || "",
       topicId: payload.topicId || "",
@@ -210,7 +319,7 @@ export class AssistantProposalManager {
       ...(payload.model ? { model: payload.model } : {}),
       inheritContext: payload.inheritContext !== false,
       confirmOnly: true,
-      useAiPlanner: true,
+      useAiPlanner,
     }).catch(() => null);
     if (preview?.chatOnly) {
       return { chatOnly: true, reply: String(preview.reply || "").trim() };
@@ -224,7 +333,7 @@ export class AssistantProposalManager {
       agentKey: r.agentKey || "",
       agentLabel: r.agentLabel || r.providerLabel || r.provider || "自动匹配",
       provider: r.provider || "",
-      modelLabel: r.modelLabel || r.model || "",
+      modelLabel: r.modelLabel || r.model || payload.model || "",
       effort: r.effort || "",
       segmentText: shortText(r.segmentText || "", 60),
       taskBrief: shortText(r.taskBrief || r.segmentText || "", 80),
@@ -235,8 +344,9 @@ export class AssistantProposalManager {
       agentReason: r.agentReason || "",
     }));
     const shortAgent = (r) => shortText(String(r.agentLabel || r.provider || "自动").replace(/\s*[（(].*?[）)]/g, "").trim(), 16) || "自动";
+    const interruptPrefix = payload.interruptThreadId ? "停掉旧工位并" : "";
     const confirmText = routesSummary.length === 1
-      ? `准备派给「${routesSummary[0].topicName || "工作区"}」的${shortAgent(routesSummary[0])}处理：${shortText(routesSummary[0].segmentText || payload.instruction, 24)}，确认发吗？`
+      ? `准备${interruptPrefix}派给「${routesSummary[0].topicName || "工作区"}」的${shortAgent(routesSummary[0])}${routesSummary[0].modelLabel ? `(${shortText(routesSummary[0].modelLabel, 36)})` : ""}处理：${shortText(routesSummary[0].segmentText || payload.instruction, 24)}，确认发吗？`
       : `准备拆 ${routesSummary.length} 路：${routesSummary.map((r, i) => `${i + 1}给「${r.topicName || "工作区"}」的${shortAgent(r)}`).join("，")}，确认发吗？`;
     proposal.summary = confirmText;
     proposal.routesSummary = routesSummary;
@@ -290,7 +400,7 @@ export class AssistantProposalManager {
     return { ok: true, proposal: registered };
   }
 
-  validateAndBuildAction(parsed, overview, pendingRequests = [], availableProfiles = []) {
+  validateAndBuildAction(parsed, overview, pendingRequests = [], availableProfiles = [], modelsByProvider = null) {
     if (!parsed || !parsed.intent || parsed.intent === "chat") return {};
     const action = parsed.action || {};
     const topics = topicsOf(overview);
@@ -409,19 +519,31 @@ export class AssistantProposalManager {
       const tid = topicIds.has(action.topicId) ? action.topicId : (topicIds.has(parsed.focusTopicId) ? parsed.focusTopicId : "");
       const topicName = tid ? topics.find((t) => t.id === tid)?.name : "";
       const resolvedAgent = resolveAssistantDispatchAgent(action.agentKey, availableProfiles);
+      const resolvedModel = resolveAssistantDispatchModel(action.model, availableProfiles, modelsByProvider);
+      const effectivePreferredProvider = resolvedAgent.preferredProvider
+        || (!resolvedAgent.agentKey ? resolvedModel.inferredProvider : "");
+      const interruptCand = action.interruptThreadId ? findThread(action.interruptThreadId) : null;
+      const interruptThreadId = interruptCand ? interruptCand.id : "";
+      const effectiveMode = interruptThreadId || action.mode === "new" ? "new" : "";
+      const modelTag = resolvedModel.model ? `（${shortText(resolvedModel.model, 36)}）` : "";
+      const prefix = interruptThreadId ? "停掉旧工位并" : "";
       return {
         proposal: {
           id: `act_${randomUUID().slice(0, 8)}`,
           intent: "dispatch",
           risk: resolveActionRisk("dispatch", action),
-          summary: topicName ? `向「${topicName}」派工：${shortText(instruction, 36)}` : `派工：${shortText(instruction, 40)}`,
+          summary: topicName
+            ? `${prefix}向「${topicName}」派工${modelTag}：${shortText(instruction, 32)}`
+            : `${prefix}派工${modelTag}：${shortText(instruction, 36)}`,
           payload: {
             intent: "dispatch",
             instruction,
             topicId: tid,
             ...(resolvedAgent.agentKey ? { agentKey: resolvedAgent.agentKey } : {}),
-            ...(resolvedAgent.preferredProvider ? { preferredProvider: resolvedAgent.preferredProvider } : {}),
-            ...(action.mode === "new" ? { mode: "new" } : {}),
+            ...(effectivePreferredProvider ? { preferredProvider: effectivePreferredProvider } : {}),
+            ...(resolvedModel.model ? { model: resolvedModel.model } : {}),
+            ...(effectiveMode ? { mode: effectiveMode } : {}),
+            ...(interruptThreadId ? { interruptThreadId } : {}),
           },
         },
       };
@@ -459,6 +581,7 @@ export class AssistantProposalManager {
 
     const intent = String(data.intent || "").trim();
     if (!intent) throw error("缺少执行动作类型");
+    const sessionId = String(input?.sessionId || data.sessionId || "").trim();
 
     const hub = this.#ctx.getHub?.();
     if (intent === "approve_request") {
@@ -468,6 +591,13 @@ export class AssistantProposalManager {
       const decision = data.decision === "decline" ? "decline" : "accept";
       if (typeof hub?.respondToRequest !== "function") throw error("当前不支持语音/助手审批", 409);
       await hub.respondToRequest(req.id, { decision });
+      if (decision === "accept" && req.threadId) {
+        this.#ctx.rememberDispatchedThread?.(req.threadId, {
+          title: req.title || req.command || "",
+          action: "approve_request",
+          sessionId,
+        });
+      }
       return { ok: true, intent, summary: decision === "accept" ? "已批准继续执行" : "已拒绝该请求", threadId: req.threadId || "" };
     }
 
@@ -481,21 +611,46 @@ export class AssistantProposalManager {
       const message = String(data.message || "").trim() || "请从当前工位继续推进未完成工作。";
       if (data.cardId) {
         const res = await this.#ctx.cardAction(data.cardId, { type: "continue", message });
+        const finalTid = res.threadId || threadId;
+        this.#ctx.rememberDispatchedThread?.(finalTid, {
+          topicId: th.topicId || "",
+          title: th.title || "",
+          provider: th.provider || "",
+          model: th.model || "",
+          action: "continue_thread",
+          sessionId,
+        });
         return {
           ok: true,
           intent,
           ...(res.queued ? { queued: true } : {}),
           summary: res.queued ? "工位正在运行，已挂到下一轮排队执行" : "已发回原工位继续执行",
-          threadId: res.threadId || threadId,
+          threadId: finalTid,
         };
       }
       if (th.live && typeof hub?.queueTurn === "function") {
         await hub.queueTurn({ threadId, text: message });
+        this.#ctx.rememberDispatchedThread?.(threadId, {
+          topicId: th.topicId || "",
+          title: th.title || "",
+          provider: th.provider || "",
+          model: th.model || "",
+          action: "continue_thread",
+          sessionId,
+        });
         return { ok: true, intent, queued: true, summary: "工位正在运行，已挂到下一轮排队执行", threadId };
       }
       if (typeof hub?.sendTurn !== "function") throw error("原工位暂不可续做", 409);
       await hub.sendTurn({ threadId, text: message });
       this.#ctx.clearThreadTail?.(threadId);
+      this.#ctx.rememberDispatchedThread?.(threadId, {
+        topicId: th.topicId || "",
+        title: th.title || "",
+        provider: th.provider || "",
+        model: th.model || "",
+        action: "continue_thread",
+        sessionId,
+      });
       return { ok: true, intent, summary: "已发回原工位继续执行", threadId };
     }
 
@@ -538,6 +693,12 @@ export class AssistantProposalManager {
       if (!instruction && (!Array.isArray(data.approvedRoutes) || !data.approvedRoutes.length)) {
         throw error("缺少派工指令");
       }
+      let interruptedOld = false;
+      if (data.interruptThreadId && typeof hub?.interrupt === "function") {
+        await hub.interrupt({ threadId: data.interruptThreadId }).then(() => {
+          interruptedOld = true;
+        }).catch(() => {});
+      }
       const approvedRoutes = Array.isArray(data.approvedRoutes) && data.approvedRoutes.length ? data.approvedRoutes : null;
       const effectiveInheritContext = (input?.inheritContext !== undefined ? input.inheritContext : data.inheritContext) !== false;
       const res = await dispatchImpl({
@@ -558,7 +719,17 @@ export class AssistantProposalManager {
       const taskStore = this.#ctx.getTaskStore?.();
       if (dispatched.length) {
         for (const item of dispatched) {
-          if (item?.threadId) this.#ctx.rememberDispatchedThread?.(item.threadId);
+          if (item?.threadId) {
+            this.#ctx.rememberDispatchedThread?.(item.threadId, {
+              topicId: item.topicId || data.topicId || "",
+              topicName: item.topicName || "",
+              title: item.threadTitle || item.segmentText || instruction,
+              provider: item.provider || "",
+              model: item.model || data.model || "",
+              action: "dispatch",
+              sessionId,
+            });
+          }
         }
         if (taskStore) {
           // One main task per project: routes landing in the same project
@@ -617,17 +788,21 @@ export class AssistantProposalManager {
         }
       }
       const first = dispatched[0];
+      const interruptPrefix = interruptedOld ? "已停掉旧工位并" : "";
+      const modelNote = first?.model || data.model ? `（${shortText(first?.model || data.model, 28)}）` : "";
       const summary = dispatched.length > 1
-        ? `已拆 ${dispatched.length} 路派出${taskIds.length ? "并建账" : ""}`
+        ? `${interruptPrefix}拆 ${dispatched.length} 路派出${taskIds.length ? "并建账" : ""}`
         : first
-          ? `已派出到「${first.topicName || data.topicId || "产线"}」${taskIds.length ? "并建账" : ""}`
+          ? `${interruptPrefix}已派出到「${first.topicName || data.topicId || "产线"}」${modelNote}${taskIds.length ? "并建账" : ""}`
           : "已完成派工";
       return {
         ok: true,
         intent,
         summary,
+        ...(interruptedOld && data.interruptThreadId ? { interruptedThreadId: data.interruptThreadId } : {}),
         threadId: first?.threadId || "",
         topicId: first?.topicId || data.topicId || "",
+        model: first?.model || data.model || "",
         dispatched,
         taskIds,
         ...(res?.overview ? { overview: res.overview } : {}),

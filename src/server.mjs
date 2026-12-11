@@ -1,7 +1,14 @@
+import { parseCodexPasteInput, testCodexApiConnection } from "./providers/codex-auth-import.mjs";
+import { readLoginShellEnv } from "./providers/codex-env.mjs";
+import { isolateManagedProfile, cloneManagedCodexProfile } from "./managed-profiles.mjs";
+import { hostname } from "node:os";
+import { issueCodexLocalWriteNonce, localCodexHome } from "./providers/codex-home-guard.mjs";
+import { listSeedProjectCandidates, listProjectDirectories, listRegisteredProjects, registerProject, validateProject } from "./project-registry.mjs";
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
+import { homedir } from "node:os";
 import { dirname, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -18,7 +25,7 @@ import {
   matchesIfNoneMatch,
   sendJson,
 } from "./http-response.mjs";
-import { defaultDataDir, ensureInstanceIdentity } from "./instance-identity.mjs";
+import { defaultDataDir, ensureInstanceIdentity, markInstallSeedHandled } from "./instance-identity.mjs";
 import { listLanUrls } from "./lan-network.mjs";
 import {
   detectInstalledDesktopApp,
@@ -34,6 +41,7 @@ import {
   isSubpathOrEqual,
   normalizeWorkspacePath,
   pickNativeDirectory,
+  resolveUserHome,
 } from "./platform.mjs";
 import { ProviderHub } from "./provider-hub.mjs";
 import { listSlashCommands } from "./slash-commands.mjs";
@@ -62,6 +70,13 @@ import { MissionOverviewService, slimOverviewForHttp } from "./mission-overview-
 import { buildFollowUpContextFromThread, extractHeuristicFollowUpNote } from "./thread-followup.mjs";
 import { IqBenchService } from "./iq-bench-service.mjs";
 import { renderIqBenchShareHtml } from "./iq-bench-share-html.mjs";
+import {
+  createHttpMcpHandler,
+  createMcpDispatcher,
+  loadMcpConfig,
+  maskSecretToken,
+  saveMcpConfig,
+} from "./mcp-server.mjs";
 import { SpritePhoneArchive } from "./sprite-phone-archive.mjs";
 
 function sendIqShareHtmlResponse(response, run, method = "GET") {
@@ -126,12 +141,16 @@ function extractOverviewLocale(request, url, body = null) {
 }
 import {
   BUILTIN_SKILLS,
+  connectComputerUseMcp,
+  diagnoseComputerUseRuntime,
+  enableComputerUse,
   getAllSkillsSyncStatus,
   getSkillSyncStatus,
   inspectComputerUseRuntime,
   installAllSkills,
   installComputerUseRuntime,
   installSkill,
+  launchComputerUsePermissionsGuide,
   uninstallAllSkills,
   uninstallSkill,
 } from "./skill-sync.mjs";
@@ -146,9 +165,12 @@ import { UsageAnalyticsStore } from "./usage-analytics.mjs";
 import { createUsagePing } from "./usage-ping.mjs";
 import { VoiceCallService } from "./voice-call-service.mjs";
 import { HumanVerifyManager } from "./human-verify.mjs";
+import { WebBridgeHub } from "./web-bridge-hub.mjs";
+import { buildExtensionZipBuffer, buildUserscriptSource } from "./web-bridge-pack.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = resolve(__dirname, "..", "public");
+const WEB_EXTENSION_DIR = resolve(__dirname, "..", "extensions", "remodeck-web-bridge");
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -166,7 +188,7 @@ const MIME_TYPES = {
 
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 
-async function readJsonBody(request, maxBytes = MAX_JSON_BODY_BYTES) {
+async function readRawBody(request, maxBytes = MAX_JSON_BODY_BYTES) {
   const chunks = [];
   let total = 0;
   for await (const chunk of request) {
@@ -176,7 +198,11 @@ async function readJsonBody(request, maxBytes = MAX_JSON_BODY_BYTES) {
     }
     chunks.push(chunk);
   }
-  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readJsonBody(request, maxBytes = MAX_JSON_BODY_BYTES) {
+  const raw = (await readRawBody(request, maxBytes)).trim();
   if (!raw) return {};
   try {
     return JSON.parse(raw);
@@ -239,6 +265,30 @@ async function serveStaticFile(response, urlPath, publicDir = PUBLIC_DIR, reques
   response.end(isHead ? undefined : body);
 }
 
+async function openBrowserUrl(url) {
+  if (process.platform === "darwin") {
+    const appPaths = [
+      "/Applications/Google Chrome.app",
+      resolve(homedir(), "Applications/Google Chrome.app"),
+      "/Applications/Microsoft Edge.app",
+      "/Applications/Arc.app",
+      "/Applications/Brave Browser.app",
+      "/Applications/Chromium.app",
+    ];
+    for (const appPath of appPaths) {
+      if (!(await stat(appPath).catch(() => null))?.isDirectory()) continue;
+      await execFileCrossPlatform("open", ["-a", appPath, url], { timeout: 5000 });
+      return appPath.split("/").pop().replace(/\.app$/, "");
+    }
+    await execFileCrossPlatform("open", [url], { timeout: 5000 });
+  } else if (process.platform === "win32") {
+    await execFileCrossPlatform("cmd.exe", ["/c", "start", "", url], { timeout: 5000 });
+  } else {
+    await execFileCrossPlatform("xdg-open", [url], { timeout: 5000 });
+  }
+  return "default";
+}
+
 export async function createAgentControlServer({
   port = Number(process.env.PORT ?? 43310),
   host = process.env.HOST || "127.0.0.1",
@@ -258,13 +308,18 @@ export async function createAgentControlServer({
   humanVerifyOptions = null,
   iqBenchOptions = null,
   revealFileImpl = null,
+  openBrowserUrlImpl = null,
   pickDirectoryImpl = null,
+  fsHomeDir = homedir(),
+  loginShellSpawnImpl,
+  apiConnectionFetchImpl,
   detectLocalAppImpl = null,
   openLocalAppImpl = null,
   followUpSummarizeImpl = null,
   writeErrorLog,
 } = {}) {
   const identity = await ensureInstanceIdentity({ dataDir });
+  const resolvedHomeDir = resolveUserHome(env);
   const sseClients = new Set();
   const broadcastSse = (eventName, payload) => {
     const chunk = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -297,12 +352,17 @@ export async function createAgentControlServer({
     projectToVault: projectTaskToVault,
   }) : null);
   const terminalService = new TerminalService({ env });
-  const hub = customHub || new ProviderHub({ env, dataDir, providers, taskStore, terminalService });
+  const webBridge = new WebBridgeHub({ dataDir });
+  await webBridge.load();
+  const hub = customHub || new ProviderHub({ env, dataDir, providers, taskStore, terminalService, webBridge });
   if (customHub && typeof customHub.setTerminalService === "function") {
     customHub.setTerminalService(terminalService);
   }
   hubRef = hub;
   await hub.init();
+  webBridge.on("status", () => {
+    broadcastSse("web_bridge_status", webBridge.statusSnapshot({ revealToken: false }));
+  });
 
   const usageAnalytics = new UsageAnalyticsStore({
     dataDir,
@@ -363,7 +423,11 @@ export async function createAgentControlServer({
       overviewService.invalidateCache();
     }
     broadcastSse(eventName, payload);
-    void overviewService.assistant?.handleHubEvent?.(eventName, payload);
+    void Promise.resolve(overviewService.assistant?.handleHubEvent?.(eventName, payload))
+      .then((notice) => {
+        if (notice?.id) broadcastSse("assistant_notice", notice);
+      })
+      .catch(() => {});
   });
 
   const bridgeInternalToken = randomBytes(32).toString("hex");
@@ -442,6 +506,26 @@ export async function createAgentControlServer({
     env,
     onEvent: (eventName, payload) => broadcastSse(eventName, payload),
     ...(humanVerifyOptions || {}),
+  });
+
+  const getMcpVault = async () => {
+    const enabled = hub.getSettings?.().sharedMemoryEnabled !== false;
+    if (!enabled) return null;
+    const vaultRoot = await resolveEffectiveVaultPath({ env, dataDir, enabled });
+    if (!vaultRoot) return null;
+    return new MemoryVault(vaultRoot);
+  };
+  let mcpConfigCache = await loadMcpConfig(dataDir).catch(() => null);
+  const getMcpConfig = async () => {
+    if (!mcpConfigCache) mcpConfigCache = await loadMcpConfig(dataDir);
+    return mcpConfigCache;
+  };
+  const mcpDispatcher = createMcpDispatcher({
+    dataDir,
+    getVault: getMcpVault,
+    getTaskStore: async () => taskStore,
+    getHub: () => hub,
+    getConfig: getMcpConfig,
   });
 
   const spritePhoneArchive = new SpritePhoneArchive({ dataDir });
@@ -600,6 +684,23 @@ export async function createAgentControlServer({
     return !allowedOrigins.has(originUrl.origin);
   };
 
+  const rejectUnsafeLocalMutation = (request, response, {
+    viaRelay = false,
+    requestId = "",
+    message = "禁止跨站请求此接口",
+  } = {}) => {
+    if (isCrossSiteBrowserRequest(request, { isViaRelay: viaRelay })) {
+      sendJson(response, 403, { error: { code: "forbidden", message } }, { requestId });
+      return true;
+    }
+    const contentType = String(request.headers["content-type"] || "").toLowerCase();
+    if (!contentType.includes("application/json")) {
+      sendJson(response, 415, { error: { code: "unsupported_media_type", message: "Content-Type 必须为 application/json" } }, { requestId });
+      return true;
+    }
+    return false;
+  };
+
   const isDirectLanSocketRequest = (request) => {
     const headers = request?.headers || {};
     for (const h of PROXY_SIGNAL_HEADERS) {
@@ -704,12 +805,7 @@ export async function createAgentControlServer({
     }
   };
 
-  const resolveRemoteFallbackUrl = () => {
-    if (lastKnownRemoteFallbackUrl) return lastKnownRemoteFallbackUrl;
-    const remoteSnap = bridge.statusSnapshot();
-    if (remoteSnap.connected && remoteSnap.relayUrl) {
-      return `${String(remoteSnap.relayUrl).replace(/\/+$/, "")}/i/${encodeURIComponent(identity.instanceId)}/`;
-    }
+  const resolveDirectTunnelPublicUrl = () => {
     if (tunnelAuth.fixedPublicUrl) {
       return `${String(tunnelAuth.fixedPublicUrl).replace(/\/+$/, "")}/`;
     }
@@ -718,6 +814,15 @@ export async function createAgentControlServer({
       return `${String(tunnelSnap.publicUrl).replace(/\/+$/, "")}/`;
     }
     return "";
+  };
+
+  const resolveRemoteFallbackUrl = () => {
+    if (lastKnownRemoteFallbackUrl) return lastKnownRemoteFallbackUrl;
+    const remoteSnap = bridge.statusSnapshot();
+    if (remoteSnap.connected && remoteSnap.relayUrl) {
+      return `${String(remoteSnap.relayUrl).replace(/\/+$/, "")}/i/${encodeURIComponent(identity.instanceId)}/`;
+    }
+    return resolveDirectTunnelPublicUrl();
   };
 
   const resolveAppFallbackUrl = (appId, baseFallback = "") => {
@@ -904,6 +1009,71 @@ export async function createAgentControlServer({
         return;
       }
 
+      if (pathname === "/mcp") {
+        const httpMcpHandler = createHttpMcpHandler({
+          dispatcher: mcpDispatcher,
+          readRawBody,
+          getConfig: getMcpConfig,
+          isCrossSite: (req) => isCrossSiteBrowserRequest(req, { isViaRelay: viaRelay }),
+        });
+        await httpMcpHandler(request, response, { directLoopback, isAuthorized });
+        return;
+      }
+
+      if (pathname === "/api/web-bridge/http/poll" && request.method === "POST") {
+        const check = await webBridge.verifyHttpBridgeRequest(request);
+        if (!check.ok) {
+          sendJson(response, check.status || 401, { error: { code: check.code, message: check.message } }, { requestId });
+          return;
+        }
+        const body = await readJsonBody(request);
+        const ac = new AbortController();
+        let finished = false;
+        const onDisconnect = () => {
+          if (finished || response.writableFinished) return;
+          ac.abort();
+        };
+        request.on("aborted", onDisconnect);
+        response.on("close", onDisconnect);
+        try {
+          const result = await webBridge.handleHttpPoll({
+            clientId: body.clientId,
+            version: body.version,
+            siteId: body.siteId,
+            open: body.open !== false,
+            loggedIn: body.loggedIn,
+            title: body.title,
+            unload: Boolean(body.unload),
+            waitMs: body.waitMs,
+            signal: ac.signal,
+          });
+          finished = true;
+          if (!response.writableEnded && !response.destroyed) {
+            sendJson(response, 200, result, { requestId });
+          }
+        } finally {
+          finished = true;
+          request.off("aborted", onDisconnect);
+          response.off("close", onDisconnect);
+        }
+        return;
+      }
+
+      if (pathname === "/api/web-bridge/http/event" && request.method === "POST") {
+        const check = await webBridge.verifyHttpBridgeRequest(request);
+        if (!check.ok) {
+          sendJson(response, check.status || 401, { error: { code: check.code, message: check.message } }, { requestId });
+          return;
+        }
+        const body = await readJsonBody(request);
+        const result = webBridge.handleHttpEvent({
+          clientId: body.clientId,
+          event: body.event,
+        });
+        sendJson(response, 200, result, { requestId });
+        return;
+      }
+
       if (!isAuthorized) {
         const isHtmlRequest = (request.method === "GET" || request.method === "HEAD")
           && !pathname.startsWith("/api/")
@@ -1053,9 +1223,92 @@ export async function createAgentControlServer({
           : await hub.listProvidersAndProfiles();
         sendJson(response, 200, {
           ...providerSummary,
+          hostName: hostname(),
+          isRemoteRequest: viaRelay || tunnelAuthed || !directLoopback,
           instanceId: identity.instanceId,
           label: identity.label,
         }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/fs/list" && request.method === "GET") {
+        const result = await listProjectDirectories(url.searchParams.get("path"), { homeDir: fsHomeDir, showHidden: url.searchParams.get("showHidden") === "1", projectsMeta: hub.listProjectsMeta() });
+        sendJson(response, 200, result, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/profiles/codex/parse-paste" && request.method === "POST") {
+        context.codexCredentials = true;
+        const body = await readJsonBody(request);
+        sendJson(response, 200, parseCodexPasteInput(body.rawText, body), { requestId });
+        return;
+      }
+      if (pathname === "/api/profiles/codex/test-connection" && request.method === "POST") {
+        context.codexCredentials = true;
+        const body = await readJsonBody(request);
+        sendJson(response, 200, await testCodexApiConnection({ baseUrl: body.baseUrl, apiKey: body.apiKey, model: body.model, fetchImpl: apiConnectionFetchImpl }), { requestId });
+        return;
+      }
+      const profileFlow = pathname.match(/^\/api\/profiles\/([^/]+)\/([^/]+)\/(read-login-shell-env|isolate|clone)$/);
+      if (profileFlow && request.method === "POST") {
+        context.codexCredentials = true;
+        const [, provider, encodedId, action] = profileFlow;
+        const profileId = decodeURIComponent(encodedId);
+        if (provider !== "codex") throw Object.assign(new Error("当前操作仅支持 Codex 账号"), { status: 400 });
+        const impl = hub.getProvider(provider);
+        await impl.refreshProfiles?.();
+        const profiles = await impl.listProfiles();
+        const profile = profiles.find((item) => item.id === profileId);
+        if (!profile) throw Object.assign(new Error("未找到账号"), { status: 404 });
+        const body = await readJsonBody(request);
+        let result;
+        if (action === "read-login-shell-env") result = await readLoginShellEnv(profile, { dataDir, env, spawnImpl: loginShellSpawnImpl });
+        else if (action === "isolate") result = await isolateManagedProfile({ dataDir, provider, profileId, apiKey: body.apiKey, env });
+        else result = await cloneManagedCodexProfile({ dataDir, profile, name: body.name, env, existingHomes: profiles.map((p) => p.home), existingIds: profiles.map((p) => p.id) });
+        await impl.closeProfile?.(profileId);
+        await impl.refreshProfiles?.();
+        if (action === "isolate") result.profile = (await impl.listProfiles()).find((item) => item.id === profileId);
+        sendJson(response, 200, result, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/profiles/codex/local-write-nonce" && request.method === "POST") {
+        const body = await readJsonBody(request);
+        const result = issueCodexLocalWriteNonce(body.home || localCodexHome(env).path, { action: body.action, env });
+        sendJson(response, 200, { ok: true, ...result }, { requestId });
+        return;
+      }
+
+      const authStatusMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/([^/]+)\/auth-status$/);
+      if (authStatusMatch && request.method === "GET") {
+        const provider = decodeURIComponent(authStatusMatch[1]);
+        const profileId = decodeURIComponent(authStatusMatch[2]);
+        const impl = hub.getProvider(provider);
+        // Refresh local credential discovery only; do not probe or mutate profile health.
+        if (provider !== "codex") await impl.refreshProfiles?.();
+        let result;
+        if (typeof impl.authStatus === "function") result = await impl.authStatus(profileId);
+        else {
+          const profile = (await impl.listProfiles()).find((item) => item.id === profileId);
+          if (!profile) throw Object.assign(new Error("未找到智能体实例"), { status: 404 });
+          const ready = Boolean(profile.authenticated || profile.account?.signedIn);
+          const info = profile.home ? await stat(resolve(profile.home, "auth.json")).catch(() => null) : null;
+          result = { ok: true, provider, profileId, ready, authType: ready ? "oauth" : "none", email: profile.account?.email || "", plan: profile.account?.plan || profile.account?.planType || "", keySource: ready ? "oauth" : "none", keyLast4: "", localDetectionState: ready ? "chatgpt_oauth" : "empty", authMtimeMs: info?.mtimeMs || 0 };
+        }
+        sendJson(response, 200, result, { requestId });
+        return;
+      }
+
+      const codexProfileAction = pathname.match(/^\/api\/profiles\/codex\/([^/]+)\/(env-override|fix-keyring-store)$/);
+      if (codexProfileAction && request.method === "POST") {
+        context.codexCredentials = true;
+        const profileId = decodeURIComponent(codexProfileAction[1]);
+        const body = await readJsonBody(request);
+        const impl = hub.getProvider("codex");
+        const result = codexProfileAction[2] === "env-override"
+          ? await impl.setEnvOverrides(profileId, body.envOverrides ?? null)
+          : await impl.fixKeyringStore(profileId, { localWriteNonce: body.localWriteNonce });
+        sendJson(response, 200, result, { requestId });
         return;
       }
 
@@ -1203,6 +1456,20 @@ export async function createAgentControlServer({
         return;
       }
 
+      if (pathname === "/api/models/dispatch" && request.method === "GET") {
+        const provider = url.searchParams.get("provider") || "";
+        const profileId = url.searchParams.get("profileId") || "";
+        const availableOnly = url.searchParams.get("available") === "1" || url.searchParams.get("available") === "true";
+        const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+        const dispatch = await hub.listDispatchModels({ provider, profileId, availableOnly, refresh });
+        sendJson(response, 200, {
+          ...dispatch,
+          instanceId: identity.instanceId,
+          label: identity.label,
+        }, { requestId });
+        return;
+      }
+
       if (pathname === "/api/slash-commands" && request.method === "GET") {
         const provider = url.searchParams.get("provider") || "";
         const cwd = url.searchParams.get("cwd") || "";
@@ -1232,7 +1499,7 @@ export async function createAgentControlServer({
             ...rest
           }) => rest)
           : [];
-        sendJson(response, 200, { ...result, threads: slimThreads }, { requestId });
+        sendJson(response, 200, { ...result, threads: slimThreads, registeredProjects: listRegisteredProjects(hub.listProjectsMeta()), installState: { isFreshInstall: Boolean((await ensureInstanceIdentity({ dataDir })).freshInstall) } }, { requestId });
         return;
       }
 
@@ -1269,8 +1536,38 @@ export async function createAgentControlServer({
         return;
       }
 
+      if (pathname === "/api/projects/validate" && request.method === "POST") {
+        const body = await readJsonBody(request);
+        sendJson(response, 200, validateProject(body.path, { homeDir: env.HOME || env.USERPROFILE || homedir() }), { requestId });
+        return;
+      }
+
+      if (pathname === "/api/projects/register" && request.method === "POST") {
+        const body = await readJsonBody(request);
+        const result = await registerProject(body.path, { dataDir, threadMetaStore: hub, missionOverviewService: overviewService, homeDir: env.HOME || env.USERPROFILE || homedir() });
+        sendJson(response, 200, { ...result, registeredProjects: listRegisteredProjects(hub.listProjectsMeta()) }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/projects/seed-candidates" && request.method === "GET") {
+        const installState = { isFreshInstall: Boolean((await ensureInstanceIdentity({ dataDir })).freshInstall) };
+        const history = installState.isFreshInstall ? await hub.listThreads({ archived: "all", limit: Number.MAX_SAFE_INTEGER }) : { threads: [] };
+        const seedCandidates = installState.isFreshInstall ? await listSeedProjectCandidates((history.threads || []).filter((thread) => ["codex", "claude"].includes(thread.provider)).map((thread) => thread.cwd), { registeredProjects: listRegisteredProjects(hub.listProjectsMeta()) }) : [];
+        sendJson(response, 200, { ok: true, installState, seedCandidates }, { requestId });
+        return;
+      }
+      if (pathname === "/api/projects/seed/dismiss" && request.method === "POST") {
+        await markInstallSeedHandled(dataDir);
+        sendJson(response, 200, { ok: true, installState: { isFreshInstall: false } }, { requestId });
+        return;
+      }
+      if (pathname === "/api/projects" && request.method === "GET") {
+        sendJson(response, 200, { ok: true, registeredProjects: listRegisteredProjects(hub.listProjectsMeta()), installState: { isFreshInstall: Boolean((await ensureInstanceIdentity({ dataDir })).freshInstall) } }, { requestId });
+        return;
+      }
+
       if (pathname === "/api/projects/meta" && request.method === "GET") {
-        sendJson(response, 200, { projectsMeta: hub.listProjectsMeta() }, { requestId });
+        sendJson(response, 200, { projectsMeta: hub.listProjectsMeta(), registeredProjects: listRegisteredProjects(hub.listProjectsMeta()) }, { requestId });
         return;
       }
 
@@ -1284,12 +1581,12 @@ export async function createAgentControlServer({
         return;
       }
 
-      if (pathname === "/api/overview" && request.method === "GET") {
+      if ((pathname === "/api/overview" || pathname === "/api/mission/overview") && request.method === "GET") {
         const trigger = url.searchParams.get("trigger") || "view";
         const force = url.searchParams.get("force") === "1" || url.searchParams.get("force") === "true";
         const locale = extractOverviewLocale(request, url);
         const result = await overviewService.getOverview({ trigger, force, locale });
-        sendJson(response, 200, slimOverviewForHttp(result), { requestId });
+        sendJson(response, 200, { ...slimOverviewForHttp(result), registeredProjects: listRegisteredProjects(hub.listProjectsMeta()) }, { requestId });
         return;
       }
 
@@ -1512,6 +1809,16 @@ export async function createAgentControlServer({
         return;
       }
 
+      const taskHandoffMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/handoff$/);
+      if (taskHandoffMatch && request.method === "GET") {
+        const id = decodeURIComponent(taskHandoffMatch[1]);
+        const budgetRaw = Number(url.searchParams.get("budget"));
+        const budgetTokens = Number.isFinite(budgetRaw) && budgetRaw > 0 ? budgetRaw : undefined;
+        const result = await hub.buildTaskHandoff(id, { budgetTokens });
+        sendJson(response, 200, { ok: true, ...result }, { requestId });
+        return;
+      }
+
       const taskItemMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
       if (taskItemMatch && request.method === "GET") {
         if (!taskStore) throw Object.assign(new Error("任务存储未就绪"), { status: 500 });
@@ -1625,6 +1932,214 @@ export async function createAgentControlServer({
         return;
       }
 
+      if (pathname === "/api/mcp/config" && request.method === "GET") {
+        const cfg = await getMcpConfig();
+        const reveal = url.searchParams.get("reveal") === "1" && canManageRemote;
+        const loopbackHost = (host === "0.0.0.0" || host === "::" || host === "[::]") ? "127.0.0.1" : host;
+        const localMcpUrl = `http://${loopbackHost}:${actualPort || port || 43310}/mcp`;
+        // Relay /i/<instanceId>/ requires browser cookie auth and rejects Bearer-only MCP clients with 401.
+        const remoteBase = resolveDirectTunnelPublicUrl();
+        const remoteMcpUrl = remoteBase ? `${remoteBase.replace(/\/+$/, "")}/mcp` : "";
+        const tokenForSnippet = reveal ? cfg.token : "<YOUR_REMODECK_MCP_TOKEN>";
+        sendJson(response, 200, {
+          ok: true,
+          enabled: cfg.enabled,
+          allowMemoryWrite: cfg.allowMemoryWrite,
+          allowWorkspaceRead: cfg.allowWorkspaceRead,
+          allowedRoots: cfg.allowedRoots,
+          maskedToken: maskSecretToken(cfg.token),
+          ...(reveal ? { token: cfg.token } : {}),
+          localMcpUrl,
+          remoteMcpUrl,
+          snippets: {
+            mcpJson: JSON.stringify({
+              mcpServers: {
+                remodeck: {
+                  url: remoteMcpUrl || localMcpUrl,
+                  headers: { Authorization: `Bearer ${tokenForSnippet}` },
+                },
+              },
+            }, null, 2),
+            claudeAdd: `claude mcp add --transport http remodeck ${localMcpUrl} --header "Authorization: Bearer ${tokenForSnippet}"`,
+            stdioCommand: "remodeck mcp",
+          },
+        }, {
+          requestId,
+          extraHeaders: { "Cross-Origin-Resource-Policy": "same-origin" },
+        });
+        return;
+      }
+
+      if (pathname === "/api/mcp/config" && request.method === "POST") {
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "forbidden", message: "仅允许在本机控制台修改 MCP 配置" } }, { requestId });
+          return;
+        }
+        if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId, message: "禁止跨站修改 MCP 配置" })) {
+          return;
+        }
+        const body = await readJsonBody(request);
+        const patch = {};
+        if (Object.hasOwn(body || {}, "enabled")) patch.enabled = Boolean(body.enabled);
+        if (Object.hasOwn(body || {}, "allowMemoryWrite")) patch.allowMemoryWrite = Boolean(body.allowMemoryWrite);
+        if (Object.hasOwn(body || {}, "allowWorkspaceRead")) patch.allowWorkspaceRead = Boolean(body.allowWorkspaceRead);
+        if (Array.isArray(body?.allowedRoots)) {
+          patch.allowedRoots = body.allowedRoots
+            .map((p) => String(p || "").trim())
+            .filter(Boolean)
+            .map((p) => normalizeWorkspacePath(expandHomePath(p, env)));
+        }
+        if (body?.rotateToken) patch.rotateToken = true;
+        mcpConfigCache = await saveMcpConfig(dataDir, patch);
+        const reveal = Boolean(body?.reveal || body?.rotateToken);
+        sendJson(response, 200, {
+          ok: true,
+          enabled: mcpConfigCache.enabled,
+          allowMemoryWrite: mcpConfigCache.allowMemoryWrite,
+          allowWorkspaceRead: mcpConfigCache.allowWorkspaceRead,
+          allowedRoots: mcpConfigCache.allowedRoots,
+          maskedToken: maskSecretToken(mcpConfigCache.token),
+          ...(reveal ? { token: mcpConfigCache.token } : {}),
+        }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/web-bridge/status" && request.method === "GET") {
+        const revealToken = url.searchParams.get("reveal") === "1" && canManageRemote;
+        const loopbackHost = (host === "0.0.0.0" || host === "::" || host === "[::]") ? "127.0.0.1" : host;
+        const portNum = actualPort || port || 43310;
+        sendJson(response, 200, {
+          ok: true,
+          ...webBridge.statusSnapshot({ revealToken }),
+          wsUrl: `ws://${loopbackHost}:${portNum}/api/web-bridge/ws`,
+          port: portNum,
+          extensionPath: WEB_EXTENSION_DIR,
+          ...(canManageRemote ? {
+            userscriptUrl: "./api/web-bridge/remodeck-web-bridge.user.js",
+            extensionZipUrl: "./api/web-bridge/extension.zip",
+          } : {}),
+        }, {
+          requestId,
+          extraHeaders: { "Cross-Origin-Resource-Policy": "same-origin" },
+        });
+        return;
+      }
+
+      if (pathname === "/api/web-bridge/remodeck-web-bridge.user.js" && request.method === "GET") {
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "forbidden", message: "仅允许在本机控制台安装油猴脚本" } }, { requestId });
+          return;
+        }
+        const secFetchDest = String(request.headers["sec-fetch-dest"] || "").trim().toLowerCase();
+        if (
+          isCrossSiteBrowserRequest(request, { isViaRelay: viaRelay })
+          || (secFetchDest && secFetchDest !== "document" && secFetchDest !== "empty")
+        ) {
+          sendJson(response, 403, { error: { code: "forbidden", message: "禁止跨站或脚本嵌入读取油猴安装包" } }, { requestId });
+          return;
+        }
+        const loopbackHost = (host === "0.0.0.0" || host === "::" || host === "[::]") ? "127.0.0.1" : host;
+        const portNum = actualPort || port || 43310;
+        const code = await buildUserscriptSource({
+          extensionDir: WEB_EXTENSION_DIR,
+          port: portNum,
+          token: webBridge.token,
+          host: loopbackHost,
+        });
+        const buf = Buffer.from(code, "utf8");
+        response.writeHead(200, {
+          "Content-Type": "text/javascript; charset=utf-8",
+          "Content-Length": String(buf.length),
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        });
+        response.end(buf);
+        return;
+      }
+
+      if (pathname === "/api/web-bridge/extension.zip" && request.method === "GET") {
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "forbidden", message: "仅允许在本机控制台下载扩展包" } }, { requestId });
+          return;
+        }
+        const pkg = await buildExtensionZipBuffer(WEB_EXTENSION_DIR);
+        response.writeHead(200, {
+          "Content-Type": "application/zip",
+          "Content-Disposition": `attachment; filename="${pkg.filename}"`,
+          "Content-Length": String(pkg.buffer.length),
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        });
+        response.end(pkg.buffer);
+        return;
+      }
+
+      if (pathname === "/api/web-bridge/reveal-extension" && request.method === "POST") {
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "LOCAL_ONLY", message: "仅支持在本机控制台打开扩展目录" } }, { requestId });
+          return;
+        }
+        if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId, message: "禁止跨站请求打开扩展目录" })) {
+          return;
+        }
+        if (revealFileImpl) {
+          await revealFileImpl(WEB_EXTENSION_DIR, { isDirectory: true });
+        } else if (process.platform === "darwin") {
+          await execFileCrossPlatform("open", [WEB_EXTENSION_DIR], { timeout: 5000 });
+        } else if (process.platform === "win32") {
+          await execFileCrossPlatform("explorer.exe", [WEB_EXTENSION_DIR], { timeout: 5000 }).catch((err) => {
+            if (Number(err?.code) !== 1) throw err;
+          });
+        } else {
+          await execFileCrossPlatform("xdg-open", [WEB_EXTENSION_DIR], { timeout: 5000 });
+        }
+        sendJson(response, 200, { ok: true, path: WEB_EXTENSION_DIR }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/web-bridge/open-pair-browser" && request.method === "POST") {
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "LOCAL_ONLY", message: "仅支持在本机控制台打开配对浏览器" } }, { requestId });
+          return;
+        }
+        if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId, message: "禁止跨站请求打开配对浏览器" })) {
+          return;
+        }
+        const body = await readJsonBody(request);
+        const mode = body?.mode === undefined ? "pair" : body.mode;
+        if (mode !== "pair" && mode !== "userscript") {
+          sendJson(response, 400, { error: { code: "invalid_mode", message: "mode 必须为 pair 或 userscript" } }, { requestId });
+          return;
+        }
+        const loopbackHost = (host === "0.0.0.0" || host === "::" || host === "[::]") ? "127.0.0.1" : host;
+        const portNum = actualPort || port || 43310;
+        const browserUrl = mode === "userscript"
+          ? `http://${loopbackHost}:${portNum}/api/web-bridge/remodeck-web-bridge.user.js`
+          : `http://${loopbackHost}:${portNum}/?web_bridge_autopair=1`;
+        const browser = await (openBrowserUrlImpl || openBrowserUrl)(browserUrl);
+        sendJson(response, 200, { ok: true, url: browserUrl, mode, browser: browser || "default" }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/web-bridge/rotate-token" && request.method === "POST") {
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "forbidden", message: "仅允许在本机控制台重置桥接密钥" } }, { requestId });
+          return;
+        }
+        if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId, message: "禁止跨站请求重置桥接密钥" })) {
+          return;
+        }
+        const nextToken = await webBridge.rotateToken();
+        sendJson(response, 200, {
+          ok: true,
+          ...webBridge.statusSnapshot({ revealToken: true }),
+          token: nextToken,
+        }, { requestId });
+        return;
+      }
+
       if (pathname === "/api/memory/compact" && request.method === "POST") {
         const body = await readJsonBody(request);
         const scope = String(body?.scope || "").trim();
@@ -1654,18 +2169,23 @@ export async function createAgentControlServer({
 
       if (pathname === "/api/skills/status" && request.method === "GET") {
         const [memoryStatus, allSkills] = await Promise.all([
-          getSkillSyncStatus(),
-          getAllSkillsSyncStatus(),
+          getSkillSyncStatus({ homeDir: resolvedHomeDir }),
+          getAllSkillsSyncStatus({ homeDir: resolvedHomeDir }),
         ]);
         sendJson(response, 200, {
           ...memoryStatus,
           skills: allSkills.skills,
-          computerUseRuntime: inspectComputerUseRuntime({ env }),
+          computerUseRuntime: inspectComputerUseRuntime({ env, homeDir: resolvedHomeDir }),
+          computerUseEnabled: Boolean(hub.getSettings().computerUseEnabled),
+          computerUseAcpMcp: Boolean(hub.getSettings().computerUseAcpMcp),
         }, { requestId });
         return;
       }
 
       if (pathname === "/api/skills/sync" && request.method === "POST") {
+        if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId, message: "禁止跨站请求同步技能" })) {
+          return;
+        }
         const body = await readJsonBody(request);
         const action = String(body?.action || "install").trim();
         const clients = Array.isArray(body?.clients) ? body.clients : undefined;
@@ -1673,35 +2193,135 @@ export async function createAgentControlServer({
         let syncRes;
         if (skillName === "all") {
           syncRes = action === "uninstall"
-            ? await uninstallAllSkills({ ...(clients ? { clients } : {}) })
-            : await installAllSkills({ ...(clients ? { clients } : {}), force: Boolean(body?.force) });
+            ? await uninstallAllSkills({ homeDir: resolvedHomeDir, ...(clients ? { clients } : {}) })
+            : await installAllSkills({ homeDir: resolvedHomeDir, ...(clients ? { clients } : {}), force: Boolean(body?.force) });
         } else {
           if (!BUILTIN_SKILLS.includes(skillName)) {
             sendJson(response, 400, { error: { code: "BAD_REQUEST", message: `未知技能：${skillName}` } }, { requestId });
             return;
           }
           syncRes = action === "uninstall"
-            ? await uninstallSkill({ ...(clients ? { clients } : {}), skillName })
-            : await installSkill({ ...(clients ? { clients } : {}), skillName, force: Boolean(body?.force) });
+            ? await uninstallSkill({ homeDir: resolvedHomeDir, ...(clients ? { clients } : {}), skillName })
+            : await installSkill({ homeDir: resolvedHomeDir, ...(clients ? { clients } : {}), skillName, force: Boolean(body?.force) });
         }
         const [memoryStatus, allSkills] = await Promise.all([
-          getSkillSyncStatus(),
-          getAllSkillsSyncStatus(),
+          getSkillSyncStatus({ homeDir: resolvedHomeDir }),
+          getAllSkillsSyncStatus({ homeDir: resolvedHomeDir }),
         ]);
         sendJson(response, 200, {
           ok: true,
           ...syncRes,
           status: memoryStatus,
           skills: allSkills.skills,
-          computerUseRuntime: inspectComputerUseRuntime({ env }),
+          computerUseRuntime: inspectComputerUseRuntime({ env, homeDir: resolvedHomeDir }),
+          computerUseEnabled: Boolean(hub.getSettings().computerUseEnabled),
+          computerUseAcpMcp: Boolean(hub.getSettings().computerUseAcpMcp),
         }, { requestId });
         return;
       }
 
       if (pathname === "/api/skills/install-runtime" && request.method === "POST") {
-        await readJsonBody(request).catch(() => ({}));
-        const result = await installComputerUseRuntime({ env });
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "forbidden", message: "仅允许在本机控制台安装桌面操控运行时" } }, { requestId });
+          return;
+        }
+        if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId, message: "禁止跨站请求安装桌面操控运行时" })) {
+          return;
+        }
+        const body = await readJsonBody(request).catch(() => ({}));
+        const tool = String(body?.tool || "cua-driver").trim();
+        const result = await installComputerUseRuntime({ env, homeDir: resolvedHomeDir, tool });
         sendJson(response, result.ok ? 200 : 500, result, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/skills/computer-use/enable" && request.method === "POST") {
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "forbidden", message: "仅允许在本机控制台开启桌面操控" } }, { requestId });
+          return;
+        }
+        if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId, message: "禁止跨站请求开启桌面操控" })) {
+          return;
+        }
+        const body = await readJsonBody(request).catch(() => ({}));
+        const autoLaunchPermissionsGuide = body?.autoLaunchPermissionsGuide !== false;
+        const result = await enableComputerUse({ env, homeDir: resolvedHomeDir, autoLaunchPermissionsGuide });
+        if (result.ok) {
+          await hub.setSettings({ computerUseEnabled: true, computerUseAcpMcp: true });
+        }
+        const allSkills = await getAllSkillsSyncStatus({ homeDir: resolvedHomeDir });
+        const settings = hub.getSettings();
+        sendJson(response, result.ok ? 200 : 500, {
+          ...result,
+          skills: allSkills.skills,
+          computerUseEnabled: Boolean(settings.computerUseEnabled),
+          computerUseAcpMcp: Boolean(settings.computerUseAcpMcp),
+        }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/skills/computer-use/disable" && request.method === "POST") {
+        if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId, message: "禁止跨站请求关闭桌面操控" })) {
+          return;
+        }
+        await readJsonBody(request).catch(() => ({}));
+        const settings = await hub.setSettings({ computerUseEnabled: false, computerUseAcpMcp: false });
+        sendJson(response, 200, {
+          ok: true,
+          enabled: false,
+          computerUseEnabled: false,
+          computerUseAcpMcp: false,
+          settings,
+          computerUseRuntime: inspectComputerUseRuntime({ env, homeDir: resolvedHomeDir }),
+          message: "已关闭桌面操控（Cua Driver ACP 透传已停用）",
+        }, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/skills/computer-use/permissions-guide" && request.method === "POST") {
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "forbidden", message: "仅允许在本机控制台打开系统权限引导" } }, { requestId });
+          return;
+        }
+        if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId, message: "禁止跨站请求打开权限引导" })) {
+          return;
+        }
+        await readJsonBody(request).catch(() => ({}));
+        const result = launchComputerUsePermissionsGuide({ env, homeDir: resolvedHomeDir });
+        sendJson(response, result.ok ? 200 : 400, result, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/skills/computer-use/diagnose" && request.method === "POST") {
+        if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId, message: "禁止跨站请求检测桌面操控环境" })) {
+          return;
+        }
+        await readJsonBody(request).catch(() => ({}));
+        const result = await diagnoseComputerUseRuntime({ env, homeDir: resolvedHomeDir });
+        sendJson(response, 200, result, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/skills/computer-use/connect" && request.method === "POST") {
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "forbidden", message: "仅允许在本机控制台写入桌面操控 MCP 配置" } }, { requestId });
+          return;
+        }
+        if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId, message: "禁止跨站请求修改桌面操控 MCP 配置" })) {
+          return;
+        }
+        const body = await readJsonBody(request).catch(() => ({}));
+        const clients = Array.isArray(body?.clients) ? body.clients : [];
+        try {
+          const result = await connectComputerUseMcp({ clients, env, homeDir: resolvedHomeDir });
+          sendJson(response, 200, result, { requestId });
+        } catch (err) {
+          if (err?.status === 400) {
+            sendJson(response, 400, { error: { code: "BAD_REQUEST", message: err.message } }, { requestId });
+            return;
+          }
+          throw err;
+        }
         return;
       }
       const assistantCardAction = pathname.match(/^\/api\/assistant\/cards\/([^/]+)\/action$/);
@@ -1733,13 +2353,23 @@ export async function createAgentControlServer({
 
       if (pathname === "/api/assistant/notices/ack" && request.method === "POST") {
         const body = await readJsonBody(request);
-        sendJson(response, 200, await overviewService.assistant.ackNotices(body.ids), { requestId });
+        sendJson(
+          response,
+          200,
+          await overviewService.assistant.ackNotices(body.ids, { voiceOnly: Boolean(body.voiceOnly) }),
+          { requestId },
+        );
         return;
       }
 
       if (pathname === "/api/assistant/call/warm" && request.method === "POST") {
+        const body = await readJsonBody(request).catch(() => ({}));
+        void overviewService.getOverview({ allowCached: true, maxCacheAgeMs: 20_000 }).catch(() => {});
         const [warm, popped] = await Promise.all([
-          voiceService.warmAssistantCall(),
+          voiceService.warmAssistantCall({
+            sessionId: String(body?.sessionId || "").trim(),
+            modelKey: String(body?.modelKey || "auto").trim() || "auto",
+          }),
           overviewService.assistant.popPendingVoiceNotices({ limit: 2 }).catch(() => ({ notices: [], remainingCount: 0 })),
         ]);
         sendJson(response, 200, {
@@ -1800,6 +2430,7 @@ export async function createAgentControlServer({
             "X-Accel-Buffering": "no",
             ...(requestId ? { "X-Request-Id": requestId } : {}),
           });
+          response.flushHeaders();
           ndjsonPing = setInterval(() => {
             writeNdjson({ type: "ping" });
           }, 8000);
@@ -1818,9 +2449,8 @@ export async function createAgentControlServer({
               overlapMs: Number(body.overlapDurationMs) || 0,
             });
             const asrMs = Date.now() - asrStartedAt;
-            const userAudioMeta = await userAudioTask;
             const isNoSpeech = Boolean(asrResult?.noSpeech || !String(asrResult?.text || "").trim());
-            void spritePhoneArchive.logEvent({
+            void userAudioTask.then((userAudioMeta) => spritePhoneArchive.logEvent({
               stage: "asr",
               event: "asr_done",
               requestId,
@@ -1834,7 +2464,7 @@ export async function createAgentControlServer({
               heardText: String(asrResult?.text || "").trim().slice(0, 300),
               userAudioPath: userAudioMeta?.path || "",
               userAudioBytes: userAudioMeta?.bytes || 0,
-            });
+            }));
             if (isNoSpeech) {
               const noSpeechPayload = {
                 ok: true,
@@ -1890,9 +2520,17 @@ export async function createAgentControlServer({
           const fastConfirmRe = /^(?:确认|确定|好|好的|好呀|好啊|行|行的|可以|执行|同意|批准|发吧|发|做吧|开工|派吧|对|对的|是的|是|嗯|嗯嗯|嗯对|没问题|没毛病|就这么办|yes|ok|okay|confirm)[!！。.,，~～]*$/i;
           const fastCancelRe = /^(?:取消|算了|不要|别|别发|别派|不用了|不用|放弃|不执行|停|cancel|no)[!！。.,，~～]*$/i;
 
-          let prefetchedTts = null;
+          const prefetchedTts = new Map();
+          const synthesizeSegment = async (text) => {
+            const startedAt = Date.now();
+            const tts = await voiceService.synthesizeSpeech({ text, callId, source: "turn", register: false, lowLatency: true })
+              .catch(() => ({ audioBase64: "", mimeType: "", provider: "none", text, expectedMs: 0 }));
+            return { tts, synthesisMs: Date.now() - startedAt };
+          };
+          let contextMs = 0;
           let spokenReadyMs = 0;
           let firstTtsChunkMs = 0;
+          let firstTtsSynthesisMs = 0;
           let prefetchedTtsHit = false;
           let answer = null;
 
@@ -1901,7 +2539,10 @@ export async function createAgentControlServer({
             let replyText = "";
             let mood = "good";
             try {
-              executedAction = await overviewService.assistant.executeProposedAction({ proposalId: pendingEntry.id });
+              executedAction = await overviewService.assistant.executeProposedAction({
+                proposalId: pendingEntry.id,
+                sessionId: body.sessionId || callId,
+              });
               replyText = `好的，${executedAction.summary || "已经执行"}。`;
             } catch (err) {
               executedAction = { ok: false, intent: pendingEntry.intent || "", error: err?.message || "执行失败" };
@@ -1929,17 +2570,14 @@ export async function createAgentControlServer({
                 }
               : null;
             const onSpokenReply = (wantsNdjson && wantTts)
-              ? (earlyText) => {
-                  const cleanEarly = String(earlyText || "").trim();
-                  if (!cleanEarly || prefetchedTts) return;
-                  spokenReadyMs = Date.now() - llmStartedAt;
-                  const segments = splitSpeechSegments(cleanEarly);
-                  if (!segments.length) return;
-                  const tasks = segments.map((seg) =>
-                    voiceService.synthesizeSpeech({ text: seg, callId, source: "turn", register: false })
-                      .catch(() => ({ audioBase64: "", mimeType: "", provider: "none", text: seg, expectedMs: 0 })),
-                  );
-                  prefetchedTts = { text: cleanEarly, segments, tasks };
+              ? (earlyText, { complete = true } = {}) => {
+                  if (response.destroyed || response.writableEnded) return;
+                  const segments = splitSpeechSegments(earlyText);
+                  if (!complete && Array.from(segments[0] || "").length < 8) return;
+                  if (!spokenReadyMs) spokenReadyMs = Date.now() - llmStartedAt;
+                  for (const segment of complete ? segments : segments.slice(0, 1)) {
+                    if (!prefetchedTts.has(segment)) prefetchedTts.set(segment, synthesizeSegment(segment));
+                  }
                 }
               : null;
             answer = await overviewService.assistant.ask({
@@ -1954,7 +2592,10 @@ export async function createAgentControlServer({
               proposalId: pendingEntry?.id || "",
               autoExecute: Boolean(body.autoExecute),
               ...(speechTiming ? { speechTiming } : {}),
-            }, { onSpokenReply });
+            }, {
+              onSpokenReply,
+              onTrace: ({ step }) => { if (step === "compose") contextMs = Date.now() - llmStartedAt; },
+            });
           }
 
           if (answer && !answer.proposal) {
@@ -1968,6 +2609,7 @@ export async function createAgentControlServer({
           }
 
           const llmMs = Date.now() - llmStartedAt;
+          const answerReadyMs = Date.now() - turnStartedAt;
           const spokenText = String(answer?.spokenReply || answer?.text || "").trim();
           void spritePhoneArchive.logEvent({
             stage: "llm",
@@ -1976,6 +2618,8 @@ export async function createAgentControlServer({
             callId,
             turnId,
             llmMs,
+            contextMs,
+            answerReadyMs,
             ...(spokenReadyMs > 0 ? { spokenReadyMs } : {}),
             modelKey: body.modelKey || "auto",
             usedModel: Boolean(answer?.usedModel),
@@ -2001,56 +2645,50 @@ export async function createAgentControlServer({
             writeNdjson({ type: "answer", turnId, heardText, asrEngine: asrResult?.engine || "", answer });
             if (wantTts && spokenText && !response.destroyed) {
               const ttsStartedAt = Date.now();
-              const usePrefetch = Boolean(prefetchedTts && prefetchedTts.text === spokenText);
-              prefetchedTtsHit = usePrefetch;
-              const segments = usePrefetch ? prefetchedTts.segments : splitSpeechSegments(spokenText);
+              const segments = splitSpeechSegments(spokenText);
               const total = segments.length;
-              const synthTasks = usePrefetch
-                ? prefetchedTts.tasks
-                : segments.map((seg) =>
-                    voiceService.synthesizeSpeech({ text: seg, callId, source: "turn", register: false })
-                      .catch(() => ({ audioBase64: "", mimeType: "", provider: "none", text: seg, expectedMs: 0 })),
-                  );
-              const aiAudioPaths = [];
-              let totalTtsBytes = 0;
+              prefetchedTtsHit = segments.some((segment) => prefetchedTts.has(segment));
+              const synthTasks = segments.map((segment) => prefetchedTts.get(segment) ?? synthesizeSegment(segment));
+              const archiveTasks = [];
               let lastProvider = "none";
               for (let i = 0; i < total; i += 1) {
                 if (response.destroyed || response.writableEnded) break;
-                const chunkTts = await synthTasks[i];
+                const { tts: chunkTts, synthesisMs } = await synthTasks[i];
                 if (chunkTts?.provider) lastProvider = chunkTts.provider;
+                if (chunkTts?.audioBase64 && !firstTtsChunkMs) {
+                  firstTtsChunkMs = Date.now() - turnStartedAt;
+                  firstTtsSynthesisMs = synthesisMs;
+                }
+                writeNdjson({ type: "tts_chunk", index: i, total, text: segments[i], tts: chunkTts });
                 if (chunkTts?.audioBase64) {
-                  const savedAi = await spritePhoneArchive.saveAudio({
+                  archiveTasks.push(spritePhoneArchive.saveAudio({
                     callId,
                     turnId,
                     role: "ai",
                     index: i,
                     audioBase64: chunkTts.audioBase64,
                     mimeType: chunkTts.mimeType || "audio/mp3",
-                  });
-                  if (savedAi) {
-                    aiAudioPaths.push(savedAi.path);
-                    totalTtsBytes += savedAi.bytes;
-                  }
+                  }));
                 }
-                if (!firstTtsChunkMs) firstTtsChunkMs = Date.now() - turnStartedAt;
-                writeNdjson({ type: "tts_chunk", index: i, total, text: segments[i], tts: chunkTts });
               }
-              void spritePhoneArchive.logEvent({
+              const ttsMs = Date.now() - ttsStartedAt;
+              const totalTurnMs = Date.now() - turnStartedAt;
+              void Promise.all(archiveTasks).then((files) => spritePhoneArchive.logEvent({
                 stage: "tts",
                 event: "tts_done",
                 requestId,
                 callId,
                 turnId,
-                ttsMs: Date.now() - ttsStartedAt,
-                totalTurnMs: Date.now() - turnStartedAt,
+                ttsMs,
+                totalTurnMs,
                 ...(spokenReadyMs > 0 ? { spokenReadyMs } : {}),
-                ...(firstTtsChunkMs > 0 ? { firstTtsChunkMs } : {}),
+                ...(firstTtsChunkMs > 0 ? { firstTtsChunkMs, firstTtsSynthesisMs } : {}),
                 prefetchedTtsHit,
                 provider: lastProvider,
                 segments: total,
-                aiAudioPaths,
-                totalBytes: totalTtsBytes,
-              });
+                aiAudioPaths: files.filter(Boolean).map((file) => file.path),
+                totalBytes: files.reduce((sum, file) => sum + (file?.bytes || 0), 0),
+              }));
             }
             writeNdjson({ type: "done", turnId });
             response.end();
@@ -2449,6 +3087,7 @@ export async function createAgentControlServer({
           profileId: body.profileId || "",
           ...(Object.hasOwn(body, "disabled") ? { disabled: Boolean(body.disabled) } : {}),
           ...(Object.hasOwn(body, "alias") ? { alias: body.alias } : {}),
+          ...(Object.hasOwn(body, "note") ? { note: body.note } : {}),
           ...(Object.hasOwn(body, "codexExecMode") ? { codexExecMode: Boolean(body.codexExecMode) } : {}),
           ...(Object.hasOwn(body, "codexExecSuggested") ? { codexExecSuggested: Boolean(body.codexExecSuggested) } : {}),
         });
@@ -2462,6 +3101,7 @@ export async function createAgentControlServer({
           provider: body.provider || "",
           name: body.name || "",
           customHome: body.customHome || "",
+          localWriteNonce: body.localWriteNonce,
         });
         sendJson(response, 200, result, { requestId });
         return;
@@ -2488,6 +3128,7 @@ export async function createAgentControlServer({
 
       if (pathname === "/api/profile/login" && request.method === "POST") {
         const body = await readJsonBody(request);
+        context.codexCredentials = body.provider === "codex";
         const result = await hub.startProfileLogin({
           provider: body.provider || "",
           profileId: body.profileId || "",
@@ -2496,8 +3137,15 @@ export async function createAgentControlServer({
           apiKey: body.apiKey || "",
           baseUrl: body.baseUrl || "",
           model: body.model || "",
+          wireApi: body.wireApi || "",
           authJson: body.authJson || "",
           archiveId: body.archiveId || "",
+          localWriteNonce: body.localWriteNonce,
+          replaceExisting: body.replaceExisting === true,
+          duplicateAction: body.duplicateAction,
+          importMode: body.importMode,
+          providerMode: body.providerMode,
+          testConnection: body.testConnection === true,
           openOnHost: body.openOnHost !== false,
         });
         sendJson(response, 200, result, { requestId });
@@ -2507,7 +3155,7 @@ export async function createAgentControlServer({
       if (pathname === "/api/terminals" && request.method === "GET") {
         sendJson(response, 200, {
           sessions: terminalService.listSessions(),
-          presets: detectInstalledCliPresets({ env }),
+          presets: detectInstalledCliPresets({ env, dataDir }),
         }, { requestId });
         return;
       }
@@ -2523,7 +3171,7 @@ export async function createAgentControlServer({
           return;
         }
         const body = await readJsonBody(request, 64 * 1024);
-        const preset = body?.presetId ? buildTerminalPresetConfig(body.presetId, { env }) : null;
+        const preset = body?.presetId ? buildTerminalPresetConfig(body.presetId, { env, dataDir }) : null;
         const session = terminalService.createSession({
           cwd: body?.cwd || "",
           title: body?.title || (preset ? preset.label : ""),
@@ -2720,7 +3368,11 @@ export async function createAgentControlServer({
         const mode = url.searchParams.get("mode") || "meta";
         const download = url.searchParams.get("download") === "1" || url.searchParams.get("download") === "true";
         context.threadId = threadId;
-        const resolved = await hub.resolveThreadOutputFile(threadId, rawPath, { allowDirectory: mode !== "raw" });
+        const directLocalOrLan = !viaRelay && isDirectLanSocketRequest(request);
+        const resolved = await hub.resolveThreadOutputFile(threadId, rawPath, {
+          allowDirectory: mode !== "raw",
+          ...(directLocalOrLan ? { maxBytes: Number.MAX_SAFE_INTEGER } : {}),
+        });
         if (mode !== "raw") {
           const meta = resolved.isDirectory
             ? await readPreviewableDirectoryMeta(resolved.filePath)
@@ -2796,17 +3448,35 @@ export async function createAgentControlServer({
         }
         await new Promise((resolveStream, rejectStream) => {
           const rs = createReadStream(resolved.filePath, { start, end });
+          let settled = false;
+          const cleanup = () => {
+            response.off("close", onClose);
+            response.off("error", onClose);
+          };
           const onClose = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
             rs.destroy();
             resolveStream();
           };
-          request.once("close", onClose);
+          response.once("close", onClose);
+          response.once("error", onClose);
           rs.on("error", (err) => {
-            request.off("close", onClose);
+            if (settled) return;
+            settled = true;
+            cleanup();
+            if (response.headersSent && !response.writableEnded) {
+              response.destroy(err);
+              resolveStream();
+              return;
+            }
             rejectStream(err);
           });
           rs.on("end", () => {
-            request.off("close", onClose);
+            if (settled) return;
+            settled = true;
+            cleanup();
             resolveStream();
           });
           rs.pipe(response);
@@ -3641,16 +4311,44 @@ export async function createAgentControlServer({
 
       sendJson(response, 405, { error: { message: "不支持的请求方法" } }, { requestId });
     } catch (error) {
-      logRequestError(context, error, {
+      if (context.codexCredentials && (!error?.status || /id_token|access_token|refresh_token|wire_api|cli_auth_credentials_store/.test(error.message || ""))) {
+        error = Object.assign(new Error("登录配置操作失败，请检查凭证、目录权限及备份空间"), { status: error?.status || 500, code: "CODEX_CONFIG_FAILED" });
+      }
+      logRequestError(context, error?.errorMeta ? Object.assign(new Error("发送失败"), { status: error.status, code: error.errorMeta.category }) : error, {
         ...(writeErrorLog ? { write: writeErrorLog } : {}),
       });
       sendJson(response, Number(error?.status) || 500, {
         error: {
           code: error?.code || null,
-          message: error?.message || "Agent Control 服务处理失败",
+          message: error?.errorMeta ? "发送失败，请根据错误分类修复账号、网络或模型设置" : error?.message || "Agent Control 服务处理失败",
+          ...(error?.errorMeta ? { errorMeta: error.errorMeta } : {}),
+          ...(error?.repairActions ? { repairActions: error.repairActions } : {}),
         },
+        ...(error?.errorMeta ? { errorMeta: error.errorMeta } : {}),
       }, { requestId });
     }
+  });
+
+  server.on("upgrade", (request, socket, head) => {
+    let pathname = "";
+    try {
+      const origin = `http://${request.headers?.host || `${host}:${actualPort || port || 43310}`}`;
+      pathname = new URL(request.url || "/", origin).pathname;
+    } catch {
+      pathname = "";
+    }
+    if (pathname === "/api/web-bridge/ws") {
+      void webBridge.handleUpgrade(request, socket, head).catch(() => {
+        try { socket.destroy(); } catch {}
+      });
+      return;
+    }
+    try {
+      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+    } catch {}
+    try {
+      socket.destroy();
+    } catch {}
   });
 
   const usagePing = createUsagePing({
@@ -3713,6 +4411,7 @@ export async function createAgentControlServer({
       terminalService.closeAll(),
       quickTunnel.close(),
       bridge.close(),
+      webBridge.close(),
       voiceService.close(),
       iqBenchService.close(),
       spritePhoneArchive.close(),
@@ -3740,6 +4439,7 @@ export async function createAgentControlServer({
     overviewService,
     iqBenchService,
     humanVerify,
+    webBridge,
     usageAnalytics,
     identity,
     get port() {

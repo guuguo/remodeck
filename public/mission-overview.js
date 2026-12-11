@@ -1,8 +1,8 @@
-import { t } from "./i18n.js";
-import { iconSvg, providerIconSvg } from "./icons.js";
-import { escapeHtml } from "./markdown.js";
-import { formatCompactRelativeTime, projectBaseName } from "./project-board.js";
-import { LANDMARK_BADGE_LABELS, ROOM_BLUEPRINTS, computeStudioProgression, partitionRoomTopicsForSlots, readTycoonVisualPrefs } from "./tycoon-3d.js";
+import { t } from "./i18n.js?v=20261210wave2j";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261210wave2j";
+import { escapeHtml } from "./markdown.js?v=20261210wave2j";
+import { formatCompactRelativeTime, projectBaseName } from "./project-board.js?v=20261210wave2j";
+import { LANDMARK_BADGE_LABELS, ROOM_BLUEPRINTS, computeStudioProgression, partitionRoomTopicsForSlots, readTycoonVisualPrefs } from "./tycoon-3d.js?v=20261210wave2j";
 
 const DEFAULT_STAGES = [
   { index: 1, label: "立项" },
@@ -219,7 +219,7 @@ function renderStudioFloorplanHtml(domains = [], incubator = {}, { domainFilter 
       </div>
       <div class="mo-floorplan-legend">
         <span><i class="mo-leg-dot is-work"></i>敲码运转</span>
-        <span><i class="mo-leg-dot is-coin"></i>$ 准收菜产线</span>
+        <span><i class="mo-leg-dot is-coin"></i>$ 准收菜项目</span>
         <span><i class="mo-leg-dot is-alert"></i>! 待老板拍板</span>
       </div>
     </div>
@@ -230,7 +230,7 @@ function renderPipelineMeterHtml(pipeline = {}, stages = DEFAULT_STAGES, { compa
   const current = Math.max(1, Math.min(5, Number(pipeline?.stageIndex) || 1));
   const ready = Boolean(pipeline?.readyToHarvest);
   return `
-    <div class="mo-pipeline-track ${compact ? "is-compact" : ""} ${ready ? "is-harvest-ready" : ""}" title="产线阶段：${escapeHtml(pipeline?.stageLabel || "研发")}">
+    <div class="mo-pipeline-track ${compact ? "is-compact" : ""} ${ready ? "is-harvest-ready" : ""}" title="项目阶段：${escapeHtml(pipeline?.stageLabel || "研发")}">
       ${stages.map((st) => {
         const stateCls = st.index < current ? "is-done" : (st.index === current ? "is-current" : "is-todo");
         return `
@@ -292,7 +292,7 @@ function renderBossFocusHtml(bossFocus = [], stages = DEFAULT_STAGES) {
           }).join("")}
         </div>
       ` : `
-        <div class="mo-panel-empty">暂无活跃产线，可在上方派单台直接布置今日目标</div>
+        <div class="mo-panel-empty">暂无活跃项目，可在上方派单台直接布置今日目标</div>
       `}
     </div>
   `;
@@ -326,7 +326,7 @@ function renderIncubatorHtml(incubator = {}, { showChilled = false, allTopics = 
           maxlength="140"
           placeholder="闪过一个新点子？1 秒记下防明天忘掉…"
         />
-        <select id="moSparkTopicSelect" class="mo-spark-topic-select" aria-label="关联产线">
+        <select id="moSparkTopicSelect" class="mo-spark-topic-select" aria-label="关联项目">
           <option value="">自动归类</option>
           ${allTopics.map((tp) => `<option value="${escapeHtml(tp.id)}">${escapeHtml(tp.name)}</option>`).join("")}
         </select>
@@ -363,7 +363,7 @@ function renderIncubatorHtml(incubator = {}, { showChilled = false, allTopics = 
                   data-mo-hatch-spark="${escapeHtml(egg.id)}"
                   data-mo-hatch-topic="${escapeHtml(egg.topicId || "")}"
                   data-mo-hatch-title="${escapeHtml(egg.title)}"
-                  title="破壳派工：分配干净工位落地这个灵感"
+                  title="破壳分配任务：分配干净工位落地这个灵感"
                 >${iconSvg("rocket", { size: 10 })}<span>破壳</span></button>
                 <button
                   type="button"
@@ -407,7 +407,7 @@ export function renderBoardViewSwitchHtml(active = "tycoon3d") {
     </div>
     ${isList ? `
       <div class="mo-view-subswitch" role="tablist" aria-label="列表分组方式">
-        <button type="button" class="mo-subview-tab ${active === "overview" ? "is-active" : ""}" data-board-view-mode="overview" aria-selected="${active === "overview"}">按产线</button>
+        <button type="button" class="mo-subview-tab ${active === "overview" ? "is-active" : ""}" data-board-view-mode="overview" aria-selected="${active === "overview"}">按项目</button>
         <button type="button" class="mo-subview-tab ${active === "folders" ? "is-active" : ""}" data-board-view-mode="folders" aria-selected="${active === "folders"}">按目录</button>
       </div>
     ` : ""}
@@ -419,7 +419,7 @@ function renderRefreshControlHtml({ modelOptions = [], preferredModel = "auto", 
   const currentLabel = !current || current.key === "auto" ? "自动优选" : current.label;
   return `
     <div class="mo-refresh-split">
-      <button type="button" class="${btnClass}" data-mo-action="refresh" ${summarizing ? "disabled" : ""} title="AI 盘点各产线进度（${escapeHtml(formatSummaryAge(meta.lastSummarizedAt))}，模型：${escapeHtml(currentLabel)}）">
+      <button type="button" class="${btnClass}" data-mo-action="refresh" ${summarizing ? "disabled" : ""} title="AI 盘点各项目进度（${escapeHtml(formatSummaryAge(meta.lastSummarizedAt))}，模型：${escapeHtml(currentLabel)}）">
         ${iconSvg("refresh", { size: 13 })}<span>${summarizing ? "盘点中" : "盘点"}</span>
       </button>
       ${modelOptions.length ? `
@@ -432,7 +432,7 @@ function renderRefreshControlHtml({ modelOptions = [], preferredModel = "auto", 
                 <option value="${escapeHtml(opt.key)}" ${opt.key === preferredModel ? "selected" : ""}>${escapeHtml(opt.key === "auto" ? "自动优选" : opt.label)}</option>
               `).join("")}
             </select>
-            <span class="mo-refresh-pop-hint">只影响「盘点」总结进度，和派工用哪个账号无关</span>
+            <span class="mo-refresh-pop-hint">只影响「盘点」总结进度，和分配任务用哪个账号无关</span>
           </div>
         </details>
       ` : ""}
@@ -467,7 +467,7 @@ function renderDispatchAgentControlsHtml({
     { value: "grok,antigravity,claude,codex", label: "顺序：Grok → Agy → Claude" },
   ];
   return `
-    <select id="moDispatchPrioritySelect" class="mo-dispatch-select is-priority" aria-label="自动派工优先级" title="切换自动派工的选号优先级策略">
+    <select id="moDispatchPrioritySelect" class="mo-dispatch-select is-priority" aria-label="自动分配任务优先级" title="切换自动分配任务的选号优先级策略">
       <option value="adaptive" ${strategy === "adaptive" ? "selected" : ""}>优先：自适应（额度+常用）</option>
       <option value="quota" ${strategy === "quota" ? "selected" : ""}>优先：剩余额度最多</option>
       <option value="recent" ${strategy === "recent" ? "selected" : ""}>优先：近期最常用</option>
@@ -478,7 +478,7 @@ function renderDispatchAgentControlsHtml({
         ${orderPresets.map((p) => `<option value="${p.value}" ${currentOrder === p.value ? "selected" : ""}>${p.label}</option>`).join("")}
       </select>
     ` : ""}
-    <select id="moDispatchAgentSelect" class="mo-dispatch-select is-agent" aria-label="派给哪个 AI 账号" title="${escapeHtml(isAuto ? autoText : "已手动指定账号，会记住为该产线的默认账号")}">
+    <select id="moDispatchAgentSelect" class="mo-dispatch-select is-agent" aria-label="派给哪个 AI 账号" title="${escapeHtml(isAuto ? autoText : "已手动指定账号，会记住为该项目的默认账号")}">
       <option value="auto" ${isAuto ? "selected" : ""}>${escapeHtml(autoText)}</option>
       ${[...groups.entries()].map(([gLabel, items]) => `
         <optgroup label="${escapeHtml(gLabel)}">
@@ -521,14 +521,14 @@ function renderSmartDispatcherBarHtml({
         <div class="mo-dispatch-lead">
           <span class="mo-dispatch-badge">${iconSvg("split", { size: 13 })}<span>智能会话分发台</span></span>
           <span class="mo-dispatch-tip">
-            自动匹配空闲干净工位；遇运行中或串项目脏会话<strong>自动新开并发分身</strong>并锁死产线归属
+            自动匹配空闲干净工位；遇运行中或串项目脏会话<strong>自动新开并发分身</strong>并锁死项目归属
             ${driftedCount > 0 ? ` · 已自动切片找回 <strong>${driftedCount}</strong> 条跨项目混杂会话` : ""}
           </span>
         </div>
 
         <div class="mo-dispatch-controls">
-          <select id="moDispatchTopicSelect" class="mo-dispatch-select" aria-label="目标产线">
-            <option value="" ${!dispatchTopicId ? "selected" : ""}>自动识别产线（支持多项目分号拆单）</option>
+          <select id="moDispatchTopicSelect" class="mo-dispatch-select" aria-label="目标项目">
+            <option value="" ${!dispatchTopicId ? "selected" : ""}>自动识别项目（支持多项目分号拆单）</option>
             ${allTopics.map((tp) => `
               <option value="${escapeHtml(tp.id)}" ${tp.id === dispatchTopicId ? "selected" : ""}>定向：${escapeHtml(tp.name)}</option>
             `).join("")}
@@ -539,7 +539,7 @@ function renderSmartDispatcherBarHtml({
             <option value="new" ${dispatchMode === "new" ? "selected" : ""}>强制新开独立并发工位</option>
           </select>
 
-          <label class="mo-inherit-toggle" title="新开并发分身时自动注入该产线的历史归档记忆摘要（复用已有工位时不重复注入）">
+          <label class="mo-inherit-toggle" title="新开并发分身时自动注入该项目的历史归档记忆摘要（复用已有工位时不重复注入）">
             <input id="moDispatchInheritCheck" type="checkbox" ${dispatchInheritContext !== false ? "checked" : ""} />
             <span>新工位继承归档记忆</span>
           </label>
@@ -569,14 +569,14 @@ function renderSmartDispatcherBarHtml({
             type="submit"
             class="btn-primary btn-sm mo-dispatch-submit-btn"
             ${dispatchBusy ? "disabled" : ""}
-          >${iconSvg("send", { size: 12 })}<span>${dispatchBusy ? "派工中…" : "智能派工"}</span></button>
+          >${iconSvg("send", { size: 12 })}<span>${dispatchBusy ? "分配任务中…" : "智能分配任务"}</span></button>
         </div>
       </form>
 
       ${routes.length ? `
         <div class="mo-dispatch-feedback is-preview">
           <div class="mo-dispatch-fb-head">
-            <strong>路由预览（共拆分为 ${routes.length} 个独立工单，确认无误点「智能派工」立即执行）：</strong>
+            <strong>路由预览（共拆分为 ${routes.length} 个独立工单，确认无误点「智能分配任务」立即执行）：</strong>
             <button type="button" class="mo-mini-link-btn" data-mo-action="clear-dispatch-feedback">收起</button>
           </div>
           <div class="mo-dispatch-route-list">
@@ -599,7 +599,7 @@ function renderSmartDispatcherBarHtml({
       ${!routes.length && receipts.length ? `
         <div class="mo-dispatch-feedback is-receipt">
           <div class="mo-dispatch-fb-head">
-            <strong>已精准派发 ${receipts.length} 个工单（产线已锁定，告别乱串）：</strong>
+            <strong>已精准派发 ${receipts.length} 个工单（项目已锁定，告别乱串）：</strong>
             <button type="button" class="mo-mini-link-btn" data-mo-action="clear-dispatch-feedback">知道了</button>
           </div>
           <div class="mo-dispatch-route-list">
@@ -725,7 +725,7 @@ function renderOverviewThreadRowHtml(thread, {
 
   const assignPickerHtml = assignOpenThreadId === thread.id ? `
     <div class="mo-assign-row" data-mo-assign-box="${escapeHtml(thread.id)}">
-      <span class="mo-assign-label">锁定归属产线：</span>
+      <span class="mo-assign-label">锁定归属项目：</span>
       <select class="mo-assign-select" data-mo-assign-select="${escapeHtml(thread.id)}" aria-label="选择归属项目">
         <option value="">自动识别（取消手动锁定）</option>
         ${allTopics.map((tp) => `
@@ -769,7 +769,7 @@ function renderOverviewThreadRowHtml(thread, {
           <span class="mo-thread-icon is-${escapeHtml(thread.provider || "default")}">${providerIconSvg(thread.provider, { size: 13 })}</span>
           ${compact ? "" : `<span class="mo-stage-pill ${stageCls}">${escapeHtml(stage)}</span>`}
           <span class="mo-thread-title">${escapeHtml(thread.title || "新会话")}</span>
-          ${sourceLabel ? `<span class="mo-origin-tag" title="${escapeHtml(showOwnerTopic && thread.ownerTopicName ? `所属产线：${thread.ownerTopicName}` : `跨目录反射自：${thread.cwd}`)}">${showOwnerTopic && thread.ownerTopicName ? "" : `${iconSvg("external-link", { size: 10 })} `}${escapeHtml(sourceLabel)}</span>` : ""}
+          ${sourceLabel ? `<span class="mo-origin-tag" title="${escapeHtml(showOwnerTopic && thread.ownerTopicName ? `所属项目：${thread.ownerTopicName}` : `跨目录反射自：${thread.cwd}`)}">${showOwnerTopic && thread.ownerTopicName ? "" : `${iconSvg("external-link", { size: 10 })} `}${escapeHtml(sourceLabel)}</span>` : ""}
           ${statusChips.join("")}
           <span class="mo-thread-time">${escapeHtml(timeText)}</span>
         </button>
@@ -778,14 +778,14 @@ function renderOverviewThreadRowHtml(thread, {
             type="button"
             class="mo-induct-btn"
             data-mo-induct-cwd="${escapeHtml(thread.cwd)}"
-            title="将该目录正式收录为独立产线：${escapeHtml(thread.cwd)}"
+            title="将该目录正式收录为独立项目：${escapeHtml(thread.cwd)}"
           >${iconSvg("plus", { size: 11 })}<span>收录</span></button>
         ` : ""}
         <button
           type="button"
           class="mo-thread-assign-btn"
           data-mo-toggle-assign="${escapeHtml(thread.id)}"
-          title="手动锁定该会话所属产线"
+          title="手动锁定该会话所属项目"
           aria-label="调整归属项目"
         >${iconSvg("folder", { size: 12 })}</button>
       </div>
@@ -916,7 +916,7 @@ function renderTopicArchiveDigestHtml(topic, {
       <div class="mo-context-strip is-empty">
         <span class="mo-context-hint">
           ${iconSvg("archive", { size: 11 })}
-          <span>发现 <strong>${idleStaleCount}</strong> 条闲置超 3 天的历史会话，可归档沉淀为产线记忆供新工单继承</span>
+          <span>发现 <strong>${idleStaleCount}</strong> 条闲置超 3 天的历史会话，可归档沉淀为项目记忆供新工单继承</span>
         </span>
         <button type="button" class="mo-mini-link-btn" data-sprite-archive-topic="${escapeHtml(topic.id)}">召唤小精灵归档总结</button>
       </div>
@@ -928,7 +928,7 @@ function renderTopicArchiveDigestHtml(topic, {
       <div class="mo-context-head">
         <span class="mo-context-title">
           ${iconSvg("archive", { size: 12 })}
-          <span>产线归档记忆</span>
+          <span>项目归档记忆</span>
           ${digest?.totalArchivedDigested ? `<small class="mo-metrics-age">已沉淀 ${digest.totalArchivedDigested} 条 · 新开分身自动继承</small>` : ""}
         </span>
         <div class="mo-metrics-actions">
@@ -953,7 +953,7 @@ function renderTopicArchiveDigestHtml(topic, {
       ` : ""}
       ${isEditing ? `
         <form class="mo-context-edit-form" data-mo-context-form="${escapeHtml(topic.id)}">
-          <textarea class="mo-context-textarea" rows="4" data-context-summary-input="1" placeholder="提炼该产线的关键结论、规范与后续衔接上下文…">${escapeHtml(digest?.summary || "")}</textarea>
+          <textarea class="mo-context-textarea" rows="4" data-context-summary-input="1" placeholder="提炼该项目的关键结论、规范与后续衔接上下文…">${escapeHtml(digest?.summary || "")}</textarea>
           <div class="mo-kpi-edit-foot">
             <span class="mo-kpi-edit-hint">新开并发分身时自动注入；清空保存可移除摘要</span>
             <button type="submit" class="btn-primary btn-xs">保存归档摘要</button>
@@ -1227,7 +1227,7 @@ function renderTopicCardHtml(topic, {
 
         <details class="mo-inspector-details" data-mo-inspector-details="${escapeHtml(topic.id)}"${isDetailsOpen ? " open" : ""}>
           <summary class="mo-inspector-details-summary">
-            <span class="mo-details-title">${iconSvg("info", { size: 12 })}<span>产线详情</span></span>
+            <span class="mo-details-title">${iconSvg("info", { size: 12 })}<span>项目详情</span></span>
             <span class="mo-details-chips">
               <span class="mo-details-chip">Lv.${pipeline.stageIndex} ${escapeHtml(pipeline.stageLabel)}</span>
               ${kpiCount > 0 ? `<span class="mo-details-chip">${kpiCount} 指标</span>` : ""}
@@ -1257,7 +1257,7 @@ function renderTopicCardHtml(topic, {
             ${podsHtml}
             <div class="mo-summary-box ${topic.summary?.source === "ai" ? "is-ai-verified" : ""}">
               <div class="mo-summary-line">
-                <span class="mo-summary-key">产线</span>
+                <span class="mo-summary-key">项目</span>
                 <span class="mo-summary-val">${escapeHtml(topic.summary?.progress || "近 7 天暂无新对话")}</span>
               </div>
               ${latestCommit ? `
@@ -1324,20 +1324,20 @@ function renderTopicCardHtml(topic, {
               class="mo-launch-new-btn is-sprite"
               data-sprite-summon-topic="${escapeHtml(topic.id)}"
               data-sprite-summon-name="${escapeHtml(topic.name)}"
-              title="在此产线召唤小精灵（归档久远对话并提炼摘要 / 继承上下文派工）"
+              title="在此项目召唤小精灵（归档久远对话并提炼摘要 / 继承上下文分配任务）"
             >${iconSvg("bulb", { size: 11 })}<span>小精灵</span></button>
             <button
               type="button"
               class="mo-launch-new-btn"
               data-mo-select-dispatch-topic="${escapeHtml(topic.id)}"
               data-mo-subproject-cwd="${escapeHtml(activeSubProject?.cwd || "")}"
-              title="定向派工到此产线（自动匹配干净工位或新开并发分身）"
-            >${iconSvg("split", { size: 11 })}<span>派工</span></button>
+              title="定向分配任务到此项目（自动匹配干净工位或新开并发分身）"
+            >${iconSvg("split", { size: 11 })}<span>分配任务</span></button>
             <button
               type="button"
               class="mo-launch-new-btn is-plain"
               data-new-in-cwd="${escapeHtml(activeSubProject?.cwd || topic.primaryCwd || "")}"
-              title="${activeSubProject ? `在子项目「${escapeHtml(activeSubProject.name)}」目录新建会话` : "手动在该产线主目录新建会话"}"
+              title="${activeSubProject ? `在子项目「${escapeHtml(activeSubProject.name)}」目录新建会话` : "手动在该项目主目录新建会话"}"
             >${iconSvg("plus", { size: 11 })}</button>
           </div>
         `}
@@ -1351,7 +1351,7 @@ function renderTopicCardHtml(topic, {
 
       <div class="mo-summary-box ${topic.summary?.source === "ai" ? "is-ai-verified" : ""}">
         <div class="mo-summary-line">
-          <span class="mo-summary-key">产线</span>
+          <span class="mo-summary-key">项目</span>
           <span class="mo-summary-val">${escapeHtml(topic.summary?.progress || "近 7 天暂无新对话")}</span>
         </div>
         ${latestCommit ? `
@@ -1459,7 +1459,7 @@ export function renderMissionOverviewHtml(overview, {
   const totalDirtyFiles = dirtyRepos.reduce((s, tp) => s + (tp.gitSnapshot?.dirtyCount || 0), 0);
 
   const summaryStatusText = summarizing
-    ? "AI 厂长参谋正在盘点各车间产线、切片混杂会话与打捞昨日灵光…"
+    ? "AI 厂长参谋正在盘点各车间项目、切片混杂会话与打捞昨日灵光…"
     : `${formatSummaryAge(meta.lastSummarizedAt)}${meta.lastModelUsed ? ` · ${meta.lastModelUsed}` : ""}`;
 
   const q = String(searchText || "").trim().toLowerCase();
@@ -1479,7 +1479,7 @@ export function renderMissionOverviewHtml(overview, {
   void recentDoneIds;
 
   const domainNavChips = [
-    { id: "all", name: "全厂产线", count: radar.totalActiveCount || 0, theme: "theme-all" },
+    { id: "all", name: "全厂项目", count: radar.totalActiveCount || 0, theme: "theme-all" },
     ...domains.map((d, i) => ({
       id: d.id,
       name: d.shortName || d.name,
@@ -1556,7 +1556,7 @@ export function renderMissionOverviewHtml(overview, {
 
           <div class="mo-cockpit-controls">
             ${renderRefreshControlHtml({ modelOptions, preferredModel, summarizing, meta })}
-            <button type="button" class="mo-ctrl-btn" data-mo-action="sync-projects" ${syncingProjects ? "disabled" : ""} title="扫描近期工作区与记忆库项目卡，自动补充未收录产线">
+            <button type="button" class="mo-ctrl-btn" data-mo-action="sync-projects" ${syncingProjects ? "disabled" : ""} title="扫描近期工作区与记忆库项目卡，自动补充未收录项目">
               ${iconSvg("layers", { size: 13 })}<span>${syncingProjects ? "同步中" : "同步项目"}</span>
             </button>
             <button type="button" class="mo-ctrl-btn ${immersive ? "is-active" : ""}" data-mo-action="toggle-immersive" title="${immersive ? "退出全屏沉浸沙盘 (Esc)" : "展开全屏沉浸沙盘"}">
@@ -1593,7 +1593,7 @@ export function renderMissionOverviewHtml(overview, {
 
         <div class="mo-hud-metrics is-compact-strip">
           <div class="mo-metric-tile ${harvestReadyTotal > 0 ? "is-harvest" : ""}">
-            <span class="mo-metric-label">准收菜产线 HARVEST</span>
+            <span class="mo-metric-label">准收菜项目 HARVEST</span>
             <strong class="mo-metric-num">${harvestReadyTotal}</strong>
             <span class="mo-metric-sub">处于宣发/变现临门一脚</span>
           </div>
@@ -1672,7 +1672,7 @@ export function renderMissionOverviewHtml(overview, {
       ${!overview && loading ? `
         <div class="board-empty-card mo-loading-card">
           <strong>正在唤醒 AI 梦工厂沙盘…</strong>
-          <span>正在聚合各车间产线、反向切片跨项目会话与打捞昨日灵光</span>
+          <span>正在聚合各车间项目、反向切片跨项目会话与打捞昨日灵光</span>
         </div>
       ` : domainSectionsHtml}
 
@@ -1681,7 +1681,7 @@ export function renderMissionOverviewHtml(overview, {
           <div class="mo-domain-head">
             <div class="mo-domain-title-group">
               <span class="mo-sector-tag">EXPLORE</span>
-              <h3>散落探索 / 待归入产线对话</h3>
+              <h3>散落探索 / 待归入项目对话</h3>
               <span class="mo-domain-stat">${visibleUnassigned.length} 条</span>
             </div>
             <div class="mo-domain-line" aria-hidden="true"></div>
@@ -1730,7 +1730,7 @@ function renderInspectorRoomTopicItemHtml(tp, { isOverflow = false } = {}) {
           type="button"
           class="mo-launch-new-btn"
           data-mo-select-dispatch-topic="${escapeHtml(tp.id)}"
-          title="定向派工到此项目"
+          title="定向分配任务到此项目"
         >${iconSvg("split", { size: 11 })}</button>
         <button
           type="button"

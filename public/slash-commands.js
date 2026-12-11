@@ -8,7 +8,7 @@ function escapeSlashHtml(value = "") {
 }
 
 /**
- * Only trigger slash popup at the start of text or after a newline/whitespace before `/...`,
+ * Only trigger slash popup at the start of text or immediately after a newline before `/...`,
  * so typing paths like `src/app.js` never pops up the command menu.
  */
 export function parseSlashTrigger(text = "", cursorPos = null) {
@@ -30,6 +30,114 @@ export function parseSlashTrigger(text = "", cursorPos = null) {
   };
 }
 
+export function prepareSlashCommandInput(text = "", selectionStart = null, selectionEnd = selectionStart) {
+  const source = String(text ?? "");
+  const start = selectionStart == null ? source.length : Math.max(0, Math.min(source.length, Number(selectionStart) || 0));
+  const end = selectionEnd == null ? start : Math.max(start, Math.min(source.length, Number(selectionEnd) || 0));
+  if (parseSlashTrigger(source, start)) return { text: source, cursorPos: start };
+  const head = source.slice(0, start);
+  const tail = source.slice(end);
+  const chunk = `${!head || head.endsWith("\n") ? "" : "\n"}/`;
+  // Keep the old suffix out of the new query, with the caret directly after `/`.
+  return {
+    text: `${head}${chunk}${tail && !/^\s/.test(tail) ? " " : ""}${tail}`,
+    cursorPos: head.length + chunk.length,
+  };
+}
+
+function isWordBoundary(value, index) {
+  return index === 0 || /[-_.\s]/.test(value[index - 1])
+    || (/[a-z]/.test(value[index - 1]) && /[A-Z]/.test(value[index]));
+}
+
+function isSubsequence(lower, query) {
+  let qi = 0;
+  for (let i = 0; i < lower.length && qi < query.length; i += 1) {
+    if (lower[i] === query[qi]) qi += 1;
+  }
+  return qi === query.length;
+}
+
+function scoreSubsequenceAlignment(raw, query, { maxLength = 256 } = {}) {
+  const source = String(raw || "");
+  if (!query || !isSubsequence(source.toLowerCase(), query)) return 0;
+  const bounded = source.slice(0, maxLength);
+  const lower = bounded.toLowerCase();
+  if (query.length > 32 || !isSubsequence(lower, query)) return 0.05;
+
+  // Dynamic programming keeps the best alignment ending at each character.
+  // A running gap maximum makes this O(query.length * bounded.length).
+  let previous = Array(lower.length).fill(-Infinity);
+  for (let q = 0; q < query.length; q += 1) {
+    const current = Array(lower.length).fill(-Infinity);
+    let gapBest = -Infinity;
+    for (let pos = 0; pos < lower.length; pos += 1) {
+      if (pos >= 2) gapBest = Math.max(gapBest, previous[pos - 2] + 2 * (pos - 2));
+      if (lower[pos] !== query[q]) continue;
+      const alignment = q === 0 ? -2 * pos
+        : Math.max((previous[pos - 1] ?? -Infinity) + 18, gapBest - 2 * (pos - 1));
+      current[pos] = alignment + 8 + (isWordBoundary(bounded, pos) ? 24 : 0);
+    }
+    previous = current;
+  }
+  const best = previous.reduce((max, score) => Math.max(max, score), -Infinity);
+  if (best === -Infinity) return 0.05;
+  // A bounded, monotonic quality ratio preserves strict tiers even for long gaps.
+  return 0.5 + Math.atan(best / query.length) / Math.PI;
+}
+
+function scoreIdentifier(value, query) {
+  const raw = String(value || "").replace(/^[/$\s]+/, "");
+  const lower = raw.toLowerCase();
+  if (lower === query) return 6000;
+  if (lower.startsWith(query)) return 5000;
+  let substringScore = 0;
+  for (let pos = lower.indexOf(query); pos !== -1; pos = lower.indexOf(query, pos + 1)) {
+    substringScore = Math.max(substringScore, 4000 + (isWordBoundary(raw, pos) ? 500 : 0) + 400 / (pos + 1));
+  }
+  if (substringScore) return substringScore;
+
+  const ratio = scoreSubsequenceAlignment(raw, query);
+  return ratio ? 3000 + 1000 * ratio : 0;
+}
+
+function scoreTextField(value, query, { substringBase, subsequenceBase, span = 450 }) {
+  const raw = String(value || "");
+  if (!raw) return 0;
+  const lower = raw.toLowerCase();
+  let substringScore = 0;
+  for (let pos = lower.indexOf(query); pos !== -1; pos = lower.indexOf(query, pos + 1)) {
+    substringScore = Math.max(
+      substringScore,
+      substringBase + (isWordBoundary(raw, pos) ? span * 0.4 : 0) + (span * 0.4) / (pos + 1),
+    );
+  }
+  if (substringScore) return substringScore;
+
+  const ratio = scoreSubsequenceAlignment(raw, query);
+  return ratio ? subsequenceBase + span * ratio : 0;
+}
+
+function scoreSlashCommand(item, query) {
+  const aliases = Array.isArray(item.aliases) ? item.aliases : [item.aliases || item.alias];
+  let score = 0;
+  for (const value of [item.command, item.name, ...aliases]) {
+    if (value) score = Math.max(score, scoreIdentifier(value, query));
+  }
+  for (const value of [item.label, item.title]) {
+    if (value) score = Math.max(score, scoreTextField(value, query, { substringBase: 2500, subsequenceBase: 2000 }));
+  }
+  if (item.description) {
+    score = Math.max(score, scoreTextField(item.description, query, { substringBase: 1500, subsequenceBase: 1000 }));
+  }
+  if (!score) {
+    const combined = [item.command, item.name, item.label, item.title, item.description].filter(Boolean).join(" ");
+    const ratio = scoreSubsequenceAlignment(combined, query);
+    if (ratio) score = 500 + 450 * ratio;
+  }
+  return score;
+}
+
 export function filterSlashCommands(items = [], query = "", { maxItems = 12 } = {}) {
   const list = Array.isArray(items) ? items.filter(Boolean) : [];
   const cleanQuery = String(query || "").trim().replace(/^[/$\s]+/, "").toLowerCase();
@@ -38,17 +146,12 @@ export function filterSlashCommands(items = [], query = "", { maxItems = 12 } = 
   }
   const scored = [];
   for (const item of list) {
-    const cmd = String(item.command || "").toLowerCase();
-    const cmdBare = cmd.replace(/^[/$\s]+/, "");
-    const desc = String(item.description || "").toLowerCase();
-    let score = 0;
-    if (cmdBare === cleanQuery) score = 100;
-    else if (cmdBare.startsWith(cleanQuery)) score = 80;
-    else if (cmdBare.includes(cleanQuery)) score = 60;
-    else if (desc.includes(cleanQuery)) score = 30;
+    const score = scoreSlashCommand(item, cleanQuery);
     if (score > 0) scored.push({ item, score });
   }
-  scored.sort((a, b) => (b.score - a.score) || ((b.item.priority || 0) - (a.item.priority || 0)));
+  scored.sort((a, b) => (b.score - a.score)
+    || ((b.item.priority || 0) - (a.item.priority || 0))
+    || String(a.item.command || a.item.name || "").localeCompare(String(b.item.command || b.item.name || "")));
   return scored.slice(0, maxItems).map((x) => x.item);
 }
 

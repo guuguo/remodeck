@@ -1,4 +1,4 @@
-import { iconSvg } from "./icons.js";
+import { iconSvg } from "./icons.js?v=20261210wave2j";
 
 export function resolveComposerSubmission({
   hasActiveThread = false,

@@ -194,7 +194,8 @@ test("scratch inventory classifies files without reading their contents", async 
 
 test("hub.startThread appends the project memory brief for sessions opened in a known project cwd", async (t) => {
   const { ProviderHub } = await import("../src/provider-hub.mjs");
-  const { root, vault } = await tempVault(t);
+  const root = await mkdtemp(join(os.tmpdir(), "ac-memory-"));
+  const vault = new MemoryVault(root);
   await vault.syncProjects(REGISTRY);
   await vault.upsertFact("demo-translator", "品牌名", "示例品牌 DemoBrand", { source: "user" });
   const dataDir = join(root, "data");
@@ -212,7 +213,10 @@ test("hub.startThread appends the project memory brief for sessions opened in a 
     },
   };
   const hub = new ProviderHub({ dataDir, providers: [provider], enableQueueDrain: false });
-  t.after(() => hub.close?.().catch(() => {}));
+  t.after(async () => {
+    await hub.close();
+    await rm(root, { recursive: true, force: true });
+  });
   await hub.startThread({ provider: "codex", cwd: "/work/manga-bubble-translator", text: "看看文章数据" });
   await hub.startThread({ provider: "codex", cwd: "/work/other", text: "随便聊聊" });
   await hub.startThread({ provider: "codex", cwd: "/work/manga-bubble-translator", text: "/goal 做完" });

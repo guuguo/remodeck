@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import os from "node:os";
 import { basename, extname, resolve } from "node:path";
+import { filterSlashCommands } from "../public/slash-commands.js";
 
 const CACHE_TTL_MS = 15_000;
 const catalogCache = new Map();
@@ -403,11 +404,5 @@ export async function listSlashCommands({
   if (!cleanQuery) {
     return catalog.filter((item) => item.pinned).slice(0, 14);
   }
-  return catalog
-    .filter((item) => {
-      const cmd = item.command.toLowerCase();
-      const desc = String(item.description || "").toLowerCase();
-      return cmd.includes(cleanQuery) || desc.includes(cleanQuery);
-    })
-    .slice(0, 14);
+  return filterSlashCommands(catalog, cleanQuery, { maxItems: 14 });
 }

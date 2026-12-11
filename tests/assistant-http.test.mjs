@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { AssistantLLM } from "../src/assistant-llm.mjs";
 import { createAgentControlServer } from "../src/server.mjs";
+import { SpritePhoneArchive } from "../src/sprite-phone-archive.mjs";
 import { CodexProvider } from "../src/providers/codex-provider.mjs";
 import { openSearchIndexWriteDb } from "../src/search-index-worker.mjs";
 import { searchIndexDbPath } from "../src/search-index.mjs";
@@ -248,6 +249,7 @@ test("T1/T10/T11 HTTP 问答与 NDJSON 使用 Mock CLI，internal 不出现在�
   assert.ok(openTicketId);
   await assistant.handleHubEvent("turn_completed", { threadId: originalId, turnId: "t-done-1", status: "completed" });
 
+  let deltaSawFirstSentenceTts = false;
   let deltaSawEarlyTts = false;
   srv.overviewService.assistant.llm = new AssistantLLM({
     dataDir,
@@ -255,12 +257,22 @@ test("T1/T10/T11 HTTP 问答与 NDJSON 使用 Mock CLI，internal 不出现在�
     completeImpl: async (input) => {
       const part1 = '{"spokenReply":"第一句先汇报结论。第二句说明后续安排。",';
       const part2 = '"reply":"第一句先汇报结论。第二句说明后续安排。","intent":"chat","action":{}}';
-      input.onDelta?.(part1, part1);
+      const firstSentence = '{"spokenReply":"第一句先汇报结论。';
+      input.onDelta?.(firstSentence, firstSentence);
+      deltaSawFirstSentenceTts = synthCalls.at(-1) === "第一句先汇报结论。";
+      input.onDelta?.(part1.slice(firstSentence.length), part1);
       deltaSawEarlyTts = synthCalls.length >= 2;
       input.onDelta?.(part2, part1 + part2);
       return part1 + part2;
     },
   });
+  const archiveGate = Promise.withResolvers();
+  const saveAudio = SpritePhoneArchive.prototype.saveAudio;
+  const archiveMock = t.mock.method(SpritePhoneArchive.prototype, "saveAudio", async function (input) {
+    if (input.role === "ai") await archiveGate.promise;
+    return saveAudio.call(this, input);
+  });
+  t.after(() => archiveGate.resolve());
   const ndjsonRes = await fetch(`${srv.url}/api/assistant/voice-turn`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
@@ -268,7 +280,19 @@ test("T1/T10/T11 HTTP 问答与 NDJSON 使用 Mock CLI，internal 不出现在�
   });
   assert.equal(ndjsonRes.status, 200);
   assert.match(ndjsonRes.headers.get("content-type"), /application\/x-ndjson/);
-  const streamEvents = (await ndjsonRes.text()).trim().split("\n").map(JSON.parse);
+  let streamEvents;
+  try {
+    const streamText = await Promise.race([
+      ndjsonRes.text(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("音频归档仍阻塞播报流")), 1500).unref()),
+    ]);
+    streamEvents = streamText.trim().split("\n").map(JSON.parse);
+  } finally {
+    archiveGate.resolve();
+    archiveMock.mock.restore();
+  }
+  assert.equal(deltaSawFirstSentenceTts, true, "首句完整时应先合成，即使 spokenReply 仍未闭合");
+  assert.equal(synthCalls.length, 3, "附带待办通知时复用前两段预合成");
   assert.equal(deltaSawEarlyTts, true, "spokenReply 一写完应在 LLM 结束前立即启动预合成 TTS");
   assert.equal(streamEvents[0].type, "heard");
   assert.equal(streamEvents[1].type, "answer");

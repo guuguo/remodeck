@@ -9,7 +9,12 @@ import {
   pickPreferredChineseSpeechVoice,
   stripMarkdownForSpeech,
   uint8ArrayToBase64,
-} from "./voice-copilot.js?v=20261124drive";
+} from "./voice-copilot.js?v=20261210wave2j";
+
+export const BARGE_IN_GRACE_MS = 450;
+export const BARGE_IN_MIN_RMS = 0.085;
+export const BARGE_IN_FRAMES = 6;
+export const POST_PLAYBACK_ECHO_GUARD_MS = 260;
 
 /**
  * Owns Sprite text-to-speech playback queue and microphone capture / VAD / bandpass pipeline.
@@ -40,17 +45,42 @@ export function createSpriteAudioPipeline({
     transitionPhonePhase = () => {},
     logSpritePhoneEvent = () => {},
     sendSpritePhoneTurn = async () => {},
+    onPhoneIdleReady = () => {},
     formatTimerText = (sec = 0) => String(sec),
   } = callbacks;
 
-  function stopSpriteSpeech({ resetPhase = true } = {}) {
-    const wasSpeaking = Boolean(state.sprite.speaking);
+  function stopSpriteSpeech({ resetPhase = true, fromBargeIn = false } = {}) {
+    const wasSpeaking = Boolean(state.sprite.speaking || state.sprite.speakingStartedAt);
     state.sprite.speechToken = (state.sprite.speechToken || 0) + 1;
     state.sprite.ttsQueue = [];
     state.sprite.ttsStreamEnded = true;
     state.sprite.ttsDraining = false;
     state.sprite.speaking = false;
     state.sprite.speakingStartedAt = 0;
+    state.sprite.chunkStartedAt = 0;
+    if (fromBargeIn) {
+      state.sprite.playbackEndedAt = 0;
+      if (state.sprite.mic) {
+        state.sprite.mic.lastPlaybackEchoRms = 0;
+      }
+      try {
+        state.sprite.phoneAbortController?.abort();
+      } catch {}
+    } else if (wasSpeaking) {
+      if (state.sprite.mic) {
+        state.sprite.mic.lastPlaybackEchoRms = Math.max(
+          state.sprite.mic.lastPlaybackEchoRms || 0,
+          state.sprite.mic.playbackEchoRms || 0,
+        );
+      }
+      state.sprite.playbackEndedAt = Date.now();
+    }
+    if (state.sprite.mic) {
+      state.sprite.mic.bargeInFrames = 0;
+      state.sprite.mic.bargeRing = [];
+      state.sprite.mic.playbackEchoRms = 0;
+      state.sprite.mic.vad?.reset?.();
+    }
     if (state.sprite.audioSource) {
       try {
         state.sprite.audioSource.onended = null;
@@ -79,8 +109,9 @@ export function createSpriteAudioPipeline({
     }
   }
 
-  async function playSpriteBufferViaWebAudio(tts) {
-    const ctx = state.voice?.audioCtx;
+  async function playSpriteBufferViaWebAudio(tts, token, onStart) {
+    const sharedCtx = state.voice?.audioCtx;
+    const ctx = sharedCtx && sharedCtx.state !== "closed" ? sharedCtx : state.sprite.mic?.audioCtx;
     if (!ctx || ctx.state === "closed" || typeof ctx.decodeAudioData !== "function" || !tts?.audioBase64) {
       return false;
     }
@@ -92,7 +123,7 @@ export function createSpriteAudioPipeline({
       const bytes = base64ToUint8Array(tts.audioBase64);
       const rawCopy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
       const audioBuffer = await ctx.decodeAudioData(rawCopy);
-      if (!audioBuffer || !(audioBuffer.duration > 0) || !state.sprite.speaking) return false;
+      if (!audioBuffer || !(audioBuffer.duration > 0) || !state.sprite.speaking || token !== state.sprite.speechToken) return false;
       return await new Promise((resolve) => {
         const source = ctx.createBufferSource();
         source.buffer = audioBuffer;
@@ -109,6 +140,7 @@ export function createSpriteAudioPipeline({
         source.onended = () => finish(true);
         try {
           source.start(0);
+          onStart();
         } catch {
           finish(false);
         }
@@ -122,22 +154,58 @@ export function createSpriteAudioPipeline({
     if (!state.sprite.speaking) return;
     state.sprite.speaking = false;
     state.sprite.speakingStartedAt = 0;
+    state.sprite.chunkStartedAt = 0;
+    state.sprite.playbackEndedAt = Date.now();
     state.sprite.ttsDraining = false;
+    state.sprite.speechActive = false;
+    if (state.sprite.mic) {
+      state.sprite.mic.lastPlaybackEchoRms = Math.max(
+        state.sprite.mic.lastPlaybackEchoRms || 0,
+        state.sprite.mic.playbackEchoRms || 0,
+      );
+      state.sprite.mic.bargeInFrames = 0;
+      state.sprite.mic.bargeRing = [];
+      state.sprite.mic.playbackEchoRms = 0;
+      state.sprite.mic.vad?.reset?.();
+    }
     if (state.sprite.phoneCallActive) {
       transitionPhonePhase(state.sprite.busy || state.sprite.transcribing ? "thinking" : "listening");
     }
     renderSpriteAssistantMount();
     if (state.sprite.phoneCallActive && state.sprite.phonePendingTurns.length > 0 && !state.sprite.busy && !state.sprite.transcribing) {
       void sendSpritePhoneTurn();
+    } else if (state.sprite.phoneCallActive && !state.sprite.busy && !state.sprite.transcribing) {
+      onPhoneIdleReady();
     }
   }
 
   async function playSingleSpriteTtsPayload(tts, token) {
     if (!tts?.audioBase64 || token !== state.sprite.speechToken || !state.sprite.speaking) return false;
     const startedAt = Date.now();
-    logSpritePhoneEvent("playback_start", { detail: { provider: tts.provider || "", bytes: tts.audioBase64.length } });
-    const playedWebAudio = await playSpriteBufferViaWebAudio(tts);
-    if (playedWebAudio) {
+    const onStart = (mode) => {
+      if (token !== state.sprite.speechToken || !state.sprite.speaking) return;
+      const nowMs = Date.now();
+      if (!state.sprite.speakingStartedAt) state.sprite.speakingStartedAt = nowMs;
+      state.sprite.chunkStartedAt = nowMs;
+      logSpritePhoneEvent("playback_start", {
+        detail: {
+          mode,
+          provider: tts.provider || "",
+          bytes: tts.audioBase64.length,
+          decodeMs: Date.now() - startedAt,
+          ...(state.sprite.phoneSpeechTiming ? {
+            silenceMs: state.sprite.phoneSpeechTiming.silenceMs,
+            endOfSpeechToPlaybackMs: Math.round(performance.now() - state.sprite.phoneSpeechTiming.detectedAt)
+              + state.sprite.phoneSpeechTiming.silenceMs,
+          } : {}),
+        },
+      });
+      renderSpriteAssistantMount();
+    };
+    const playedWebAudio = await playSpriteBufferViaWebAudio(tts, token, () => onStart("webaudio"));
+    if (playedWebAudio && token === state.sprite.speechToken) {
+      state.sprite.chunkStartedAt = 0;
+      state.sprite.playbackEndedAt = Date.now();
       logSpritePhoneEvent("playback_end", { detail: { mode: "webaudio", ms: Date.now() - startedAt } });
       return true;
     }
@@ -156,10 +224,14 @@ export function createSpriteAudioPipeline({
             if (state.sprite.audioEl === audio) state.sprite.audioEl = null;
             resolve(val);
           };
+          audio.addEventListener("playing", () => onStart("html_audio"), { once: true });
           audio.addEventListener("ended", () => done(true), { once: true });
           audio.addEventListener("error", () => done(false), { once: true });
           audio.play().catch(() => done(false));
         });
+        if (token !== state.sprite.speechToken) return false;
+        state.sprite.chunkStartedAt = 0;
+        state.sprite.playbackEndedAt = Date.now();
         if (ok) {
           logSpritePhoneEvent("playback_end", { detail: { mode: "html_audio", ms: Date.now() - startedAt } });
           return true;
@@ -172,13 +244,14 @@ export function createSpriteAudioPipeline({
     return false;
   }
 
-  function speakViaBrowserSynthesis(text, onDone) {
+  function speakViaBrowserSynthesis(text, onStart, onDone) {
     try {
       if (typeof speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined") {
         const u = new SpeechSynthesisUtterance(text);
         const v = pickPreferredChineseSpeechVoice(speechSynthesis.getVoices?.() || []);
         if (v) u.voice = v;
         u.lang = "zh-CN";
+        u.onstart = onStart;
         u.onend = onDone;
         u.onerror = onDone;
         speechSynthesis.speak(u);
@@ -188,7 +261,7 @@ export function createSpriteAudioPipeline({
     return false;
   }
 
-  function beginSpriteSpeechStream(text = "", { turnId = "" } = {}) {
+  function beginSpriteSpeechStream(text = "", { turnId = "", endpointTiming = null } = {}) {
     if (!state.sprite.ttsEnabled && !state.sprite.phoneCallActive) return 0;
     const clean = stripMarkdownForSpeech(text, 240);
     if (!clean) return 0;
@@ -196,8 +269,8 @@ export function createSpriteAudioPipeline({
     const token = (state.sprite.speechToken || 0) + 1;
     state.sprite.speechToken = token;
     state.sprite.speaking = true;
-    state.sprite.speakingStartedAt = Date.now();
     state.sprite.lastSpokenReply = clean;
+    state.sprite.phoneSpeechTiming = endpointTiming;
     state.sprite.ttsQueue = [];
     state.sprite.ttsStreamEnded = false;
     state.sprite.ttsPlayedAny = false;
@@ -231,9 +304,20 @@ export function createSpriteAudioPipeline({
     }
     if (state.sprite.ttsStreamEnded) {
       if (!state.sprite.ttsPlayedAny && state.sprite.lastSpokenReply) {
-        if (speakViaBrowserSynthesis(state.sprite.lastSpokenReply, () => {
-          if (token === state.sprite.speechToken) clearSpriteSpeakingState();
-        })) {
+        if (speakViaBrowserSynthesis(
+          state.sprite.lastSpokenReply,
+          () => {
+            if (token !== state.sprite.speechToken) return;
+            const nowMs = Date.now();
+            if (!state.sprite.speakingStartedAt) state.sprite.speakingStartedAt = nowMs;
+            state.sprite.chunkStartedAt = nowMs;
+            logSpritePhoneEvent("playback_start", { detail: { mode: "browser_synthesis" } });
+            renderSpriteAssistantMount();
+          },
+          () => {
+            if (token === state.sprite.speechToken) clearSpriteSpeakingState();
+          },
+        )) {
           return;
         }
       }
@@ -252,7 +336,7 @@ export function createSpriteAudioPipeline({
   }
 
   function finishSpriteSpeechStream(token) {
-    if (!token || token !== state.sprite.speechToken) return;
+    if (!token || token !== state.sprite.speechToken || state.sprite.ttsStreamEnded) return;
     state.sprite.ttsStreamEnded = true;
     if (!state.sprite.ttsDraining && (!state.sprite.ttsQueue || !state.sprite.ttsQueue.length)) {
       void drainSpriteTtsQueue(token);
@@ -263,12 +347,19 @@ export function createSpriteAudioPipeline({
     const token = beginSpriteSpeechStream(text);
     if (!token) return;
     const clean = state.sprite.lastSpokenReply;
-    const tts = ttsPayload?.audioBase64 ? ttsPayload : await fetchVoiceTtsAudio({ text: clean });
-    if (token !== state.sprite.speechToken || !state.sprite.speaking) return;
-    if (tts?.audioBase64) {
-      enqueueSpriteTtsChunk(token, tts);
+    try {
+      const tts = ttsPayload?.audioBase64 ? ttsPayload : await fetchVoiceTtsAudio({ text: clean });
+      if (token !== state.sprite.speechToken || !state.sprite.speaking) return;
+      if (tts?.audioBase64) {
+        enqueueSpriteTtsChunk(token, tts);
+      }
+    } catch {
+      return;
+    } finally {
+      if (token === state.sprite.speechToken) {
+        finishSpriteSpeechStream(token);
+      }
     }
-    finishSpriteSpeechStream(token);
   }
 
   function teardownSpriteMic() {
@@ -325,6 +416,7 @@ export function createSpriteAudioPipeline({
     mic.vad = null;
     mic.bargeInFrames = 0;
     mic.bargeRing = [];
+    mic.playbackEchoRms = 0;
     mic.queuedSamples = null;
     mic.lastAudioFrameAt = 0;
     mic.frameCount = 0;
@@ -583,7 +675,7 @@ export function createSpriteAudioPipeline({
 
       const vad = createVadTurnDetector(
         handsFree || state.sprite.phoneCallActive
-          ? { ...CALL_VOICE_VAD_OPTIONS, silenceMs: 1150, minSpeechMs: 220, minPeakRms: 0.0085 }
+          ? { ...CALL_VOICE_VAD_OPTIONS, silenceMs: state.sprite.phoneCallActive ? 680 : 1150, minSpeechMs: 220, minPeakRms: 0.0085 }
           : {
               sampleRate: 16000,
               silenceMs: 1100,
@@ -611,6 +703,8 @@ export function createSpriteAudioPipeline({
       mic.trackLabel = trackLabel;
       mic.bargeInFrames = 0;
       mic.bargeRing = [];
+      mic.playbackEchoRms = 0;
+      mic.lastPlaybackEchoRms = 0;
       mic.pendingOverlap = null;
       mic.queuedSamples = null;
       state.sprite.recordElapsedSec = 0;
@@ -690,28 +784,98 @@ export function createSpriteAudioPipeline({
         const pcm16 = downsampleFloat32ToInt16(input, ctx.sampleRate || 48000, 16000);
         const assistantBusy = state.sprite.transcribing || state.sprite.busy;
 
+        // Guard both active chunk playback (with AEC grace + adaptive echo threshold)
+        // and pre-playback / inter-chunk gaps so bot output never loops back into Whisper.
         if (state.sprite.speaking) {
-          mic.bargeRing.push({ pcm16, rms });
-          while (mic.bargeRing.length > 24) mic.bargeRing.shift();
-          if (rms >= 0.045) {
-            mic.bargeInFrames += 1;
-            if (mic.bargeInFrames >= 3) {
+          const activeChunkAt = state.sprite.chunkStartedAt || 0;
+          if (activeChunkAt > 0) {
+            const elapsedSincePlaybackStart = now - activeChunkAt;
+            if (elapsedSincePlaybackStart < BARGE_IN_GRACE_MS) {
+              mic.playbackEchoRms = mic.playbackEchoRms ? (mic.playbackEchoRms * 0.7 + rms * 0.3) : rms;
+              mic.lastPlaybackEchoRms = Math.max(mic.lastPlaybackEchoRms || 0, mic.playbackEchoRms);
               mic.bargeInFrames = 0;
-              const overlapDurationMs = state.sprite.speakingStartedAt ? Math.max(0, Date.now() - state.sprite.speakingStartedAt) : 0;
-              const overlapBotText = state.sprite.lastSpokenReply || "";
-              mic.pendingOverlap = { overlapDurationMs, overlapBotText };
-              logSpritePhoneEvent("barge_in", { fromPhase: "speaking", toPhase: "listening", detail: { overlapDurationMs } });
-              stopSpriteSpeech();
-              vad.reset();
-              for (const frame of mic.bargeRing) vad.pushSamples(frame.pcm16, frame.rms);
               mic.bargeRing = [];
+              return;
+            }
+            const bargeThr = Math.max(BARGE_IN_MIN_RMS, Math.min(0.18, (mic.playbackEchoRms || 0) * 2.1));
+            if (rms >= bargeThr) {
+              mic.bargeInFrames += 1;
+              mic.bargeRing.push({ pcm16, rms });
+              if (mic.bargeRing.length > 8) mic.bargeRing.shift();
+              if (mic.bargeInFrames >= BARGE_IN_FRAMES) {
+                const onsetFrames = mic.bargeRing;
+                mic.bargeInFrames = 0;
+                mic.bargeRing = [];
+                const overlapDurationMs = state.sprite.speakingStartedAt ? Math.max(0, now - state.sprite.speakingStartedAt) : 0;
+                const overlapBotText = state.sprite.lastSpokenReply || "";
+                mic.pendingOverlap = { overlapDurationMs, overlapBotText };
+                logSpritePhoneEvent("barge_in", { fromPhase: "speaking", toPhase: "listening", detail: { overlapDurationMs, bargeThr: Number(bargeThr.toFixed(4)) } });
+                stopSpriteSpeech({ fromBargeIn: true });
+                vad.reset();
+                for (const frame of onsetFrames) vad.pushSamples(frame.pcm16, frame.rms);
+              }
+            } else {
+              mic.playbackEchoRms = mic.playbackEchoRms ? (mic.playbackEchoRms * 0.9 + rms * 0.1) : rms;
+              mic.lastPlaybackEchoRms = Math.max(mic.lastPlaybackEchoRms || 0, mic.playbackEchoRms);
+              mic.bargeInFrames = 0;
+              mic.bargeRing = [];
+            }
+            return;
+          }
+
+          // Initial pre-first-chunk decoding before any audio has started playing:
+          // never allow background noise or early speech to cancel first playback.
+          if (!state.sprite.speakingStartedAt && !state.sprite.ttsPlayedAny) {
+            mic.bargeInFrames = 0;
+            mic.bargeRing = [];
+            return;
+          }
+
+          // Inter-chunk gap after previous audio started: ignore room echo tail right after previous chunk,
+          // and require sustained loud speech to barge in without leaking bot echo to VAD.
+          const inTailGuard = state.sprite.playbackEndedAt > 0 && (now - state.sprite.playbackEndedAt) < POST_PLAYBACK_ECHO_GUARD_MS;
+          const gapBargeThr = Math.max(BARGE_IN_MIN_RMS, Math.min(0.18, (mic.lastPlaybackEchoRms || 0) * 1.8));
+          if (!inTailGuard && rms >= gapBargeThr) {
+            mic.bargeInFrames += 1;
+            mic.bargeRing.push({ pcm16, rms });
+            if (mic.bargeRing.length > 8) mic.bargeRing.shift();
+            if (mic.bargeInFrames >= BARGE_IN_FRAMES) {
+              const onsetFrames = mic.bargeRing;
+              mic.bargeInFrames = 0;
+              mic.bargeRing = [];
+              const overlapDurationMs = state.sprite.speakingStartedAt ? Math.max(0, now - state.sprite.speakingStartedAt) : 0;
+              const overlapBotText = state.sprite.lastSpokenReply || "";
+              mic.pendingOverlap = overlapDurationMs > 0 ? { overlapDurationMs, overlapBotText } : null;
+              logSpritePhoneEvent("barge_in", { fromPhase: "speaking", toPhase: "listening", detail: { overlapDurationMs, gap: true } });
+              stopSpriteSpeech({ fromBargeIn: true });
+              vad.reset();
+              for (const frame of onsetFrames) vad.pushSamples(frame.pcm16, frame.rms);
             }
           } else {
             mic.bargeInFrames = 0;
+            mic.bargeRing = [];
           }
           return;
         }
         mic.bargeRing = [];
+        mic.bargeInFrames = 0;
+        mic.playbackEchoRms = 0;
+
+        let vadRms = rms;
+        if (state.sprite.playbackEndedAt > 0) {
+          if ((now - state.sprite.playbackEndedAt) < POST_PLAYBACK_ECHO_GUARD_MS) {
+            const tailThr = Math.max(0.065, Math.min(0.14, (mic.lastPlaybackEchoRms || 0) * 1.35));
+            if (rms < tailThr) {
+              if (!vad.isSpeaking && !state.sprite.speechActive) {
+                vad.reset();
+                return;
+              }
+              vadRms = 0;
+            }
+          } else {
+            mic.lastPlaybackEchoRms = 0;
+          }
+        }
 
         if (!assistantBusy && mic.queuedSamples?.length) {
           const queued = mic.queuedSamples;
@@ -724,7 +888,7 @@ export function createSpriteAudioPipeline({
           mic.chunks.push(pcm16);
         }
 
-        const vadEv = vad.pushSamples(pcm16, rms);
+        const vadEv = vad.pushSamples(pcm16, vadRms);
         if (vadEv.type === "speech_start") {
           if (!state.sprite.speechActive) {
             state.sprite.speechActive = true;
@@ -737,7 +901,11 @@ export function createSpriteAudioPipeline({
             playVoiceEarcon("heard", ctx);
             const overlap = mic.pendingOverlap || {};
             mic.pendingOverlap = null;
-            void sendSpritePhoneTurn({ samples: vadEv.samples, ...overlap });
+            void sendSpritePhoneTurn({
+              samples: vadEv.samples,
+              endpointTiming: { silenceMs: vadEv.silenceMs, detectedAt: performance.now() },
+              ...overlap,
+            });
           } else if (state.sprite.handsFree) {
             mic.chunks = [];
             playVoiceEarcon("heard", ctx);

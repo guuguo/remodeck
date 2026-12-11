@@ -1,3 +1,4 @@
+import { buildCodexChildEnv } from "./codex-env.mjs";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -5,7 +6,6 @@ import { resolve } from "node:path";
 import { codexExecutionPolicy, isBypassPermissionMode } from "../permissions.mjs";
 import { killProcessTreeCrossPlatform, prepareCrossPlatformSpawn } from "../platform.mjs";
 import {
-  appServerEnvironment,
   appServerExecutable,
   appServerWorkingDirectory,
 } from "./codex-app-server-client.mjs";
@@ -153,6 +153,8 @@ export class CodexExecRunner {
   async runTurn({
     profileId = "default",
     codexHome = "",
+    profile = {},
+    dataDir = "",
     rawId = "",
     cwd = "",
     text = "",
@@ -182,7 +184,7 @@ export class CodexExecRunner {
         args,
         {
           cwd: resolvedCwd,
-          env: appServerEnvironment(this.#env, codexHome),
+          env: buildCodexChildEnv({ ...profile, id: profileId, home: codexHome || profile.home }, this.#env, { dataDir }).env,
           stdio: ["pipe", "pipe", "pipe"],
         },
         { platform: this.#platform },
@@ -381,13 +383,17 @@ export class CodexExecRunner {
 
       if (evType === "error") {
         const errText = String(event.message || event.error?.message || "").trim();
-        if (errText) {
-          lastStreamError = errText;
+        const additionalDetails = String(event.additionalDetails || event.error?.additionalDetails || "").trim();
+        if (errText || additionalDetails) {
+          lastStreamError = errText || additionalDetails;
           if (entry.threadId) {
             enqueueNotification("error", {
               threadId: entry.threadId,
               turnId,
-              error: { message: errText },
+              error: {
+                message: errText,
+                ...(additionalDetails ? { additionalDetails } : {}),
+              },
               willRetry: /^Reconnecting\b/i.test(errText),
             });
           }

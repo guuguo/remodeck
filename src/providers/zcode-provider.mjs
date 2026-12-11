@@ -345,10 +345,18 @@ export class ZCodeProvider {
         if (!delta) return;
         const thought = kind === "reasoning_delta";
         const itemId = `${active.turn.id}:${thought ? "thought" : "agent"}:${active.segment}`;
+        const nowSec = Math.floor(Date.now() / 1000);
         let item = active.turn.items.find((entry) => entry.id === itemId);
         if (!item) {
-          item = { id: itemId, type: thought ? "reasoning" : "agentMessage", text: "" };
+          item = {
+            id: itemId,
+            type: thought ? "reasoning" : "agentMessage",
+            text: "",
+            ...(!thought ? { createdAt: nowSec, completedAt: nowSec } : {}),
+          };
           active.turn.items.push(item);
+        } else if (!thought) {
+          item.completedAt = nowSec;
         }
         item.text += delta;
         if (thought) {
@@ -496,12 +504,15 @@ export class ZCodeProvider {
       const responseText = typeof payload.response === "string" ? payload.response : "";
       if (responseText && !active.text) {
         const itemId = `${active.turn.id}:agent:${active.segment}`;
+        const nowSec = Math.floor(Date.now() / 1000);
         let item = active.turn.items.find((entry) => entry.id === itemId);
         if (!item) {
-          item = { id: itemId, type: "agentMessage", text: responseText };
+          item = { id: itemId, type: "agentMessage", text: responseText, createdAt: nowSec, completedAt: nowSec };
           active.turn.items.push(item);
         } else {
           item.text = responseText;
+          if (!item.createdAt) item.createdAt = nowSec;
+          item.completedAt = nowSec;
         }
         active.text = responseText;
       }

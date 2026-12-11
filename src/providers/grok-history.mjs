@@ -543,11 +543,12 @@ export async function readGrokThreadHistory(
   let lastSubstantiveUserText = "";
   let userTurnCount = 0;
 
-  const ensureTurn = () => {
+  const ensureTurn = (ts = 0) => {
     if (!currentTurn) {
       currentTurn = {
         id: `grok-turn-${turns.length + 1}`,
         status: "completed",
+        ...(ts > 0 ? { startedAt: ts, completedAt: ts } : {}),
         items: [],
         error: null,
       };
@@ -566,6 +567,7 @@ export async function readGrokThreadHistory(
       continue;
     }
     if (!entry || typeof entry !== "object") continue;
+    const ts = parseGrokTimestampSeconds(entry.timestamp || entry.created_at);
 
     if (entry.type === "user") {
       if (entry.synthetic_reason) continue;
@@ -585,9 +587,11 @@ export async function readGrokThreadHistory(
       currentTurn = {
         id: entry.prompt_index !== undefined ? `grok-turn-${entry.prompt_index}` : `grok-turn-${turns.length + 1}`,
         status: "completed",
+        ...(ts > 0 ? { startedAt: ts, completedAt: ts } : {}),
         items: [{
           type: "userMessage",
           id: `grok-user-${lineIdx}`,
+          ...(ts > 0 ? { createdAt: ts } : {}),
           content: blocks,
         }],
         error: null,
@@ -603,7 +607,7 @@ export async function readGrokThreadHistory(
         ? entry.summary.map((s) => String(s?.text || "").trim()).filter(Boolean)
         : [];
       if (summaryTexts.length === 0) continue;
-      const turn = ensureTurn();
+      const turn = ensureTurn(ts);
       turn.items.push({
         type: "reasoning",
         id: String(entry.id || `grok-reason-${lineIdx}`),
@@ -616,7 +620,7 @@ export async function readGrokThreadHistory(
     if (entry.type === "assistant") {
       if (entry.model_id) modelFromChat = String(entry.model_id).trim();
       if (entry.reasoning_effort) effortFromChat = String(entry.reasoning_effort).trim().toLowerCase();
-      const turn = ensureTurn();
+      const turn = ensureTurn(ts);
       if (entry.model_id) turn.model = String(entry.model_id).trim();
       if (entry.reasoning_effort) turn.effort = String(entry.reasoning_effort).trim().toLowerCase();
       const text = typeof entry.content === "string" ? entry.content : "";
@@ -625,8 +629,10 @@ export async function readGrokThreadHistory(
           type: "agentMessage",
           id: `grok-msg-${lineIdx}`,
           text,
+          ...(ts > 0 ? { createdAt: ts, completedAt: ts } : {}),
         });
       }
+      if (ts > 0) turn.completedAt = ts;
       if (Array.isArray(entry.tool_calls)) {
         for (let tcIdx = 0; tcIdx < entry.tool_calls.length; tcIdx += 1) {
           const item = mapGrokToolCallToItem(entry.tool_calls[tcIdx], `${lineIdx}-${tcIdx}`);

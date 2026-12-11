@@ -1,6 +1,8 @@
-import { apiPost, apiRequest } from "./api-client.js?v=20261203v";
-import { CLAUDE_API_PRESETS } from "./instance-switcher.js?v=20261203u";
-import { mountEmbeddedTerminal } from "./terminal-drawer.js";
+import { t } from "./i18n.js?v=20261210wave2j";
+import { accountTypeLabel, authorizeProfileWrite, createAccount, createAuthStatusPoller, credentialSourceLabel, isRemoteHost, MISSING_KEY_HINT } from "./account-setup.js?v=20261210wave2j";
+import { apiTemplate, bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261210wave2j";
+import { apiPost, apiRequest } from "./api-client.js?v=20261210wave2j";
+import { mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261210wave2j";
 
 function escapeHtml(text = "") {
   return String(text || "")
@@ -23,6 +25,7 @@ function safeExternalHttpUrl(rawUrl = "") {
 
 function isProfileReady(profile) {
   if (!profile || !profile.installed) return false;
+  if (profile.keyLast4 || profile.ready) return true;
   if (profile.needsLogin) return false;
   if (profile.provider === "qoder") return Boolean(profile.online);
   if (profile.autoDiscovered || profile.customConfigured) return Boolean(profile.online);
@@ -30,19 +33,17 @@ function isProfileReady(profile) {
 }
 
 export function isFirstRunNeedsOnboarding({ profiles = [], threads = [] } = {}) {
-  if (Array.isArray(threads) && threads.length > 0) return false;
-  const list = Array.isArray(profiles) ? profiles : [];
-  return !list.some((p) => isProfileReady(p));
+  return false;
 }
 
 export function renderOnboardingWelcomeHtml({ profiles = [], threads = [] } = {}) {
-  if (!isFirstRunNeedsOnboarding({ profiles, threads })) return "";
+  if (profiles.some(isProfileReady)) return "";
   return `
-    <section class="onboarding-welcome-card" aria-label="新手连接 AI 引擎引导">
-      <h3>欢迎使用 RemoDeck — 先连接一个 AI 引擎即可开始</h3>
+    <section class="onboarding-welcome-card" aria-label="新手连接智能体引导">
+      <h3>欢迎使用 RemoDeck — 先连接一个智能体即可开始</h3>
       <p>无需手动配置终端或切换客户端。支持在应用内一键安装、登录或填写 API Key：<strong>Codex</strong>、<strong>Claude Code（支持 API）</strong>、<strong>Antigravity (agy)</strong>、Grok、Qoder 与 ZCode，所有凭据仍保存在官方原生目录中。</p>
       <div class="engine-card-actions">
-        <button type="button" class="btn-primary btn-sm" data-open-engine-connect>立即安装并登录 AI 引擎</button>
+        <button type="button" class="btn-primary btn-sm" data-open-engine-connect>立即安装并登录智能体</button>
       </div>
     </section>
   `;
@@ -104,16 +105,21 @@ export function createEngineConnectController({
   let busyLabel = "";
   let activeSessionId = "";
   let activeProvider = "";
-  let activeProfileId = "default";
+  let activeProfileId = "";
+  let loginActive = false;
+  let loginGeneration = 0;
+  let apiTarget = null;
+  let apiValues = {};
+  const authPoller = createAuthStatusPoller({ onReady: async () => {
+    await cleanupTerminalStage({ deleteServerSession: true });
+    await onRefreshAll();
+    modalEl?.close();
+  } });
+  const confirmStop = () => !loginActive || globalThis.confirm(t("登录仍在进行，确定要终止登录？"));
   let mountedTerminal = null;
   let oauthBanner = null;
   let codexApiKeyOpen = false;
-  let claudeApiOpen = false;
-  let claudeApiPreset = CLAUDE_API_PRESETS[0]?.id || "deepseek";
-  let claudeApiBaseUrl = CLAUDE_API_PRESETS[0]?.baseUrl || "";
-  let claudeApiModel = CLAUDE_API_PRESETS[0]?.defaultModel || "";
-  let claudeApiIsolate = false;
-  let claudeApiName = CLAUDE_API_PRESETS[0]?.shortName ? `${CLAUDE_API_PRESETS[0].shortName} API` : "Claude API";
+
 
   const els = {
     primaryGrid: modalEl?.querySelector?.("#engineConnectPrimaryGrid"),
@@ -141,6 +147,11 @@ export function createEngineConnectController({
   };
 
   const cleanupTerminalStage = async ({ deleteServerSession = false } = {}) => {
+    loginGeneration += 1;
+    busyProvider = "";
+    busyLabel = "";
+    authPoller.stop();
+    loginActive = false;
     mountedTerminal?.dispose?.();
     mountedTerminal = null;
     oauthBanner = null;
@@ -184,7 +195,7 @@ export function createEngineConnectController({
       await onRefreshAll();
       render();
       const { profiles = [] } = getSnapshot();
-      const ready = profiles.some((p) => p.provider === provider && isProfileReady(p));
+      const ready = profiles.some((p) => p.provider === provider && p.id === profileId && isProfileReady(p));
       if (ready) {
         setStatus(`${provider} 已连接就绪！可以直接开始对话。`);
         onToast(`${provider} 已连接就绪`);
@@ -215,7 +226,8 @@ export function createEngineConnectController({
         },
         onExit: (payload) => {
           if (Number(payload?.code) === 0) {
-            void probeAndRefresh(provider, profileId);
+            void apiRequest(`./api/profiles/${provider}/${encodeURIComponent(profileId)}/auth-status`, { useEtagCache: false })
+              .then(() => onRefreshAll()).catch(() => {});
           }
         },
       });
@@ -251,6 +263,7 @@ export function createEngineConnectController({
       pillText = "待登录";
     }
 
+    const remote = isRemoteHost(getSnapshot());
     const pid = defaultProfile?.id || (spec.id === "antigravity" ? "desktop" : "default");
     let actionsHtml = "";
 
@@ -259,14 +272,14 @@ export function createEngineConnectController({
     } else if (readyProfile) {
       actionsHtml = `
         <button type="button" class="btn-primary btn-xs" data-engine-chat="${escapeHtml(spec.id)}" data-engine-profile="${escapeHtml(readyProfile.id)}">立即对话</button>
-        <button type="button" class="btn-secondary btn-xs" data-engine-login="${escapeHtml(spec.id)}" data-engine-profile="${escapeHtml(readyProfile.id)}" data-engine-mode="${spec.id === "codex" ? "oauth" : "embedded"}">重新登录</button>
-        ${spec.id === "claude" ? `<button type="button" class="btn-secondary btn-xs" data-engine-toggle-claude-api="${escapeHtml(readyProfile.id)}">配置 API / 国产模型</button>` : ""}
+        <button type="button" class="btn-secondary btn-xs" data-engine-login="${escapeHtml(spec.id)}" data-engine-profile="${escapeHtml(readyProfile.id)}" data-engine-mode="${spec.id === "codex" ? (remote ? "device" : "oauth") : "embedded"}">重新登录</button>
+        ${["codex", "claude"].includes(spec.id) ? `<button type="button" class="btn-secondary btn-xs" data-engine-api="${spec.id}" data-api-profile="${escapeHtml(readyProfile.id)}">${t("配置 API")}</button><button type="button" class="btn-secondary btn-xs" data-engine-template="${spec.id}" data-api-profile="${escapeHtml(readyProfile.id)}">${t("以它为模板新建")}</button>` : ""}
       `;
     } else if (!installed) {
       if (spec.autoInstallable) {
         actionsHtml = `
           <button type="button" class="btn-primary btn-xs" data-engine-install-login="${escapeHtml(spec.id)}" data-engine-profile="${escapeHtml(pid)}">一键安装并登录</button>
-          ${spec.id === "claude" ? `<button type="button" class="btn-secondary btn-xs" data-engine-toggle-claude-api="${escapeHtml(pid)}">API Key / 国产模型</button>` : ""}
+          ${["claude", "codex"].includes(spec.id) ? `<button type="button" class="btn-secondary btn-xs" data-engine-api="${spec.id}">API Key</button>` : ""}
         `;
       } else {
         actionsHtml = `
@@ -276,15 +289,15 @@ export function createEngineConnectController({
       }
     } else if (spec.id === "codex") {
       actionsHtml = `
-        <button type="button" class="btn-primary btn-xs" data-engine-login="codex" data-engine-profile="${escapeHtml(pid)}" data-engine-mode="oauth">浏览器 OAuth 登录</button>
-        <button type="button" class="btn-secondary btn-xs" data-engine-login="codex" data-engine-profile="${escapeHtml(pid)}" data-engine-mode="device">设备码登录</button>
-        <button type="button" class="btn-secondary btn-xs" data-engine-toggle-apikey>API Key</button>
+        ${remote ? "" : `<button type="button" class="btn-primary btn-xs" data-engine-login="codex" data-engine-mode="oauth">浏览器 OAuth 登录</button>`}
+        <button type="button" class="btn-secondary btn-xs" data-engine-login="codex" data-engine-mode="device">设备码登录</button>
+        <button type="button" class="btn-secondary btn-xs" data-engine-api="codex">API Key</button>
       `;
     } else if (spec.id === "claude") {
       actionsHtml = `
         <button type="button" class="btn-primary btn-xs" data-engine-login="claude" data-engine-profile="${escapeHtml(pid)}" data-engine-mode="embedded" data-engine-submode="claudeai">订阅登录</button>
         <button type="button" class="btn-secondary btn-xs" data-engine-login="claude" data-engine-profile="${escapeHtml(pid)}" data-engine-mode="embedded" data-engine-submode="console">API Console</button>
-        <button type="button" class="btn-secondary btn-xs" data-engine-toggle-claude-api="${escapeHtml(pid)}">API Key / 国产模型</button>
+        <button type="button" class="btn-secondary btn-xs" data-engine-api="claude">API Key / 国产模型</button>
       `;
     } else {
       actionsHtml = `
@@ -292,54 +305,12 @@ export function createEngineConnectController({
       `;
     }
 
-    const apiKeyBoxHtml = spec.id === "codex" && !isBusy && installed ? `
-      <form class="engine-apikey-box" id="engineCodexApiKeyForm" ${codexApiKeyOpen ? "" : "hidden"}>
-        <input id="engineCodexApiKeyInput" class="engine-apikey-input" type="password" autocomplete="off" placeholder="输入 OpenAI API Key (sk-...)" />
-        <button type="submit" class="btn-primary btn-xs">提交</button>
-      </form>
-    ` : "";
+    const localEmpty = profiles.some((p) => p.provider === "codex" && p.isLocalDefault && p.localDetectionState === "empty");
+    const apiKeyBoxHtml = codexApiKeyOpen === spec.id ? `<form class="engine-claude-api-form" id="engineAccountApiForm" data-provider="${spec.id}">${renderAccountApiFields({ provider: spec.id, values: apiValues, allowLocal: spec.id === "codex" && !apiTarget && localEmpty })}</form>` : "";
 
-    const activePresetMeta = CLAUDE_API_PRESETS.find((item) => item.id === claudeApiPreset) || CLAUDE_API_PRESETS[0];
-    const targetClaudeProfile = scopedProfiles.find((p) => p.id === pid) || defaultProfile;
-    const keepSavedKeyAllowed = Boolean(!claudeApiIsolate && targetClaudeProfile?.apiConfig?.hasApiKey);
-    const claudeApiBoxHtml = spec.id === "claude" && !isBusy && claudeApiOpen ? `
-      <form class="engine-claude-api-form" id="engineClaudeApiForm" data-target-profile="${escapeHtml(pid)}">
-        <div class="engine-claude-api-grid">
-          <label class="engine-api-field">
-            <span>接口预设（支持国产兼容 / 官方 / 中转）</span>
-            <select id="engineClaudeApiPreset" class="engine-apikey-input">
-              ${CLAUDE_API_PRESETS.map((item) => `<option value="${escapeHtml(item.id)}"${item.id === claudeApiPreset ? " selected" : ""}>${escapeHtml(item.label)}</option>`).join("")}
-            </select>
-          </label>
-          <label class="engine-api-field">
-            <span>Base URL（Anthropic 官方留空即可）</span>
-            <input id="engineClaudeApiBaseUrl" class="engine-apikey-input" type="url" autocomplete="off" spellcheck="false" value="${escapeHtml(claudeApiBaseUrl)}" placeholder="例如 https://api.deepseek.com/anthropic" />
-          </label>
-          <label class="engine-api-field">
-            <span>API Key（仅写入本机原生 settings.json）</span>
-            <input id="engineClaudeApiKey" class="engine-apikey-input" type="password" autocomplete="off" placeholder="${keepSavedKeyAllowed ? "已配置 Key（留空保持不变）" : "输入 API Key (sk-...)"}" />
-          </label>
-          <label class="engine-api-field">
-            <span>默认模型 ID（可选，留空沿用端点默认）</span>
-            <input id="engineClaudeApiModel" class="engine-apikey-input" type="text" autocomplete="off" spellcheck="false" value="${escapeHtml(claudeApiModel)}" placeholder="例如 deepseek-chat / glm-4.7 / kimi-k2.5" />
-          </label>
-        </div>
-        <div class="engine-claude-api-isolate">
-          <label class="engine-claude-api-check">
-            <input id="engineClaudeApiIsolate" type="checkbox"${claudeApiIsolate ? " checked" : ""} />
-            <span>新建独立隔离实例（保留现有 Claude 订阅登录不被覆盖）</span>
-          </label>
-          <input id="engineClaudeApiName" class="engine-apikey-input" type="text" maxlength="40" value="${escapeHtml(claudeApiName)}" placeholder="新实例名称，例如 DeepSeek API"${claudeApiIsolate ? "" : " hidden"} />
-        </div>
-        <p class="engine-claude-api-hint" id="engineClaudeApiHint">${escapeHtml(activePresetMeta?.hint || "")}</p>
-        <div class="engine-card-actions">
-          <button type="submit" class="btn-primary btn-xs">保存并测通</button>
-          <button type="button" class="btn-secondary btn-xs" data-engine-cancel-claude-api>取消</button>
-        </div>
-      </form>
-    ` : "";
+    const claudeApiBoxHtml = "";
 
-    const expandedCls = spec.id === "claude" && claudeApiOpen ? " is-expanded" : "";
+    const expandedCls = codexApiKeyOpen === spec.id ? " is-expanded" : "";
 
     return `
       <article class="engine-card ${readyProfile ? "is-ready" : ""}${expandedCls}">
@@ -349,6 +320,8 @@ export function createEngineConnectController({
             <span class="engine-status-pill ${pillCls}" title="${escapeHtml(pillText)}">${escapeHtml(pillText)}</span>
           </div>
           <p class="engine-card-desc">${escapeHtml(spec.desc)}</p>
+          ${readyProfile ? `<small>${escapeHtml(accountTypeLabel(readyProfile))} · ${escapeHtml(credentialSourceLabel(readyProfile))}</small>` : ""}
+          ${scopedProfiles.some((p) => p.isLocalDefault && p.localDetectionState === "api_missing_key") ? `<p>${t(MISSING_KEY_HINT)}</p><button type="button" class="btn-secondary btn-xs" data-engine-supplement>${t("补充 Key")}</button>` : ""}
         </div>
         <div>
           <div class="engine-card-actions">${actionsHtml}</div>
@@ -365,7 +338,7 @@ export function createEngineConnectController({
     const dynamicSpecs = [];
     for (const p of Array.isArray(providers) ? providers : []) {
       const id = String(p?.id || "").trim();
-      if (!id || baseIds.has(id)) continue;
+      if (!id || baseIds.has(id) || p?.protocol === "web-bridge") continue;
       baseIds.add(id);
       dynamicSpecs.push({
         id,
@@ -386,29 +359,54 @@ export function createEngineConnectController({
     if (els.primaryGrid) {
       els.primaryGrid.innerHTML = PRIMARY_ENGINES.map(renderCardHtml).join("");
     }
+    const apiForm = modalEl.querySelector?.("#engineAccountApiForm");
+    if (apiForm) bindAccountApiForm(apiForm, { provider: apiForm.dataset.provider, profile: apiTarget, getProfiles: () => getSnapshot().profiles, onSaved: async () => { codexApiKeyOpen = false; await onRefreshAll(); render(); onToast(t("账号已测通")); } });
     if (els.extraGrid) {
       els.extraGrid.innerHTML = buildExtraSpecs().map(renderCardHtml).join("");
     }
   };
 
-  const runLogin = async ({ provider, profileId = "default", mode = "", subMode = "", apiKey = "" }) => {
+  const runLogin = async ({ provider, profileId = "", mode = "", subMode = "", apiKey = "" }) => {
+    if (isRemoteHost(getSnapshot())) {
+      if (provider === "codex") mode = "device";
+      else { setStatus(t("请在电脑上完成这一步"), true); return; }
+    }
+    if (loginActive) return;
+    const generation = loginGeneration;
+    loginActive = true;
     busyProvider = provider;
     busyLabel = "启动登录中…";
     render();
     setStatus(`正在为 ${provider} 发起登录…`);
     try {
+      const existing = getSnapshot().profiles.find((p) => p.provider === provider && p.id === profileId);
+      const authorization = await authorizeProfileWrite(existing, mode);
+      if (authorization === null) { loginActive = false; busyProvider = ""; render(); return; }
+      if (generation !== loginGeneration || !modalEl.open) return;
+      if (provider === "codex" && !profileId) profileId = await createAccount(provider);
+      const baseline = await apiRequest(`./api/profiles/${provider}/${encodeURIComponent(profileId)}/auth-status`).catch(() => ({}));
+      if (generation !== loginGeneration || !modalEl.open) return;
       const res = await apiPost("api/profile/login", {
         provider,
         profileId,
         mode,
         subMode,
         ...(apiKey ? { apiKey } : {}),
-        openOnHost: true,
+        openOnHost: !isRemoteHost(getSnapshot()),
+        ...authorization,
       });
       busyProvider = "";
       busyLabel = "";
+      if (generation !== loginGeneration || !modalEl.open) {
+        if (res?.terminalSessionId) await apiRequest(`./api/terminals/${encodeURIComponent(res.terminalSessionId)}`, { method: "DELETE" }).catch(() => {});
+        return;
+      }
       render();
 
+      if (["embedded", "oauth", "terminal", "app"].includes(res?.mode)) {
+        loginActive = true;
+        authPoller.start(provider, profileId, baseline);
+      }
       if (res?.mode === "embedded" && res?.terminalSessionId) {
         setStatus("请在下方内置终端中按提示完成授权；若出现授权链接，顶部会自动出现直达按钮。");
         openEmbeddedLogin(provider, profileId, res.terminalSessionId, `应用内登录 · ${provider}`);
@@ -422,6 +420,7 @@ export function createEngineConnectController({
         renderAuthBar();
         setStatus("请在浏览器完成授权，完成后点击「我已登录，立即测通」。");
       } else if (res?.mode === "apikey" && res?.signedIn) {
+        loginActive = false;
         await onRefreshAll();
         render();
         setStatus("Codex API Key 登录成功！");
@@ -430,9 +429,11 @@ export function createEngineConnectController({
         setStatus(res?.message || "已准备好登录引导");
       }
     } catch (err) {
+      if (generation !== loginGeneration) return;
       busyProvider = "";
       busyLabel = "";
       render();
+      loginActive = false;
       const msg = err?.message || "发起登录失败";
       setStatus(msg, true);
       onToast(msg, { error: true });
@@ -467,80 +468,28 @@ export function createEngineConnectController({
     }
   };
 
-  const saveClaudeApiAndProbe = async ({ profileId, apiKey, baseUrl, model, isolate, instanceName }) => {
-    busyProvider = "claude";
-    busyLabel = "保存并测通 API 中…";
-    render();
-    setStatus("正在保存 Claude API 配置并通过真实 CLI 测通…");
-    try {
-      let targetProfileId = profileId || "default";
-      if (isolate) {
-        const cleanName = String(instanceName || "").trim() || "Claude API";
-        const created = await apiPost("api/profile/create", {
-          provider: "claude",
-          name: cleanName,
-        });
-        if (!created?.created?.id) {
-          throw new Error("创建独立 Claude 实例失败");
-        }
-        targetProfileId = created.created.id;
-      }
-
-      const saveRes = await apiPost("api/profile/login", {
-        provider: "claude",
-        profileId: targetProfileId,
-        mode: "apikey",
-        apiKey,
-        baseUrl,
-        model,
-      });
-
-      await onRefreshAll();
-      let probeRes = null;
-      let probeTransportErr = "";
-      try {
-        probeRes = await apiPost("api/profile/probe", {
-          provider: "claude",
-          profileId: targetProfileId,
-        });
-      } catch (err) {
-        probeTransportErr = err?.message || "测通请求失败";
-      }
-      await onRefreshAll();
-
-      const entry = Array.isArray(probeRes?.results)
-        ? (probeRes.results.find((r) => r.profileId === targetProfileId) || probeRes.results[0])
-        : null;
-      busyProvider = "";
-      busyLabel = "";
-
-      if (entry?.ok) {
-        claudeApiOpen = false;
-        render();
-        const endpointName = saveRes?.endpointLabel || "API";
-        const latencyText = entry.latencyMs ? `（${Math.round(entry.latencyMs)}ms）` : "";
-        setStatus(`Claude Code（${endpointName}）已配置并测通${latencyText}，可以直接开始对话！`);
-        onToast(`Claude API 已就绪 · ${endpointName}`);
-      } else {
-        claudeApiOpen = true;
-        render();
-        const errText = entry?.error || probeTransportErr || "CLI 测通未通过";
-        setStatus(`API 配置已保存到实例「${targetProfileId}」，但测通失败：${errText}（可检查 Key、Base URL 或模型 ID 后重试）`, true);
-        onToast("API 配置已保存，测通未通过", { error: true });
-      }
-    } catch (err) {
-      busyProvider = "";
-      busyLabel = "";
-      render();
-      const msg = err?.message || "保存 API 配置失败";
-      setStatus(msg, true);
-      onToast(msg, { error: true });
-    }
-  };
-
   modalEl?.addEventListener("click", async (e) => {
     if (e.target === modalEl) {
-      modalEl.close();
+      if (!loginActive) modalEl.close();
+      return;
+    }
+    const apiBtn = e.target?.closest?.("[data-engine-api], [data-engine-template]");
+    if (apiBtn) {
+      const provider = apiBtn.dataset.engineApi || apiBtn.dataset.engineTemplate;
+      const source = getSnapshot().profiles.find((p) => p.provider === provider && p.id === apiBtn.dataset.apiProfile);
+      apiTarget = apiBtn.dataset.engineTemplate ? null : source;
+      apiValues = source ? apiTemplate(source) : {};
+      codexApiKeyOpen = provider;
+      render();
+      return;
+    }
+    if (e.target?.closest?.("[data-engine-supplement]")) {
+      const key = globalThis.prompt(t("补充 Key"));
+      if (key?.trim()) {
+        const { normalizeApiInput } = await import("./account-setup.js?v=20261210wave2j");
+        await apiPost("./api/profiles/codex/default/env-override", { envOverrides: { OPENAI_API_KEY: normalizeApiInput("", key).apiKey } });
+        await onRefreshAll(); render();
+      }
       return;
     }
     const copyBtn = e.target?.closest?.("[data-engine-copy]");
@@ -554,43 +503,16 @@ export function createEngineConnectController({
       }
       return;
     }
-    if (e.target?.closest?.("[data-engine-toggle-apikey]")) {
-      codexApiKeyOpen = !codexApiKeyOpen;
-      render();
-      modalEl.querySelector("#engineCodexApiKeyInput")?.focus();
-      return;
-    }
-    if (e.target?.closest?.("[data-engine-toggle-claude-api]")) {
-      claudeApiOpen = !claudeApiOpen;
-      if (claudeApiOpen) {
-        const { profiles = [] } = getSnapshot();
-        const readyClaude = profiles.filter((p) => p.provider === "claude" && isProfileReady(p));
-        const hasNonApiReady = readyClaude.some((p) => !p.apiConfig?.configured);
-        claudeApiIsolate = hasNonApiReady;
-        const presetMeta = CLAUDE_API_PRESETS.find((item) => item.id === claudeApiPreset) || CLAUDE_API_PRESETS[0];
-        if (!claudeApiName && presetMeta) {
-          claudeApiName = presetMeta.shortName.endsWith("API") ? presetMeta.shortName : `${presetMeta.shortName} API`;
-        }
-      }
-      render();
-      modalEl.querySelector("#engineClaudeApiKey")?.focus();
-      return;
-    }
-    if (e.target?.closest?.("[data-engine-cancel-claude-api]")) {
-      claudeApiOpen = false;
-      render();
-      return;
-    }
     const installBtn = e.target?.closest?.("[data-engine-install-login]");
     if (installBtn) {
-      void runInstallAndLogin(installBtn.dataset.engineInstallLogin, installBtn.dataset.engineProfile || "default");
+      void runInstallAndLogin(installBtn.dataset.engineInstallLogin, installBtn.dataset.engineInstallLogin === "codex" ? "" : installBtn.dataset.engineProfile || "default");
       return;
     }
     const loginBtn = e.target?.closest?.("[data-engine-login]");
     if (loginBtn) {
       void runLogin({
         provider: loginBtn.dataset.engineLogin,
-        profileId: loginBtn.dataset.engineProfile || "default",
+        profileId: loginBtn.dataset.engineProfile || "",
         mode: loginBtn.dataset.engineMode || "",
         subMode: loginBtn.dataset.engineSubmode || "",
       });
@@ -605,93 +527,10 @@ export function createEngineConnectController({
     }
   });
 
-  modalEl?.addEventListener("change", (e) => {
-    const presetSel = e.target?.closest?.("#engineClaudeApiPreset");
-    if (presetSel) {
-      claudeApiPreset = presetSel.value || "deepseek";
-      const preset = CLAUDE_API_PRESETS.find((item) => item.id === claudeApiPreset);
-      if (preset) {
-        claudeApiBaseUrl = preset.baseUrl || "";
-        claudeApiModel = preset.defaultModel || "";
-        claudeApiName = preset.shortName.endsWith("API") ? preset.shortName : `${preset.shortName} API`;
-        const baseInput = modalEl.querySelector("#engineClaudeApiBaseUrl");
-        const modelInput = modalEl.querySelector("#engineClaudeApiModel");
-        const nameInput = modalEl.querySelector("#engineClaudeApiName");
-        const hintEl = modalEl.querySelector("#engineClaudeApiHint");
-        if (baseInput) baseInput.value = claudeApiBaseUrl;
-        if (modelInput) modelInput.value = claudeApiModel;
-        if (nameInput) nameInput.value = claudeApiName;
-        if (hintEl) hintEl.textContent = preset.hint || "";
-      }
-      return;
-    }
-    const isoBox = e.target?.closest?.("#engineClaudeApiIsolate");
-    if (isoBox) {
-      claudeApiIsolate = Boolean(isoBox.checked);
-      const nameInput = modalEl.querySelector("#engineClaudeApiName");
-      if (nameInput) nameInput.hidden = !claudeApiIsolate;
-      if (claudeApiIsolate && nameInput && !nameInput.value.trim()) {
-        const preset = CLAUDE_API_PRESETS.find((item) => item.id === claudeApiPreset);
-        if (preset) {
-          claudeApiName = preset.shortName.endsWith("API") ? preset.shortName : `${preset.shortName} API`;
-          nameInput.value = claudeApiName;
-        }
-      }
-    }
-  });
-
-  modalEl?.addEventListener("submit", (e) => {
-    const claudeForm = e.target?.closest?.("#engineClaudeApiForm");
-    if (claudeForm) {
-      e.preventDefault();
-      const baseInput = claudeForm.querySelector("#engineClaudeApiBaseUrl");
-      const keyInput = claudeForm.querySelector("#engineClaudeApiKey");
-      const modelInput = claudeForm.querySelector("#engineClaudeApiModel");
-      const isoInput = claudeForm.querySelector("#engineClaudeApiIsolate");
-      const nameInput = claudeForm.querySelector("#engineClaudeApiName");
-      const profileId = claudeForm.dataset.targetProfile || "default";
-      const apiKey = String(keyInput?.value || "").trim();
-      if (keyInput) keyInput.value = "";
-      claudeApiBaseUrl = String(baseInput?.value || "").trim();
-      claudeApiModel = String(modelInput?.value || "").trim();
-      claudeApiIsolate = Boolean(isoInput?.checked);
-      claudeApiName = String(nameInput?.value || "").trim();
-
-      const { profiles = [] } = getSnapshot();
-      const existingProfile = profiles.find((p) => p.provider === "claude" && p.id === profileId);
-      const hasSavedKey = Boolean(!claudeApiIsolate && existingProfile?.apiConfig?.hasApiKey);
-      if (!apiKey && !hasSavedKey) {
-        setStatus("请输入有效的 API Key", true);
-        keyInput?.focus();
-        return;
-      }
-      void saveClaudeApiAndProbe({
-        profileId,
-        apiKey,
-        baseUrl: claudeApiBaseUrl,
-        model: claudeApiModel,
-        isolate: claudeApiIsolate,
-        instanceName: claudeApiName,
-      });
-      return;
-    }
-
-    const form = e.target?.closest?.("#engineCodexApiKeyForm");
-    if (!form) return;
-    e.preventDefault();
-    const input = form.querySelector("#engineCodexApiKeyInput");
-    const apiKey = String(input?.value || "").trim();
-    if (input) input.value = "";
-    if (!apiKey) {
-      setStatus("请输入有效的 OpenAI API Key", true);
-      return;
-    }
-    codexApiKeyOpen = false;
-    void runLogin({ provider: "codex", profileId: "default", mode: "apikey", apiKey });
-  });
-
   els.probeBtn?.addEventListener("click", () => void probeAndRefresh());
-  els.closeStageBtn?.addEventListener("click", () => void cleanupTerminalStage({ deleteServerSession: true }));
+  els.closeStageBtn?.addEventListener("click", () => { if (confirmStop()) void cleanupTerminalStage({ deleteServerSession: true }); });
+  modalEl?.addEventListener("cancel", (event) => { if (!confirmStop()) event.preventDefault(); });
+  globalThis.addEventListener?.("pagehide", () => authPoller.stop());
   modalEl?.addEventListener("close", () => {
     void cleanupTerminalStage({ deleteServerSession: true });
   });
@@ -704,6 +543,7 @@ export function createEngineConnectController({
       }
       render();
     },
+    requestClose() { if (confirmStop()) modalEl?.close(); },
     refresh() {
       render();
     },

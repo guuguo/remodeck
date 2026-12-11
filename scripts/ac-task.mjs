@@ -7,15 +7,18 @@
  *   remodeck task new "<标题>" [--parent <id>] [--goal "..."] [--criteria "c1;c2"] [--topic <id>] [--cwd <path>] [--thread <id>]
  *                     (新建根任务默认自动采集当前非散落工作目录与 AGENT_CONTROL_THREAD_ID)
  *   remodeck task log <id> "<进展内容>" [--thread <id>]
+ *   remodeck task handoff <id> [--budget 800] [--json]
  *   remodeck task done <id> | drop <id> | reopen <id>
  *   remodeck task bind <id> <threadId> | unbind <id> <threadId>
  */
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { HANDOFF_TOKEN_BUDGET, compactHandoff, formatStructuredHandoffMarkdown } from "../src/fork-store.mjs";
 import { defaultDataDir } from "../src/instance-identity.mjs";
 import { isLooseTaskCwd } from "../src/task-placement.mjs";
 import { buildTaskTree, flattenTaskTree, TaskStore } from "../src/task-store.mjs";
 
-const VALUE_FLAGS = new Set(["status", "topic", "cwd", "parent", "goal", "criteria", "thread", "limit", "url", "data-dir"]);
+const VALUE_FLAGS = new Set(["status", "topic", "cwd", "parent", "goal", "criteria", "thread", "limit", "budget", "url", "data-dir"]);
 
 function parseArgs(argv) {
   const flags = {};
@@ -39,10 +42,10 @@ function baseUrlFrom(flags) {
   return String(raw).replace(/\/+$/, "");
 }
 
-async function tryApi(url, path, { method = "GET", body = null } = {}) {
+async function tryApi(url, path, { method = "GET", body = null, timeoutMs = 800 } = {}) {
   if (!url) return null;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 800);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(`${url}${path}`, {
       method,
@@ -227,6 +230,43 @@ async function main() {
         return;
       }
       print(cmd === "bind" ? await store.bindThread(id, threadId, { actor: "cli" }) : await store.unbindThread(id, threadId, { actor: "cli" }));
+      return;
+    }
+
+    case "handoff": {
+      const id = pos[0];
+      if (!id) throw new Error("用法：remodeck task handoff <id> [--budget 800] [--json]");
+      const budgetRaw = Number(flags.budget);
+      const budgetTokens = Number.isFinite(budgetRaw) && budgetRaw > 0 ? budgetRaw : HANDOFF_TOKEN_BUDGET;
+      const viaApi = await tryApi(apiUrl, `/api/tasks/${encodeURIComponent(id)}/handoff?budget=${budgetTokens}`, {
+        timeoutMs: 8000,
+      });
+      if (viaApi?.handoff) {
+        print(flags.json ? viaApi : viaApi.markdown);
+        return;
+      }
+      const task = await store.get(id);
+      if (!task) throw new Error(`任务不存在：${id}`);
+      const [ancestors, children, logs] = await Promise.all([
+        store.getAncestors(id),
+        store.getChildren(id),
+        store.readLogs(id, { limit: 12 }),
+      ]);
+      const parentLine = ancestors.length ? `父任务链路：${ancestors.map((a) => a.title).join(" › ")}` : "";
+      const childLine = children.length ? `子任务：${children.map((c) => `${c.title}[${c.status}]`).join("、")}` : "";
+      const handoff = compactHandoff({
+        title: task.title,
+        cwd: task.cwd || "",
+        sourceAgent: "",
+        summary: [task.goal ? `目标：${task.goal}` : "", parentLine, childLine].filter(Boolean).join("；") || task.title,
+        keyDecisions: Array.isArray(task.criteria) ? task.criteria.map((c) => `验收：${c}`) : [],
+        activeFiles: [],
+        pendingTasks: logs.slice(-6).map((l) => String(l?.text || "").trim()).filter(Boolean),
+        latestExcerpt: task.planRef?.excerpt || "",
+      }, budgetTokens);
+      const markdown = formatStructuredHandoffMarkdown(handoff);
+      const handle = `rd-${createHash("sha256").update(`${id}:${Date.now()}`).digest("hex").slice(0, 8)}`;
+      print(flags.json ? { ok: true, offline: true, handle, taskId: id, handoff, markdown, tokenEstimate: handoff.tokenEstimate } : markdown);
       return;
     }
 

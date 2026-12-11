@@ -1242,3 +1242,63 @@ test("ClaudeSessionHistoryIndex negatively caches ping/empty files and invalidat
   const afterDelete = await index.listSessions(dir);
   assert.equal(afterDelete.length, 0);
 });
+
+test("parseClaudeJsonlTranscript preserves distinct per-message timestamps across multi-reply turn", () => {
+  const mkIso = (hour, minute) => new Date(2026, 10, 20, hour, minute, 0).toISOString();
+  const mkSec = (hour, minute) => Math.floor(new Date(2026, 10, 20, hour, minute, 0).getTime() / 1000);
+  const lines = [
+    JSON.stringify({
+      type: "user",
+      uuid: "u-multi-1",
+      cwd: "/tmp/demo",
+      timestamp: mkIso(14, 0),
+      message: { role: "user", content: "多段执行任务" },
+    }),
+    JSON.stringify({
+      type: "assistant",
+      uuid: "a-multi-1",
+      timestamp: mkIso(14, 3),
+      message: {
+        id: "msg-multi-1",
+        model: "claude-opus-4-5",
+        content: [
+          { type: "text", text: "第一段输出" },
+          { type: "tool_use", id: "tool-1", name: "Bash", input: { command: "echo hi" } },
+        ],
+      },
+    }),
+    JSON.stringify({
+      type: "user",
+      uuid: "u-tool-res-1",
+      timestamp: mkIso(14, 10),
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "tool-1", content: "hi" }],
+      },
+    }),
+    JSON.stringify({
+      type: "assistant",
+      uuid: "a-multi-2",
+      timestamp: mkIso(15, 35),
+      message: {
+        id: "msg-multi-2",
+        model: "claude-opus-4-5",
+        content: [{ type: "text", text: "最终输出" }],
+      },
+    }),
+  ];
+
+  const parsed = parseClaudeJsonlTranscript(lines, { rawId: "claude-multi-ts" });
+  assert.equal(parsed.turns.length, 1);
+  const turn = parsed.turns[0];
+  assert.equal(turn.startedAt, mkSec(14, 0));
+  assert.equal(turn.completedAt, mkSec(15, 35));
+  const userMsg = turn.items.find((it) => it.type === "userMessage");
+  assert.equal(userMsg?.createdAt, mkSec(14, 0));
+  const replies = turn.items.filter((it) => it.type === "agentMessage");
+  assert.equal(replies.length, 2);
+  assert.equal(replies[0].createdAt, mkSec(14, 3));
+  assert.equal(replies[0].completedAt, mkSec(14, 3));
+  assert.equal(replies[1].createdAt, mkSec(15, 35));
+  assert.equal(replies[1].completedAt, mkSec(15, 35));
+});

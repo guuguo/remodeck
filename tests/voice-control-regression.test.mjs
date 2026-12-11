@@ -322,10 +322,11 @@ process.on("SIGTERM", () => process.exit(0));
   assert.equal(alive, false);
 });
 
-test("Kokoro-82M resident worker serves offline TTS fallback and shuts down on close", async (t) => {
+test("Kokoro-82M warm worker serves low-latency TTS and falls back to Edge on failure", async (t) => {
   const dir = await mkdtemp(join(os.tmpdir(), "ac-kokoro-resident-"));
   const markerPidFile = join(dir, "kokoro.pid");
   const fakeKokoro = join(dir, "fake-kokoro");
+  const fakeEdgeCli = fileURLToPath(new URL("./helpers/mock-edge-tts.mjs", import.meta.url));
 
   await writeFile(fakeKokoro, `#!/bin/sh
 node -e '
@@ -337,6 +338,10 @@ const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const req = JSON.parse(line);
+  if (req.text.includes("回退")) {
+    process.stdout.write(JSON.stringify({ id: req.id, ok: false, error: "mock synthesis failure" }) + "\\n");
+    return;
+  }
   process.stdout.write(JSON.stringify({
     id: req.id,
     ok: true,
@@ -357,7 +362,8 @@ process.on("SIGTERM", () => process.exit(0));
     dataDir: dir,
     env: {
       ...process.env,
-      EDGE_TTS_BIN: "/nonexistent/edge-tts",
+      EDGE_TTS_BIN: fakeEdgeCli,
+      AGENT_CONTROL_TTS_ENGINE: "",
       MACOS_SAY_BIN: "/nonexistent/say",
       VOICE_KOKORO_BIN: fakeKokoro,
       VOICE_ASR_BIN: fileURLToPath(new URL("./helpers/mock-voice-asr.mjs", import.meta.url)),
@@ -382,10 +388,14 @@ process.on("SIGTERM", () => process.exit(0));
   const pid = Number((await readFile(markerPidFile, "utf8")).trim());
   assert.ok(pid > 0);
 
-  const tts = await svc.synthesizeSpeech({ text: "Kokoro 离线测试", register: false });
+  const normalTts = await svc.synthesizeSpeech({ text: "离线优先测试", register: false });
+  assert.equal(normalTts.provider, "edge-tts");
+  const tts = await svc.synthesizeSpeech({ text: "离线优先测试", register: false, lowLatency: true });
   assert.equal(tts.provider, "kokoro");
   assert.equal(tts.mimeType, "audio/wav");
   assert.equal(Buffer.from(tts.audioBase64, "base64").toString("ascii"), "RIFFKOKORO");
+  const fallback = await svc.synthesizeSpeech({ text: "回退测试", register: false, lowLatency: true });
+  assert.equal(fallback.provider, "edge-tts");
 
   await svc.close();
   await new Promise((r) => setTimeout(r, 150));

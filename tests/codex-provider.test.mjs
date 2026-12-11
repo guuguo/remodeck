@@ -208,6 +208,42 @@ test("CodexProvider drives multi-profile mock codex CLI for turns, approvals, us
   assert.equal(interrupted.params.turn.status, "interrupted");
 });
 
+test("Codex retry errors survive reads and polling, stay profile-scoped, and clear after recovery", async (t) => {
+  const dir = await mkdtemp(resolve(os.tmpdir(), "ac-codex-retry-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const events = [];
+  const provider = new CodexProvider({
+    env: { ...process.env, CODEX_BIN: MOCK_CODEX_BIN,
+      AGENT_CONTROL_CODEX_HOMES: JSON.stringify([{ id: "default", home: dir }, { id: "work", home: dir }]) },
+    onEvent: (event) => events.push(event),
+  });
+  t.after(() => provider.close());
+  const started = await provider.startThread({ profileId: "default", cwd: dir, text: "[MODEL_CAPACITY]" });
+  const rawId = started.thread.rawId;
+  const notification = await waitFor(() => events.find((event) => event.method === "error"));
+  assert.equal(notification.threadId, started.thread.id);
+  assert.equal(notification.params.willRetry, true);
+  const read = await provider.readThread("default", rawId);
+  assert.equal(read.thread.live, true);
+  assert.equal(read.activity.phase, "等待重试");
+  assert.match(read.activity.text, /模型容量已满/);
+  assert.match(read.activity.text, /Selected model is at capacity/);
+  const polling = await provider.getActivity("default", rawId, { cursor: "0" });
+  assert.equal(polling.changed, true);
+  assert.equal(polling.live, true);
+  assert.equal(polling.activity.text, read.activity.text);
+  assert.equal((await provider.getActivity("default", rawId, { cursor: polling.cursor })).changed, false);
+  const listed = await provider.listThreads("default");
+  assert.equal(listed.find((thread) => thread.rawId === rawId).livePhase, "等待重试");
+  assert.notEqual((await provider.getActivity("work", rawId)).activity?.phase, "等待重试");
+  await provider.sendTurn({ profileId: "default", rawId, text: "恢复执行", steer: true, expectedTurnId: notification.params.turnId });
+  await waitFor(() => events.find((event) => event.method === "turn/completed"));
+  const recovered = await provider.getActivity("default", rawId, { cursor: polling.cursor });
+  assert.equal(recovered.changed, true);
+  assert.notEqual(recovered.activity?.phase, "等待重试");
+  assert.notEqual((await provider.readThread("default", rawId)).activity?.phase, "等待重试");
+});
+
 test("codex-thread-index + ProviderHub detect topic drift in rollout files when SQLite title froze on turn 1", async (t) => {
   const dir = await mkdtemp(resolve(os.tmpdir(), "ac-codex-drift-"));
   const codexHome = resolve(dir, "codex-home");
@@ -2087,4 +2123,204 @@ test("readCompressedThreadPreview and loadCodexThreadHistory recover turns from 
     limit: 2,
   });
   assert.deepEqual(recoveredOnError.thread.turns.map((turn) => turn.id), ["turn-zst-4", "turn-zst-5"]);
+});
+
+test("codex-large-preview and codex-thread-history preserve distinct per-item timestamps in multi-reply turns", async (t) => {
+  const dir = await mkdtemp(resolve(os.tmpdir(), "ac-codex-item-ts-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const mkIso = (hour, minute) => new Date(2026, 10, 20, hour, minute, 0).toISOString();
+  const mkSec = (hour, minute) => Math.floor(new Date(2026, 10, 20, hour, minute, 0).getTime() / 1000);
+  const rolloutPath = resolve(dir, "rollout-item-ts.jsonl");
+  const lines = [
+    JSON.stringify({ timestamp: mkIso(14, 0), type: "event_msg", payload: { type: "task_started", turn_id: "turn-ts-1", started_at: mkSec(14, 0) } }),
+    JSON.stringify({ timestamp: mkIso(14, 0), type: "event_msg", payload: { type: "item_completed", turn_id: "turn-ts-1", item: { id: "u-ts-1", type: "UserMessage", content: [{ type: "text", text: "多段测试" }] } } }),
+    JSON.stringify({ timestamp: mkIso(14, 0), type: "event_msg", payload: { type: "user_message", id: "u-ts-1", message: "多段测试" } }),
+    JSON.stringify({ timestamp: mkIso(14, 3), type: "event_msg", payload: { type: "item_completed", turn_id: "turn-ts-1", item: { id: "a-ts-1", type: "AgentMessage", content: [{ type: "text", text: "阶段进展" }] } } }),
+    JSON.stringify({ timestamp: mkIso(14, 3), type: "event_msg", payload: { type: "agent_message", id: "a-ts-1", phase: "commentary", message: "阶段进展" } }),
+    JSON.stringify({ timestamp: mkIso(15, 35), type: "event_msg", payload: { type: "item_completed", turn_id: "turn-ts-1", item: { id: "a-ts-2", type: "AgentMessage", content: [{ type: "text", text: "最终结论" }] } } }),
+    JSON.stringify({ timestamp: mkIso(15, 35), type: "event_msg", payload: { type: "agent_message", id: "a-ts-2", phase: "final_answer", message: "最终结论" } }),
+    JSON.stringify({ timestamp: mkIso(15, 35), type: "event_msg", payload: { type: "task_complete", turn_id: "turn-ts-1", completed_at: mkSec(15, 35) } }),
+  ];
+  await writeFile(rolloutPath, `${lines.join("\n")}\n`, "utf8");
+
+  const preview = await readLargeThreadPreview(rolloutPath, { limit: 10 });
+  assert.equal(preview.turns.length, 1);
+  assert.equal(preview.turns[0].startedAt, mkSec(14, 0));
+  assert.equal(preview.turns[0].completedAt, mkSec(15, 35));
+  assert.equal(preview.turns[0].items.find((it) => it.type === "userMessage")?.createdAt, mkSec(14, 0));
+  const previewAgents = preview.turns[0].items.filter((it) => it.type === "agentMessage");
+  assert.equal(previewAgents.length, 2);
+  assert.equal(previewAgents[0].completedAt, mkSec(14, 3));
+  assert.equal(previewAgents[1].completedAt, mkSec(15, 35));
+
+  const fakeClient = {
+    async request(method) {
+      assert.equal(method, "thread/read");
+      return {
+        thread: {
+          id: "t-item-ts-1",
+          rolloutPath,
+          turns: [
+            {
+              id: "turn-ts-1",
+              status: "completed",
+              items: [
+                { type: "userMessage", id: "u-ts-1", content: [{ type: "text", text: "多段测试" }] },
+                { type: "agentMessage", id: "a-ts-1", phase: "commentary", text: "阶段进展" },
+                { type: "agentMessage", id: "a-ts-2", phase: "final_answer", text: "最终结论" },
+              ],
+            },
+          ],
+        },
+      };
+    },
+  };
+  const loaded = await loadCodexThreadHistory({
+    client: fakeClient,
+    rawId: "t-item-ts-1",
+    indexedThread: { id: "t-item-ts-1", rolloutPath },
+    detail: "full",
+  });
+  const loadedTurn = loaded.thread.turns[0];
+  assert.equal(loadedTurn.startedAt, mkSec(14, 0));
+  assert.equal(loadedTurn.completedAt, mkSec(15, 35));
+  assert.equal(loadedTurn.items[0].createdAt, mkSec(14, 0));
+  assert.equal(loadedTurn.items[1].completedAt, mkSec(14, 3));
+  assert.equal(loadedTurn.items[2].completedAt, mkSec(15, 35));
+});
+
+test("writeCodexApiConfig preserves existing OAuth tokens across save and clear", async (t) => {
+  const dir = await mkdtemp(resolve(os.tmpdir(), "ac-codex-oauth-keep-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  await writeFile(resolve(dir, "auth.json"), JSON.stringify({
+    auth_mode: "chatgpt",
+    tokens: {
+      access_token: "oauth-keep-tok",
+      refresh_token: "oauth-keep-ref",
+      id_token: "oauth-keep-id",
+    },
+  }, null, 2));
+
+  const provider = new CodexProvider({
+    env: {
+      ...process.env,
+      CODEX_BIN: MOCK_CODEX_BIN,
+      AGENT_CONTROL_CODEX_HOMES: JSON.stringify([{ id: "default", home: dir }]),
+    },
+  });
+  t.after(() => provider.close());
+
+  const saveRes = await provider.startProfileLogin("default", {
+    mode: "apikey",
+    baseUrl: "https://mirror.example.com/v1",
+    apiKey: "sk-custom-key-123",
+  });
+  assert.equal(saveRes.ok, true);
+
+  const authAfterSave = JSON.parse(await readFile(resolve(dir, "auth.json"), "utf8"));
+  assert.equal(authAfterSave.OPENAI_API_KEY, "sk-custom-key-123");
+  assert.equal(authAfterSave.tokens?.access_token, "oauth-keep-tok");
+  assert.equal(authAfterSave.tokens?.refresh_token, "oauth-keep-ref");
+  const configToml = await readFile(resolve(dir, "config.toml"), "utf8");
+  assert.match(configToml, /https:\/\/mirror\.example\.com\/v1/);
+
+  const clearRes = await provider.startProfileLogin("default", { mode: "clear-apikey" });
+  assert.equal(clearRes.ok, true);
+
+  const authAfterClear = JSON.parse(await readFile(resolve(dir, "auth.json"), "utf8"));
+  assert.equal(Object.hasOwn(authAfterClear, "OPENAI_API_KEY"), false);
+  assert.equal(authAfterClear.tokens?.access_token, "oauth-keep-tok");
+  assert.equal(authAfterClear.tokens?.refresh_token, "oauth-keep-ref");
+});
+
+test("Codex #retryActivity clears on interrupt() and on willRetry: false", async (t) => {
+  const { chmod } = await import("node:fs/promises");
+
+  // 1. interrupt() clears #retryActivity
+  const dir1 = await mkdtemp(resolve(os.tmpdir(), "ac-codex-int-retry-"));
+  t.after(() => rm(dir1, { recursive: true, force: true }));
+  const events1 = [];
+  const provider1 = new CodexProvider({
+    env: {
+      ...process.env,
+      CODEX_BIN: MOCK_CODEX_BIN,
+      AGENT_CONTROL_CODEX_HOMES: JSON.stringify([{ id: "default", home: dir1 }]),
+    },
+    onEvent: (ev) => events1.push(ev),
+  });
+  t.after(() => provider1.close());
+
+  const started1 = await provider1.startThread({ profileId: "default", cwd: dir1, text: "[MODEL_CAPACITY]" });
+  const rawId1 = started1.thread.rawId;
+  const errEv1 = await waitFor(() => events1.find((e) => e.method === "error"));
+  assert.equal((await provider1.readThread("default", rawId1)).activity?.phase, "等待重试");
+
+  await provider1.interrupt({ profileId: "default", rawId: rawId1, turnId: errEv1.params.turnId });
+  await waitFor(() => events1.find((e) => e.method === "turn/completed"));
+  assert.notEqual((await provider1.readThread("default", rawId1)).activity?.phase, "等待重试");
+  assert.notEqual((await provider1.getActivity("default", rawId1)).activity?.phase, "等待重试");
+
+  // 2. error { willRetry: false } clears #retryActivity directly without turn/completed
+  const dir2 = await mkdtemp(resolve(os.tmpdir(), "ac-codex-noretries-"));
+  t.after(() => rm(dir2, { recursive: true, force: true }));
+  const mockBin = resolve(dir2, "mock-codex-noretries.mjs");
+  const triggerFile = resolve(dir2, ".trigger-non-retry");
+  await writeFile(mockBin, `#!/usr/bin/env node
+import { existsSync } from "node:fs";
+import { createInterface } from "node:readline";
+const trigger = ${JSON.stringify(triggerFile)};
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let threadObj = null;
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  const { id, method, params = {} } = msg;
+  if (method === "initialize") return send({ id, result: { serverInfo: { name: "mock-codex", version: "0.0.1" } } });
+  if (method === "model/list") return send({ id, result: { data: [] } });
+  if (method === "thread/list") return send({ id, result: { data: threadObj ? [threadObj] : [] } });
+  if (method === "thread/start") {
+    threadObj = { id: "01900000-0000-7000-8000-000000000099", modelProvider: "openai", preview: "", createdAt: 1, updatedAt: 1, status: { type: "idle" }, path: null, cwd: params.cwd || "", cliVersion: "0.0.1", source: "cli", name: null, turns: [] };
+    return send({ id, result: { thread: threadObj } });
+  }
+  if (method === "thread/read") return send({ id, result: { thread: threadObj } });
+  if (method === "turn/start") {
+    const turn = { id: "turn-nr-1", status: "inProgress", startedAt: 1, items: [] };
+    threadObj.turns.push(turn);
+    send({ id, result: { turn } });
+    send({ method: "error", params: { threadId: threadObj.id, turnId: turn.id, willRetry: true, error: { message: "Reconnecting... 1/5", additionalDetails: "Selected model is at capacity." } } });
+    const timer = setInterval(() => {
+      if (!existsSync(trigger)) return;
+      clearInterval(timer);
+      send({ method: "error", params: { threadId: threadObj.id, turnId: turn.id, willRetry: false, error: { message: "Permanent failure" } } });
+    }, 20);
+    return;
+  }
+  if (method === "turn/interrupt") return send({ id, result: { ok: true } });
+  if (id !== undefined) send({ id, result: {} });
+});
+`, "utf8");
+  await chmod(mockBin, 0o755);
+
+  const events2 = [];
+  const provider2 = new CodexProvider({
+    env: {
+      ...process.env,
+      CODEX_BIN: mockBin,
+      AGENT_CONTROL_CODEX_HOMES: JSON.stringify([{ id: "default", home: dir2 }]),
+    },
+    onEvent: (ev) => events2.push(ev),
+  });
+  t.after(() => provider2.close());
+
+  const started2 = await provider2.startThread({ profileId: "default", cwd: dir2, text: "test non-retry" });
+  const rawId2 = started2.thread.rawId;
+  await waitFor(() => events2.some((e) => e.method === "error" && e.params?.willRetry === true));
+  assert.equal((await provider2.readThread("default", rawId2)).activity?.phase, "等待重试");
+
+  await writeFile(triggerFile, "1", "utf8");
+  await waitFor(() => events2.some((e) => e.method === "error" && e.params?.willRetry === false));
+  assert.notEqual((await provider2.readThread("default", rawId2)).activity?.phase, "等待重试");
 });

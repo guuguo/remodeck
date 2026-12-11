@@ -39,6 +39,313 @@ const MAX_CHECK_INTERVAL_HOURS = 168;
 const DEFAULT_INITIAL_DELAY_MS = 12_000;
 const DEFAULT_IDLE_RETRY_MS = 60_000;
 const DEFAULT_RESTART_DELAY_MS = 650;
+const DEFAULT_GIT_RETRY_DELAY_MS = 1_000;
+const DEFAULT_NETWORK_RETRY_DELAY_MS = 90_000;
+const MAX_NETWORK_RETRY_DELAY_MS = 15 * 60_000;
+const MAX_SILENT_NETWORK_RETRIES = 3;
+const SYSTEM_PROXY_TIMEOUT_MS = 2_500;
+
+export function isHttpRemoteUrl(raw = "") {
+  return /^https?:\/\//i.test(String(raw || "").trim());
+}
+
+export function hasExplicitProxyEnv(env = {}) {
+  if (!env || typeof env !== "object") return false;
+  for (const key of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]) {
+    if (String(env[key] || "").trim()) return true;
+  }
+  return false;
+}
+
+export function isTransientGitNetworkError(errorOrMessage) {
+  if (errorOrMessage && typeof errorOrMessage === "object" && errorOrMessage.killed === true && errorOrMessage.signal === "SIGTERM") {
+    return true;
+  }
+  const text = typeof errorOrMessage === "string"
+    ? errorOrMessage
+    : String(errorOrMessage?.stderr || errorOrMessage?.message || "");
+  if (!text) return false;
+  return /(?:SSL_ERROR_SYSCALL|SSL_connect|TLS\s+connect|OpenSSL\s+SSL_read|GnuTLS\s+recv\s+error|schannel:|Connection\s+reset\s+by\s+peer|Recv\s+failure|Send\s+failure|Failed\s+to\s+connect|Could\s+not\s+connect\s+to\s+server|Could\s+not\s+resolve\s+host|Operation\s+timed\s+out|Connection\s+timed\s+out|timed\s+out|HTTP\/2\s+stream|Empty\s+reply\s+from\s+server|unexpected\s+disconnect|early\s+EOF|RPC\s+failed|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN)/i.test(text);
+}
+
+function formatProxyHostPort(host, port) {
+  let cleanHost = String(host || "").trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+  const cleanPort = String(port || "").trim();
+  if (!cleanHost || cleanHost === "0.0.0.0" || !/^\d{1,5}$/.test(cleanPort)) return "";
+  if (!/^(?:[A-Za-z0-9._-]+|\[?[0-9a-fA-F:]+\]?)$/.test(cleanHost)) return "";
+  const portNum = Number(cleanPort);
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return "";
+  const formattedHost = cleanHost.includes(":") && !cleanHost.startsWith("[")
+    ? `[${cleanHost}]`
+    : cleanHost;
+  return `${formattedHost}:${portNum}`;
+}
+
+export function parsePacProxyCandidates(pacText = "", maxCandidates = 3) {
+  const text = String(pacText || "");
+  const limit = Number(maxCandidates);
+  if (!text || (Number.isFinite(limit) && limit <= 0)) return [];
+  const cap = Number.isFinite(limit) ? limit : 3;
+  const schemeMap = {
+    PROXY: "http://",
+    HTTP: "http://",
+    HTTPS: "https://",
+    SOCKS5: "socks5h://",
+    SOCKS: "socks5h://",
+    SOCKS4: "socks4://",
+    SOCKS4A: "socks4a://",
+  };
+  const pattern = /\b(PROXY|HTTP|HTTPS|SOCKS5|SOCKS4A?|SOCKS)\s+([a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):(\d{1,5})\b/gi;
+  const seen = new Set();
+  const candidates = [];
+  let matched = null;
+  while ((matched = pattern.exec(text)) !== null) {
+    const scheme = schemeMap[matched[1].toUpperCase()];
+    const hostPort = formatProxyHostPort(matched[2], matched[3]);
+    if (!scheme || !hostPort) continue;
+    const url = `${scheme}${hostPort}`;
+    if (seen.has(url)) continue;
+    seen.add(url);
+    candidates.push(url);
+    if (candidates.length >= cap) break;
+  }
+  return candidates;
+}
+
+export function parseMacScutilProxyOutput(stdout = "") {
+  const fields = {};
+  const exceptions = [];
+  let inExceptions = false;
+  for (const rawLine of String(stdout || "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (inExceptions) {
+      if (line === "}") {
+        inExceptions = false;
+        continue;
+      }
+      const itemMatch = line.match(/^\d+\s*:\s*(.+)$/);
+      if (itemMatch?.[1]) {
+        const val = itemMatch[1].trim();
+        if (val) exceptions.push(val);
+      }
+      continue;
+    }
+    if (/^ExceptionsList\s*:\s*<array>\s*\{/i.test(line)) {
+      inExceptions = true;
+      continue;
+    }
+    const kvMatch = line.match(/^([A-Za-z0-9_]+)\s*:\s*(.+)$/);
+    if (kvMatch) {
+      const val = kvMatch[2].trim();
+      if (!/^<(?:array|dictionary)>\s*\{/i.test(val)) {
+        fields[kvMatch[1]] = val;
+      }
+    }
+  }
+
+  const directProxies = [];
+  const seen = new Set();
+  const addProxy = (enabled, host, port, scheme) => {
+    if (enabled !== "1") return;
+    const hp = formatProxyHostPort(host, port);
+    if (!hp) return;
+    const url = `${scheme}${hp}`;
+    if (!seen.has(url)) {
+      seen.add(url);
+      directProxies.push(url);
+    }
+  };
+  addProxy(fields.HTTPSEnable, fields.HTTPSProxy, fields.HTTPSPort, "http://");
+  addProxy(fields.HTTPEnable, fields.HTTPProxy, fields.HTTPPort, "http://");
+  addProxy(fields.SOCKSEnable, fields.SOCKSProxy, fields.SOCKSPort, "socks5h://");
+
+  const rawPacUrl = String(fields.ProxyAutoConfigURLString || "").trim();
+  const pacUrl = fields.ProxyAutoConfigEnable === "1" && /^(?:https?|file):\/\//i.test(rawPacUrl)
+    ? rawPacUrl
+    : "";
+
+  return { directProxies, pacUrl, exceptions };
+}
+
+function normalizeWindowsProxyEndpoint(rawEndpoint = "", defaultScheme = "http://") {
+  const clean = String(rawEndpoint || "").trim().replace(/\/+$/, "");
+  if (!clean) return "";
+  const schemeMatch = clean.match(/^(?:([a-z][a-z0-9+.-]*):\/\/)?(.+)$/i);
+  if (!schemeMatch) return "";
+  const explicitScheme = schemeMatch[1] ? `${schemeMatch[1].toLowerCase()}://` : defaultScheme;
+  if (!/^(?:https?|socks5h?|socks4a?|socks):\/\/$/i.test(explicitScheme)) return "";
+  const hostPortMatch = schemeMatch[2].match(/^(\[[0-9a-fA-F:]+\]|[^:\s/]+):(\d{1,5})$/);
+  if (!hostPortMatch) return "";
+  const hp = formatProxyHostPort(hostPortMatch[1], hostPortMatch[2]);
+  return hp ? `${explicitScheme}${hp}` : "";
+}
+
+export function parseWindowsProxyRegOutput(stdout = "") {
+  const fields = {};
+  for (const rawLine of String(stdout || "").split(/\r?\n/)) {
+    const match = rawLine.match(/^\s*(\S+)\s+REG_[A-Z0-9_]+\s*(.*)$/i);
+    if (match) {
+      fields[match[1].toLowerCase()] = String(match[2] || "").trim();
+    }
+  }
+
+  const directProxies = [];
+  const seen = new Set();
+  const addDirect = (url) => {
+    if (url && !seen.has(url)) {
+      seen.add(url);
+      directProxies.push(url);
+    }
+  };
+
+  const enabled = /^(?:0x0*1|1)$/i.test(fields.proxyenable || "");
+  const proxyServer = String(fields.proxyserver || "").trim();
+  if (enabled && proxyServer) {
+    if (proxyServer.includes("=")) {
+      const byProto = new Map();
+      for (const entry of proxyServer.split(";")) {
+        const eqIdx = entry.indexOf("=");
+        if (eqIdx <= 0) continue;
+        const proto = entry.slice(0, eqIdx).trim().toLowerCase();
+        const endpoint = entry.slice(eqIdx + 1).trim();
+        if (proto && endpoint) byProto.set(proto, endpoint);
+      }
+      addDirect(normalizeWindowsProxyEndpoint(byProto.get("https"), "http://"));
+      addDirect(normalizeWindowsProxyEndpoint(byProto.get("http"), "http://"));
+      addDirect(normalizeWindowsProxyEndpoint(byProto.get("socks"), "socks5h://"));
+    } else {
+      addDirect(normalizeWindowsProxyEndpoint(proxyServer, "http://"));
+    }
+  }
+
+  const rawPacUrl = String(fields.autoconfigurl || "").trim();
+  const pacUrl = /^(?:https?|file):\/\//i.test(rawPacUrl) ? rawPacUrl : "";
+  const exceptions = String(fields.proxyoverride || "")
+    .split(";")
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  return { directProxies, pacUrl, exceptions };
+}
+
+export function matchesProxyException(hostname = "", exceptions = []) {
+  const host = String(hostname || "").trim().toLowerCase().replace(/\.+$/, "");
+  if (!host || !Array.isArray(exceptions) || exceptions.length === 0) return false;
+  for (const rawRule of exceptions) {
+    const rule = String(rawRule || "").trim().toLowerCase();
+    if (!rule) continue;
+    if (rule === "<local>") {
+      if (!host.includes(".") || host === "localhost") return true;
+      continue;
+    }
+    if (rule === host) return true;
+    if (rule.startsWith("*.") && host.endsWith(rule.slice(1))) return true;
+    if (rule.startsWith(".") && (host.endsWith(rule) || host === rule.slice(1))) return true;
+  }
+  return false;
+}
+
+export async function resolveSystemProxyCandidates(targetUrl, {
+  platform = process.platform,
+  env = process.env,
+  execCmd = execFileAsync,
+  fetchImpl = fetch,
+  readFileImpl = readFile,
+  timeoutMs = SYSTEM_PROXY_TIMEOUT_MS,
+  maxCandidates = 2,
+} = {}) {
+  if (!isHttpRemoteUrl(targetUrl) || hasExplicitProxyEnv(env)) return [];
+  let hostname = "";
+  try {
+    hostname = new URL(String(targetUrl).trim()).hostname;
+  } catch {
+    return [];
+  }
+  if (!hostname) return [];
+
+  const normPlatform = normalizePlatform(platform);
+  let parsed = null;
+  try {
+    if (normPlatform === "darwin") {
+      const res = await execCmd("scutil", ["--proxy"], {
+        timeout: Math.min(2_000, timeoutMs),
+        maxBuffer: 256 * 1024,
+      });
+      parsed = parseMacScutilProxyOutput(res?.stdout || "");
+    } else if (normPlatform === "win32") {
+      const res = await execCmd("reg", ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"], {
+        timeout: Math.min(2_000, timeoutMs),
+        maxBuffer: 256 * 1024,
+        windowsHide: true,
+      });
+      parsed = parseWindowsProxyRegOutput(res?.stdout || "");
+    } else {
+      return [];
+    }
+  } catch {
+    return [];
+  }
+
+  if (!parsed || matchesProxyException(hostname, parsed.exceptions)) {
+    return [];
+  }
+
+  const cap = Math.max(0, Number(maxCandidates) || 0);
+  if (cap === 0) return [];
+
+  const candidates = [];
+  const seen = new Set();
+  const pushCandidate = (url) => {
+    if (url && !seen.has(url) && candidates.length < cap) {
+      seen.add(url);
+      candidates.push(url);
+    }
+  };
+  for (const url of parsed.directProxies || []) {
+    pushCandidate(url);
+  }
+
+  if (parsed.pacUrl && candidates.length < cap) {
+    try {
+      let pacText = "";
+      if (/^file:\/\//i.test(parsed.pacUrl)) {
+        pacText = await readFileImpl(fileURLToPath(parsed.pacUrl), "utf8");
+      } else {
+        const resp = await fetchImpl(parsed.pacUrl, { signal: AbortSignal.timeout(timeoutMs) });
+        if (resp?.ok) {
+          const contentLen = Number(resp.headers?.get?.("content-length") || 0);
+          if (!Number.isFinite(contentLen) || contentLen <= 2 * 1024 * 1024) {
+            pacText = String(await resp.text()).slice(0, 1024 * 1024);
+          }
+        }
+      }
+      if (pacText) {
+        for (const url of parsePacProxyCandidates(pacText, cap)) {
+          pushCandidate(url);
+        }
+      }
+    } catch {
+      // Ignore unreachable or malformed PAC scripts.
+    }
+  }
+
+  return candidates.slice(0, cap);
+}
+
+export function formatUpdateGitError(error, { triedProxies = [] } = {}) {
+  const rawStderr = String(error?.stderr || "").trim();
+  const rawMsg = String(error?.message || "").trim();
+  if (!isTransientGitNetworkError(error)) {
+    return rawStderr || rawMsg || "检查更新失败";
+  }
+  const detail = (error?.killed && error?.signal === "SIGTERM" && !rawStderr)
+    ? "连接远端超时"
+    : (rawStderr || rawMsg).replace(/\s+/g, " ").trim();
+  return triedProxies.length > 0
+    ? `连接远端仓库失败（直连与系统代理均不可达，可检查网络或代理后重试）：${detail}`
+    : `连接远端仓库失败（网络或 TLS 握手中断，可检查网络或代理设置后重试）：${detail}`;
+}
 
 export function updateStatePath(dataDir = defaultDataDir()) {
   return resolve(dataDir, "update-state.json");
@@ -980,9 +1287,12 @@ export class UpdateService {
   #onUnattendedRestart;
   #canAutoUpdateIdle;
   #onStatusChange;
+  #resolveSystemProxies;
   #initialDelayMs;
   #idleRetryMs;
   #restartDelayMs;
+  #gitRetryDelayMs;
+  #networkRetryDelayMs;
   #config = {
     autoCheckEnabled: true,
     autoUpdateEnabled: false,
@@ -1065,6 +1375,9 @@ export class UpdateService {
   #checkTimer = null;
   #initialTimer = null;
   #idleRetryTimer = null;
+  #retryCheckTimer = null;
+  #consecutiveNetworkFailures = 0;
+  #lastWorkingProxyUrl = "";
   #autoApplyPending = false;
   #closed = false;
 
@@ -1077,6 +1390,8 @@ export class UpdateService {
     initialDelayMs = DEFAULT_INITIAL_DELAY_MS,
     idleRetryMs = DEFAULT_IDLE_RETRY_MS,
     restartDelayMs = DEFAULT_RESTART_DELAY_MS,
+    gitRetryDelayMs = DEFAULT_GIT_RETRY_DELAY_MS,
+    networkRetryDelayMs = DEFAULT_NETWORK_RETRY_DELAY_MS,
     execGit = null,
     execNpm = null,
     execDesktopBuild = null,
@@ -1084,6 +1399,7 @@ export class UpdateService {
     restartService = null,
     onUnattendedRestart = null,
     canAutoUpdateIdle = null,
+    resolveSystemProxies = null,
     onStatusChange = () => {},
   } = {}) {
     this.#rootDir = resolve(rootDir);
@@ -1095,6 +1411,8 @@ export class UpdateService {
     this.#initialDelayMs = Math.max(0, Number(initialDelayMs) || 0);
     this.#idleRetryMs = Math.max(50, Number(idleRetryMs) || DEFAULT_IDLE_RETRY_MS);
     this.#restartDelayMs = Math.max(0, Number(restartDelayMs) || 0);
+    this.#gitRetryDelayMs = Math.max(0, Number(gitRetryDelayMs) || 0);
+    this.#networkRetryDelayMs = Math.max(20, Number(networkRetryDelayMs) || DEFAULT_NETWORK_RETRY_DELAY_MS);
     this.#execGit = execGit || ((args, opts) => defaultGitRunner(this.#rootDir, args, {
       env: this.#env,
       platform: this.#platform,
@@ -1111,6 +1429,10 @@ export class UpdateService {
     this.#restartService = restartService || ((ctx) => this.#defaultRestartService(ctx));
     this.#onUnattendedRestart = onUnattendedRestart;
     this.#canAutoUpdateIdle = canAutoUpdateIdle || (() => true);
+    this.#resolveSystemProxies = resolveSystemProxies || ((targetUrl) => resolveSystemProxyCandidates(targetUrl, {
+      platform: this.#platform,
+      env: this.#env,
+    }));
     this.#onStatusChange = onStatusChange;
   }
 
@@ -1120,6 +1442,101 @@ export class UpdateService {
       stdout: String(res?.stdout || ""),
       stderr: String(res?.stderr || ""),
     };
+  }
+
+  async #gitRemote(args, { timeoutMs = 25_000 } = {}) {
+    if (!isHttpRemoteUrl(this.#repoInfo.remoteUrl)) {
+      return this.#git(args, { timeoutMs });
+    }
+
+    const deadline = Date.now() + timeoutMs;
+    const remainingTimeout = (capMs) => Math.max(4_000, Math.min(capMs, deadline - Date.now()));
+    const runWithProxy = (proxyUrl, attemptTimeoutMs) => this.#git(
+      ["-c", `http.proxy=${proxyUrl}`, "-c", "http.version=HTTP/1.1", ...args],
+      {
+        timeoutMs: attemptTimeoutMs,
+        env: {
+          ...this.#env,
+          HTTP_PROXY: proxyUrl,
+          HTTPS_PROXY: proxyUrl,
+          ALL_PROXY: proxyUrl,
+          http_proxy: proxyUrl,
+          https_proxy: proxyUrl,
+          all_proxy: proxyUrl,
+        },
+      },
+    );
+
+    const triedProxies = [];
+    let failedCachedProxy = "";
+    let directError = null;
+    let finalError = null;
+
+    if (this.#lastWorkingProxyUrl && !hasExplicitProxyEnv(this.#env)) {
+      const cachedProxy = this.#lastWorkingProxyUrl;
+      try {
+        return await runWithProxy(cachedProxy, remainingTimeout(Math.min(12_000, timeoutMs)));
+      } catch (err) {
+        if (!isTransientGitNetworkError(err)) throw err;
+        failedCachedProxy = cachedProxy;
+        triedProxies.push(cachedProxy);
+        this.#lastWorkingProxyUrl = "";
+      }
+    }
+
+    try {
+      const res = await this.#git(args, { timeoutMs: remainingTimeout(Math.min(12_000, timeoutMs)) });
+      this.#lastWorkingProxyUrl = "";
+      return res;
+    } catch (err) {
+      if (!isTransientGitNetworkError(err)) throw err;
+      directError = err;
+    }
+
+    if (!hasExplicitProxyEnv(this.#env) && deadline - Date.now() > 2_500) {
+      const candidates = (await this.#resolveSystemProxies(this.#repoInfo.remoteUrl).catch(() => [])) || [];
+      for (const rawCandidate of candidates) {
+        const proxyUrl = String(rawCandidate || "").trim();
+        if (!proxyUrl || proxyUrl === failedCachedProxy || triedProxies.includes(proxyUrl)) continue;
+        if (deadline - Date.now() <= 2_000) break;
+        triedProxies.push(proxyUrl);
+        try {
+          const res = await runWithProxy(proxyUrl, remainingTimeout(Math.min(12_000, timeoutMs)));
+          this.#lastWorkingProxyUrl = proxyUrl;
+          return res;
+        } catch (err) {
+          if (!isTransientGitNetworkError(err)) throw err;
+        }
+      }
+    }
+
+    if (!this.#closed && deadline - Date.now() > 3_000) {
+      const waitMs = Math.min(this.#gitRetryDelayMs, Math.max(0, deadline - Date.now() - 3_000));
+      if (waitMs > 0) {
+        await new Promise((resolveDelay) => {
+          const timer = setTimeout(resolveDelay, waitMs);
+          timer.unref?.();
+        });
+      }
+      if (!this.#closed && deadline - Date.now() > 2_000) {
+        try {
+          const res = await this.#git(["-c", "http.version=HTTP/1.1", ...args], {
+            timeoutMs: remainingTimeout(Math.min(10_000, timeoutMs)),
+          });
+          this.#lastWorkingProxyUrl = "";
+          return res;
+        } catch (retryErr) {
+          if (!isTransientGitNetworkError(retryErr)) throw retryErr;
+          finalError = retryErr;
+        }
+      }
+    }
+
+    const chosenError = finalError || directError;
+    throw Object.assign(new Error(formatUpdateGitError(chosenError, { triedProxies })), {
+      isTransientNetworkError: true,
+      cause: chosenError,
+    });
   }
 
   async #saveState() {
@@ -1487,6 +1904,10 @@ export class UpdateService {
       clearTimeout(this.#idleRetryTimer);
       this.#idleRetryTimer = null;
     }
+    if (this.#retryCheckTimer) {
+      clearTimeout(this.#retryCheckTimer);
+      this.#retryCheckTimer = null;
+    }
   }
 
   #rescheduleTimers() {
@@ -1494,9 +1915,30 @@ export class UpdateService {
     if (this.#closed || !this.#config.autoCheckEnabled) return;
     const intervalMs = this.#config.checkIntervalHours * 3_600_000;
     this.#checkTimer = setInterval(() => {
+      this.#consecutiveNetworkFailures = 0;
       void this.checkForUpdates({ silent: true }).catch(() => {});
     }, intervalMs);
     this.#checkTimer.unref?.();
+  }
+
+  #scheduleNetworkRetry() {
+    if (this.#closed || !this.#config.autoCheckEnabled || this.#consecutiveNetworkFailures >= MAX_SILENT_NETWORK_RETRIES) {
+      return;
+    }
+    this.#consecutiveNetworkFailures += 1;
+    const delayMs = Math.min(
+      MAX_NETWORK_RETRY_DELAY_MS,
+      this.#networkRetryDelayMs * (2 ** (this.#consecutiveNetworkFailures - 1)),
+    );
+    if (this.#retryCheckTimer) {
+      clearTimeout(this.#retryCheckTimer);
+      this.#retryCheckTimer = null;
+    }
+    this.#retryCheckTimer = setTimeout(() => {
+      this.#retryCheckTimer = null;
+      void this.checkForUpdates({ silent: true }).catch(() => {});
+    }, delayMs);
+    this.#retryCheckTimer.unref?.();
   }
 
   start() {
@@ -1589,6 +2031,11 @@ export class UpdateService {
       try {
         await this.#inspectRepo();
         if (!this.#repoInfo.isGitRepo || !this.#repoInfo.remoteUrl) {
+          this.#consecutiveNetworkFailures = 0;
+          if (this.#retryCheckTimer) {
+            clearTimeout(this.#retryCheckTimer);
+            this.#retryCheckTimer = null;
+          }
           this.#persisted.lastCheckedAt = Date.now();
           this.#persisted.lastError = "";
           if (!this.#updating) {
@@ -1599,9 +2046,14 @@ export class UpdateService {
           return this.#emitStatus();
         }
 
-        await this.#git(["fetch", "--quiet", "origin", this.#repoInfo.branch], { timeoutMs: 25_000 });
+        await this.#gitRemote(["fetch", "--quiet", "origin", this.#repoInfo.branch], { timeoutMs: 25_000 });
         await this.#readRemoteComparison();
 
+        this.#consecutiveNetworkFailures = 0;
+        if (this.#retryCheckTimer) {
+          clearTimeout(this.#retryCheckTimer);
+          this.#retryCheckTimer = null;
+        }
         this.#persisted.lastCheckedAt = Date.now();
         this.#persisted.lastError = "";
         if (!this.#updating) {
@@ -1623,7 +2075,10 @@ export class UpdateService {
         }
         return snap;
       } catch (error) {
-        const message = String(error?.stderr || error?.message || "检查更新失败").trim();
+        const isTransient = Boolean(error?.isTransientNetworkError || isTransientGitNetworkError(error));
+        const message = error?.isTransientNetworkError
+          ? String(error.message || "检查更新失败").trim()
+          : String(error?.stderr || error?.message || "检查更新失败").trim();
         this.#persisted.lastCheckedAt = Date.now();
         this.#persisted.lastError = message;
         if (!this.#updating) {
@@ -1632,6 +2087,9 @@ export class UpdateService {
         }
         await this.#saveState();
         this.#emitStatus();
+        if (silent && isTransient) {
+          this.#scheduleNetworkRetry();
+        }
         if (!silent) {
           throw Object.assign(new Error(message), { status: 502 });
         }
@@ -1878,6 +2336,9 @@ export class UpdateService {
     try {
       await this.checkForUpdates({ silent: reason === "auto", triggerAutoApply: false });
       const preSnap = this.statusSnapshot();
+      if (this.#persisted.lastError) {
+        throw Object.assign(new Error(this.#persisted.lastError), { status: 502 });
+      }
 
       if (!preSnap.isGitRepo || !preSnap.remoteUrl) {
         throw Object.assign(new Error("当前安装目录不是可在线拉取的 Git 仓库，请通过 install.sh 重新安装或手动升级"), {
@@ -1923,7 +2384,7 @@ export class UpdateService {
       if (this.#remoteInfo.historyRewritten) {
         await this.#git(["reset", "--hard", `origin/${preSnap.branch}`], { timeoutMs: 45_000 });
       } else {
-        await this.#git(["pull", "--ff-only", "origin", preSnap.branch], { timeoutMs: 45_000 });
+        await this.#gitRemote(["pull", "--ff-only", "origin", preSnap.branch], { timeoutMs: 45_000 });
       }
       const afterHash = await readManifestHash(this.#rootDir);
       const needsNpmInstall = beforeHash !== afterHash || !existsSync(resolve(this.#rootDir, "node_modules"));
@@ -1932,7 +2393,19 @@ export class UpdateService {
         this.#phase = "installing";
         this.#phaseMessage = "检测到依赖变更，正在更新运行依赖…";
         this.#emitStatus();
-        await this.#execNpm(["install", "--omit=dev", "--no-audit", "--no-fund"], { timeoutMs: 180_000 });
+        const npmOpts = { timeoutMs: 180_000 };
+        if (this.#lastWorkingProxyUrl && !hasExplicitProxyEnv(this.#env)) {
+          npmOpts.env = {
+            ...this.#env,
+            HTTP_PROXY: this.#lastWorkingProxyUrl,
+            HTTPS_PROXY: this.#lastWorkingProxyUrl,
+            ALL_PROXY: this.#lastWorkingProxyUrl,
+            http_proxy: this.#lastWorkingProxyUrl,
+            https_proxy: this.#lastWorkingProxyUrl,
+            all_proxy: this.#lastWorkingProxyUrl,
+          };
+        }
+        await this.#execNpm(["install", "--omit=dev", "--no-audit", "--no-fund"], npmOpts);
       }
 
       await this.#inspectRepo();

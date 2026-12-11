@@ -2,6 +2,32 @@
 
 > Plain-language English release notes for end users covering key additions, improvements, and fixes in each version. Keep this file in sync with `RELEASE_NOTES.md` whenever user-visible changes ship; the in-app "Version & Updates" modal loads it automatically for non-Chinese UI locales.
 
+## v0.2.11 (2026-12-09) — Web AI Bridge, MCP & Computer Use, Unified Settings, and Voice Improvements
+
+Summary: Adds Web AI browser bridge, thin MCP server, Computer Use Cua Driver setup, model availability & account notes, and Codex custom API configuration, alongside faster voice responses and secret redaction.
+
+### Added
+
+- **Web AI Bridge**: Connect signed-in Gemini, AI Studio, and ChatGPT web tabs via the Chrome extension or userscript and manage web chats directly from the console.
+- **Thin MCP Server & Structured Handoff**: Added a lightweight read-only MCP server, structured cross-agent handoff, and built-in terminal presets for custom ACP CLIs.
+- **Desktop Computer Use Setup**: Added one-click Cua Driver installation and OS permission guidance in Settings so agents can safely inspect and operate native desktop windows.
+- **Model Availability & Account Notes**: Added the `remodeck models` CLI and API to inspect live model readiness, cooldown status, and persistent account notes.
+- **Codex Custom API Configuration**: Configure compatible third-party Codex API endpoints and keys per instance while preserving existing OAuth credentials.
+
+### Improved
+
+- **Antigravity CLI Compatibility**: Preserve legacy model and effort configuration while honoring configuration capabilities returned by newer ACP servers, including Orchestrator Neon selection. Current `agy` ACP does not expose orchestrator effort controls; the UI explains this limitation, and unsupported selections are no longer recorded as applied. To customize planner and executor efforts, run the task in the `agy` terminal and adjust them with `/model`.
+- **Unified Settings Modal**: Consolidated multi-instance management, memory & skills, updates, and extensions/bridges into one unified Settings dialog.
+- **Voice Call Latency & Barge-In**: Improved sentence chunking, streaming speech playback, and barge-in cancellation so phone-mode replies start faster and interrupt cleanly.
+- **Dynamic Secret Redaction**: Automatically masks API keys, passwords, cookies, and auth headers across shared memory writes, searches, and MCP exports.
+- **Updater Proxy Fallback & CLI Checks**: Falls back to system HTTP/HTTPS proxy settings when checking or applying updates, and limits CLI update checks to signed-in instances.
+
+### Fixed
+
+- Show connection test progress, button states, and success or failure results directly in the multi-instance management dialog.
+- Show Codex retry errors, including model capacity limits, in the affected conversation instead of leaving it stuck at “Instruction received”.
+- Fix Agy remaining unavailable after a single prompt timeout, preventing account selection.
+
 ## v0.2.10 (2026-12-07) — 10s Manual LAN Direct Switch Timeout
 
 Summary: Extended the manual Direct Switch watchdog timeout from 4.5s to 10s to better tolerate slow cross-node wireless Mesh connections.

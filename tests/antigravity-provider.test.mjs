@@ -35,11 +35,13 @@ import {
   resolveAntigravityRootConversationId,
 } from "../src/providers/antigravity-history.mjs";
 import { AntigravityProvider, isTransientAntigravityAuth401Error } from "../src/providers/antigravity-provider.mjs";
+import { CliMaintenanceManager, resolveRealCliExecutable } from "../src/providers/cli-maintenance.mjs";
 import { discoverAntigravityProfiles } from "../src/providers/profile-discovery.mjs";
 import { CodexProvider } from "../src/providers/codex-provider.mjs";
 import { readCodexQueuedCountsByThread, readCodexQueuedItems } from "../src/providers/codex-thread-index.mjs";
 import { ProviderHub } from "../src/provider-hub.mjs";
 import { queuedTurnsPath } from "../src/queued-turns.mjs";
+import { renderTurnHtml } from "../public/markdown.js";
 
 const MOCK_AGY_BIN = fileURLToPath(new URL("./helpers/mock-agy-cli.mjs", import.meta.url));
 
@@ -3660,4 +3662,165 @@ test("internal worker model keeps turn.models transition without polluting turn.
   });
   const readWorkerOnly = await provider.readThread("desktop", convWorkerOnly);
   assert.equal(readWorkerOnly.thread.model, DEFAULT_AGY_MODEL);
+});
+
+test("parseAntigravityTranscript preserves per-reply timestamps across multi-step timer wakeups in one turn", () => {
+  const mkIso = (hour, minute) => new Date(2026, 10, 20, hour, minute, 0).toISOString();
+  const mkSec = (hour, minute) => Math.floor(new Date(2026, 10, 20, hour, minute, 0).getTime() / 1000);
+  const lines = [
+    JSON.stringify({
+      step_index: 0,
+      type: "USER_INPUT",
+      source: "USER_EXPLICIT",
+      status: "DONE",
+      created_at: mkIso(14, 0),
+      content: "开始巡检后台任务",
+    }),
+    JSON.stringify({
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: mkIso(14, 3),
+      model: "gemini-pro-orchestrator-neon",
+      content: "第一次进度汇报",
+    }),
+    JSON.stringify({
+      step_index: 2,
+      type: "SYSTEM_MESSAGE",
+      source: "SYSTEM",
+      status: "DONE",
+      created_at: mkIso(14, 18),
+      content: "Timer fired",
+    }),
+    JSON.stringify({
+      step_index: 3,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: mkIso(14, 18),
+      model: "gemini-pro-orchestrator-neon",
+      tool_calls: [{ name: "run_command", args: { CommandLine: "echo check" } }],
+    }),
+    JSON.stringify({
+      step_index: 4,
+      type: "GENERIC",
+      status: "DONE",
+      created_at: mkIso(14, 18),
+      content: "ok",
+    }),
+    JSON.stringify({
+      step_index: 5,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: mkIso(14, 18),
+      model: "gemini-pro-orchestrator-neon",
+      content: "第二次进度汇报",
+    }),
+    JSON.stringify({
+      step_index: 6,
+      type: "SYSTEM_MESSAGE",
+      source: "SYSTEM",
+      status: "DONE",
+      created_at: mkIso(15, 35),
+      content: "Timer fired again",
+    }),
+    JSON.stringify({
+      step_index: 7,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: mkIso(15, 35),
+      model: "gemini-pro-orchestrator-neon",
+      content: "最终完成汇报",
+    }),
+  ];
+
+  const parsed = parseAntigravityTranscript(lines, { rawId: "conv-multi-reply-ts" });
+  assert.equal(parsed.turns.length, 1);
+  const turn = parsed.turns[0];
+  assert.equal(turn.startedAt, mkSec(14, 0));
+  assert.equal(turn.completedAt, mkSec(15, 35));
+
+  const userMsg = turn.items.find((it) => it.type === "userMessage");
+  assert.equal(userMsg?.createdAt, mkSec(14, 0));
+
+  const replies = turn.items.filter((it) => it.type === "agentMessage");
+  assert.equal(replies.length, 3);
+  assert.equal(replies[0].createdAt, mkSec(14, 3));
+  assert.equal(replies[0].completedAt, mkSec(14, 3));
+  assert.equal(replies[1].createdAt, mkSec(14, 18));
+  assert.equal(replies[1].completedAt, mkSec(14, 18));
+  assert.equal(replies[2].createdAt, mkSec(15, 35));
+  assert.equal(replies[2].completedAt, mkSec(15, 35));
+
+  const html = renderTurnHtml(turn);
+  assert.match(html, /title="2026-11-20 14:00:00"/);
+  assert.match(html, /title="2026-11-20 14:03:00"/);
+  assert.match(html, /title="2026-11-20 14:18:00"/);
+  assert.equal((html.match(/title="2026-11-20 15:35:00"/g) || []).length, 1);
+});
+
+test("AntigravityProvider treats skill-only directory without auth files as unsigned and prevents auto-installing agy", async (t) => {
+  const homeDir = await mkdtemp(resolve(os.tmpdir(), "ac-agy-skillonly-"));
+  const agyDesktopDir = resolve(homeDir, ".gemini", "antigravity");
+  const skillDir = resolve(agyDesktopDir, "skills", "remodeck-memory");
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(resolve(skillDir, "SKILL.md"), "# mock skill\n", "utf8");
+
+  const env = {
+    HOME: homeDir,
+    USERPROFILE: homeDir,
+    PATH: resolve(homeDir, "empty-bin"),
+    AGY_BIN: "",
+  };
+  const provider = new AntigravityProvider({ env });
+  t.after(async () => {
+    await provider.close().catch(() => {});
+    await rm(homeDir, { recursive: true, force: true });
+  });
+
+  const profiles = await provider.listProfiles();
+  assert.equal(profiles.length, 1);
+  assert.equal(profiles[0].account?.signedIn, false);
+  assert.equal(
+    profiles[0].installed,
+    Boolean(resolveRealCliExecutable("antigravity", { env, home: homeDir })),
+  );
+
+  let execCalled = false;
+  const managerMissing = new CliMaintenanceManager({
+    env,
+    home: homeDir,
+    resolveExecutableImpl: () => null,
+    execImpl: async () => {
+      execCalled = true;
+      return { stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(managerMissing.inspect(profiles).antigravity.status, "idle");
+  assert.deepEqual(managerMissing.ensureMissingClis(profiles), []);
+
+  // Even if agy binary exists on disk (e.g. from desktop app), unsigned Antigravity must not auto-check or auto-upgrade.
+  const managerInstalled = new CliMaintenanceManager({
+    env,
+    home: homeDir,
+    resolveExecutableImpl: ({ binaryName }) => (binaryName === "agy" ? "/mock/bin/agy" : null),
+    execImpl: async () => {
+      execCalled = true;
+      return { stdout: "", stderr: "" };
+    },
+  });
+  const autoUpgradeRes = await managerInstalled.ensureUpToDateClis(profiles, {
+    isIdle: () => true,
+    autoUpgrade: true,
+    forceCheck: true,
+  });
+  assert.deepEqual(autoUpgradeRes.upgraded, []);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(execCalled, false);
+
+  await writeFile(resolve(agyDesktopDir, "antigravity-oauth-token"), "mock-oauth-marker", "utf8");
+  await provider.refreshProfiles();
+  const profilesAfter = await provider.listProfiles();
+  assert.equal(profilesAfter[0].account?.signedIn, true);
+  assert.equal(profilesAfter[0].installed, true);
+  assert.equal(managerMissing.inspect(profilesAfter).antigravity.status, "missing_auto");
 });

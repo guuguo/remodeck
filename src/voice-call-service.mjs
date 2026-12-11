@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -28,6 +28,8 @@ export const DEFAULT_VOICE_HYDROGEN_MODEL = "gemini-4-hydrogen-low";
 export const DEFAULT_VOICE_CLAUDE_MODEL = "claude-sonnet-5-5";
 export const DEFAULT_VOICE_CODEX_MODEL = "gpt-6.1-terra";
 const MAX_ACTIVE_CALL_SESSIONS = 6;
+const MAX_WARM_ACP_TURNS = 10;
+const MAX_WARM_ACP_AGE_MS = 10 * 60_000;
 const MODEL_CACHE_TTL_MS = 120_000;
 const EDGE_TTS_TIMEOUT_MS = 6_500;
 const VOICE_PROMPT_TIMEOUT_MS = 60_000;
@@ -570,6 +572,7 @@ export class VoiceCallService {
   #modelsCache = null;
   #hubModelsCache = new Map();
   #calls = new Map();
+  #warmingCalls = new Map();
   #ttsCache = new Map();
   #activeSessionTurn = new Map();
   #turnQueue = Promise.resolve();
@@ -608,7 +611,10 @@ export class VoiceCallService {
         return {
           cmd: pythonBin,
           args: [resolve(moduleDir, "voice-edge-tts-worker.py")],
-          env: { ...this.#env },
+          env: {
+            ...this.#env,
+            PYTHONIOENCODING: "utf-8",
+          },
         };
       },
     });
@@ -627,6 +633,7 @@ export class VoiceCallService {
           args: explicitBin ? [] : [workerScript],
           env: {
             ...this.#env,
+            PYTHONIOENCODING: "utf-8",
             HF_HUB_OFFLINE: "1",
             TRANSFORMERS_OFFLINE: "1",
           },
@@ -648,6 +655,7 @@ export class VoiceCallService {
           args: explicitBin ? [] : [workerScript],
           env: {
             ...this.#env,
+            PYTHONIOENCODING: "utf-8",
             HF_HUB_OFFLINE: "1",
             TRANSFORMERS_OFFLINE: "1",
           },
@@ -709,10 +717,10 @@ export class VoiceCallService {
     } else if (typeof this.#hub?.listModels === "function") {
       try {
         const res = await Promise.race([
-          this.#hub.listModels(prov),
+          this.#hub.listModels({ provider: prov }),
           new Promise((res) => setTimeout(() => res(null), 1500)),
         ]);
-        items = Array.isArray(res?.items) ? res.items : (Array.isArray(res) ? res : []);
+        items = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []));
       } catch {
         items = [];
       }
@@ -1059,6 +1067,7 @@ export class VoiceCallService {
       source = "notice",
       priority = "normal",
       preferOffline = false,
+      lowLatency = false,
       register = true,
     } = opts;
     const cleanText = stripSpeechNoise(text, 360);
@@ -1086,8 +1095,11 @@ export class VoiceCallService {
       void this.#kokoroWorker.ensureReady().catch(() => {});
     }
     const sayBin = resolveMacSayExecutable(this.#env);
+    const configuredEngine = String(this.#env?.AGENT_CONTROL_TTS_ENGINE || "").trim().toLowerCase();
+    const preferWarmKokoro = lowLatency && !configuredEngine && this.#kokoroWorker.ready;
+    const preferKokoroPrimary = configuredEngine === "kokoro" || preferWarmKokoro;
     const cacheKey = cleanText.length <= 120
-      ? `${String(voice || DEFAULT_VOICE_TTS_NAME)}|${ttsBin}|${sayBin}|${preferOffline ? "off" : "auto"}|${cleanText}`
+      ? `${String(voice || DEFAULT_VOICE_TTS_NAME)}|${ttsBin}|${sayBin}|${preferOffline ? "off" : "auto"}|${preferKokoroPrimary ? "kokoro" : ""}|${cleanText}`
       : "";
     const cached = cacheKey ? this.#ttsCache.get(cacheKey) : null;
     if (cached) {
@@ -1096,10 +1108,14 @@ export class VoiceCallService {
       provider = cached.provider;
     }
 
-    const preferKokoroPrimary = String(this.#env?.AGENT_CONTROL_TTS_ENGINE || "").trim().toLowerCase() === "kokoro";
-    if (!audioBase64 && preferKokoroPrimary && this.#hasLocalKokoroRuntime()) {
+    const tryKokoroFirst = !audioBase64 && preferKokoroPrimary && this.#hasLocalKokoroRuntime();
+    if (tryKokoroFirst) {
       try {
-        const kokoroRes = await this.#synthesizeViaKokoroWorker({ text: cleanText });
+        const kokoroRes = await this.#synthesizeViaKokoroWorker({
+          text: cleanText,
+          timeoutMs: preferWarmKokoro ? 2_500 : undefined,
+          resetOnTimeout: !preferWarmKokoro,
+        });
         if (kokoroRes?.audioBase64) {
           audioBase64 = kokoroRes.audioBase64;
           mimeType = kokoroRes.mimeType || "audio/wav";
@@ -1166,7 +1182,7 @@ export class VoiceCallService {
       }
     }
 
-    if (!audioBase64 && this.#hasLocalKokoroRuntime()) {
+    if (!audioBase64 && !tryKokoroFirst && this.#hasLocalKokoroRuntime()) {
       try {
         const kokoroRes = await this.#synthesizeViaKokoroWorker({ text: cleanText });
         if (kokoroRes?.audioBase64) {
@@ -1259,30 +1275,100 @@ export class VoiceCallService {
     };
   }
 
-  async #runVoiceCoordinator({ callId, target, promptText, timeoutMs = VOICE_PROMPT_TIMEOUT_MS, signal = null, onDelta = null }) {
+  async #getOrWarmAgySession({ callId, model, effort = "low", systemHash = "" }) {
+    const client = await this.#ensureClient();
+    const nowMs = Date.now();
+    const existing = this.#calls.get(callId);
+    const expired = existing && (
+      existing.model !== model
+      || (systemHash && existing.systemHash && existing.systemHash !== systemHash)
+      || (existing.turnCount || 0) >= MAX_WARM_ACP_TURNS
+      || (existing.lastUsedAt && (nowMs - existing.lastUsedAt) > MAX_WARM_ACP_AGE_MS)
+    );
+    if (existing && !expired) {
+      if (systemHash && !existing.systemHash) existing.systemHash = systemHash;
+      return existing;
+    }
+    if (this.#warmingCalls.has(callId)) {
+      const inflight = await this.#warmingCalls.get(callId);
+      if (
+        inflight
+        && inflight.model === model
+        && (!systemHash || !inflight.systemHash || inflight.systemHash === systemHash)
+      ) {
+        if (systemHash && !inflight.systemHash) inflight.systemHash = systemHash;
+        return inflight;
+      }
+    }
+    const promise = (async () => {
+      const created = await client.newSession({ cwd: this.#workspaceDir });
+      if (!created?.sessionId) throw new Error("语音理解模型未返回会话 ID");
+      await client.configureSession(created.sessionId, {
+        model,
+        effort,
+        permissionMode: "plan",
+      });
+      const createdAt = Date.now();
+      const entry = {
+        callId,
+        sessionId: created.sessionId,
+        model,
+        systemHash,
+        createdAt,
+        lastUsedAt: createdAt,
+        turnCount: 0,
+        systemSent: false,
+      };
+      this.#calls.set(callId, entry);
+      this.#trimCallCache();
+      return entry;
+    })().finally(() => {
+      if (this.#warmingCalls.get(callId) === promise) {
+        this.#warmingCalls.delete(callId);
+      }
+    });
+    this.#warmingCalls.set(callId, promise);
+    return promise;
+  }
+
+  async #runVoiceCoordinator({ callId, target, promptText, systemHash = "", timeoutMs = VOICE_PROMPT_TIMEOUT_MS, signal = null, onDelta = null }) {
     if (signal?.aborted) {
       throw Object.assign(new Error("请求已取消"), { name: "AbortError", aborted: true });
     }
     if (target.provider !== "antigravity") {
       throw new Error("仅支持复用 Antigravity 预热会话");
     }
-    const client = await this.#ensureClient();
     if (signal?.aborted) {
       throw Object.assign(new Error("请求已取消"), { name: "AbortError", aborted: true });
     }
-    let entry = this.#calls.get(callId);
-    if (!entry || entry.model !== target.model) {
-      const created = await client.newSession({ cwd: this.#workspaceDir });
-      if (!created?.sessionId) throw new Error("语音理解模型未返回会话 ID");
-      await client.configureSession(created.sessionId, {
-        model: target.model, effort: target.effort || "low", permissionMode: "plan",
-      });
-      entry = { callId, sessionId: created.sessionId, model: target.model, createdAt: Date.now() };
-      this.#calls.set(callId, entry);
-      this.#trimCallCache();
-    }
+    const entry = await this.#getOrWarmAgySession({
+      callId,
+      model: target.model,
+      effort: target.effort || "low",
+      systemHash,
+    });
     entry.lastUsedAt = Date.now();
-    return this.#runSerializedPrompt(entry.sessionId, promptText, { timeoutMs, signal, callId, onDelta });
+    const effectivePrompt = typeof promptText === "function" ? promptText(entry) : promptText;
+    const replyText = await this.#runSerializedPrompt(entry.sessionId, effectivePrompt, { timeoutMs, signal, callId, onDelta });
+    entry.systemSent = true;
+    entry.turnCount = (entry.turnCount || 0) + 1;
+    entry.lastUsedAt = Date.now();
+    return replyText;
+  }
+
+  async #warmAgySession({ sessionId = "", modelKey = "auto" } = {}) {
+    const sel = parseVoiceSelectionKey(modelKey);
+    const target = await this.resolveVoiceTarget(sel).catch(() => null);
+    if (!target || target.provider !== "antigravity") return null;
+    const client = await this.#ensureClient();
+    const cleanSid = String(sessionId || "").trim();
+    if (!cleanSid) return client;
+    const callId = `assistant:${cleanSid.slice(0, 48)}`;
+    return this.#getOrWarmAgySession({
+      callId,
+      model: target.model,
+      effort: target.effort || "low",
+    }).catch(() => null);
   }
 
   // Reuses a warm Antigravity ACP session for the sprite assistant when healthy;
@@ -1294,12 +1380,25 @@ export class VoiceCallService {
     if (!target || target.provider !== "antigravity" || signal?.aborted) return null;
     const agyBinName = basename(agyExecutable(this.#env) || "");
     if (!agyBinName || agyBinName.includes("mock-agy")) return null;
-    const promptText = system ? `${system}\n\n${prompt}` : prompt;
     const callId = `assistant:${String(sessionId || "default").trim().slice(0, 48)}`;
-    return this.#runVoiceCoordinator({ callId, target, promptText, timeoutMs, signal, onDelta });
+    const systemHash = system ? createHash("sha256").update(String(system)).digest("hex").slice(0, 12) : "";
+    const buildPromptText = (entry) => {
+      if (!entry?.systemSent) {
+        return system ? `${system}\n\n${prompt}` : prompt;
+      }
+      let compactPrompt = prompt;
+      try {
+        const parsed = JSON.parse(prompt);
+        if (parsed && typeof parsed === "object" && Array.isArray(parsed.conversation) && parsed.conversation.length > 2) {
+          compactPrompt = JSON.stringify({ ...parsed, conversation: parsed.conversation.slice(-2) });
+        }
+      } catch {}
+      return `继续本通对话，严格按前述 JSON 规则回复（spokenReply 排第一字段，不加代码围栏）：\n${compactPrompt}`;
+    };
+    return this.#runVoiceCoordinator({ callId, target, promptText: buildPromptText, systemHash, timeoutMs, signal, onDelta });
   }
 
-  async warmAssistantCall() {
+  async warmAssistantCall({ sessionId = "", modelKey = "auto" } = {}) {
     const canWhisper = this.#hasLocalWhisperRuntime();
     if (canWhisper) {
       void this.#asrWorker.ensureReady().catch(() => {});
@@ -1310,6 +1409,10 @@ export class VoiceCallService {
     }
     if (this.#hasLocalKokoroRuntime()) {
       void this.#kokoroWorker.ensureReady().catch(() => {});
+    }
+    const agyBinName = basename(agyExecutable(this.#env) || "");
+    if (agyBinName && !agyBinName.includes("mock-agy")) {
+      void this.#warmAgySession({ sessionId, modelKey }).catch(() => {});
     }
     const [catalog] = await Promise.all([
       Promise.race([
@@ -1372,14 +1475,15 @@ export class VoiceCallService {
     return existsSync(resolve(home, ".cache", "huggingface", "hub", "models--mlx-community--Kokoro-82M-bf16", "snapshots"));
   }
 
-  #synthesizeViaKokoroWorker({ text = "", voice = "zf_xiaoxiao", speed = 1.06 } = {}) {
+  #synthesizeViaKokoroWorker({ text = "", voice = "zf_xiaoxiao", speed = 1.06, timeoutMs = 20_000, resetOnTimeout = true } = {}) {
     return this.#kokoroWorker.request(
       { text, voice, speed },
       {
         idPrefix: "kokoro-",
-        timeoutMs: 20_000,
+        timeoutMs,
         timeoutMessage: "Kokoro 合成超时",
         errorMessage: "Kokoro 合成失败",
+        resetOnTimeout,
       },
     );
   }
@@ -1521,8 +1625,8 @@ export class VoiceCallService {
         if (timedOutOrAborted) {
           void client.cancel(sessionId).catch(() => {});
           client.abortSessionPrompt(sessionId, err?.message || "Hydrogen 会话超时或已取消");
-          if (callId) this.#calls.delete(callId);
         }
+        if (callId) this.#calls.delete(callId);
         throw err;
       } finally {
         clearTimeout(timer);

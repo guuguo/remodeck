@@ -1,8 +1,11 @@
 const RATE_LIMIT_RE = /(?:^|\b)(?:429|rate[_\s-]?limit|usage[_\s-]?limit|too many requests|quota|overloaded|credit balance)(?:\b|$)|限额|额度|限流|频控/i;
-const AUTH_ERROR_RE = /(?:^|\b)(?:401|403|unauthorized|forbidden|invalid[_\s-]?api[_\s-]?key|authentication|auth[_\s-]?error|not logged in|login required|token expired|invalid token)(?:\b|$)|鉴权|未登录|密钥无效|认证失败/i;
+const AUTH_ERROR_RE = /(?:^|\b)(?:401|403|unauthorized|forbidden|invalid[_\s-]?api[_\s-]?key|authentication|auth[_\s-]?error|not logged in|login required|token expired|invalid token|access token could not be refreshed|refresh token\b[^.\n]*(?:revoked|expired|invalid)|log out and sign in again|re-?authenticate|session expired)(?:\b|$)|鉴权|未登录|密钥无效|认证失败/i;
+const BILLING_ERROR_RE = /(?:payment is past due|can't use your [^\n]*subscription|subscription\b[^.\n]*(?:expired|past due|inactive|suspended)|pay or renew|billing\b[^.\n]*(?:past due|required|suspended))/i;
 const NETWORK_ERROR_RE = /(?:^|\b)(?:502|503|504|timeout|timed[_\s-]?out|econnrefused|enotfound|ehostunreach|enetunreach|econnreset|socket hang up|bad gateway|fetch failed)(?:\b|$)|线路|连接失败|无法连接|网络|超时/i;
 const NOT_INSTALLED_RE = /(?:^|\b)(?:enoent|command not found|not installed)(?:\b|$)|未安装|找不到命令/i;
 const CODEX_OFFICIAL_CLIENT_ONLY_RE = /only allows codex official clients/i;
+const NON_ACCOUNT_TURN_ERROR_RE = /(?:flagged for possible cybersecurity risk|content was flagged|try rephrasing your request|apply for Daybreak access|content[_\s-]?policy|usage[_\s-]?policy|safety[_\s-]?filter|content[_\s-]?filter|policy[_\s-]?violation|violat(?:es|ed|ing)\s+(?:our\s+)?(?:usage|content|safety)\s+polic|context[_\s-]?length[_\s-]?exceeded|maximum context length|prompt is too long|input is too long|request too large|too many tokens|wait for background work ran out)/i;
+const TRANSIENT_UNAVAILABLE_TTL_SEC = 300;
 
 export function isCodexOfficialClientError(errorOrMessage) {
   if (!errorOrMessage) return false;
@@ -43,9 +46,15 @@ export function extractErrorMessage(errorOrMessage) {
   return String(candidates[0] || "").trim();
 }
 
-export function classifyProfileError(errorOrMessage, { now = Date.now(), cooldownSeconds = 1800 } = {}) {
+export function classifyProfileError(
+  errorOrMessage,
+  { now = Date.now(), cooldownSeconds = 1800, networkCooldownSeconds = TRANSIENT_UNAVAILABLE_TTL_SEC } = {},
+) {
   const detail = extractErrorMessage(errorOrMessage);
   const nowSec = Math.floor(now / 1000);
+  if (isIgnorableTurnError(errorOrMessage)) {
+    return { status: "unknown", reasonCode: "", shortReason: "", detail: "", cooldownUntil: 0 };
+  }
   if (RATE_LIMIT_RE.test(detail)) {
     return {
       status: "cooldown",
@@ -82,13 +91,22 @@ export function classifyProfileError(errorOrMessage, { now = Date.now(), cooldow
       cooldownUntil: 0,
     };
   }
+  if (BILLING_ERROR_RE.test(detail)) {
+    return {
+      status: "unavailable",
+      reasonCode: "billing",
+      shortReason: "订阅异常",
+      detail,
+      cooldownUntil: 0,
+    };
+  }
   if (NETWORK_ERROR_RE.test(detail)) {
     return {
       status: "unavailable",
       reasonCode: "network",
       shortReason: "线路不通",
       detail,
-      cooldownUntil: 0,
+      cooldownUntil: nowSec + Math.max(60, Number(networkCooldownSeconds) || TRANSIENT_UNAVAILABLE_TTL_SEC),
     };
   }
   if (NOT_INSTALLED_RE.test(detail)) {
@@ -114,6 +132,7 @@ export function normalizeProfileHealth(rawMeta = {}, { installed = true, now = D
   const nowSec = Math.floor(now / 1000);
   const disabled = Boolean(meta.disabled);
   const alias = String(meta.alias || "").trim();
+  const note = String(meta.note || "").trim();
   const autoAliasSignature = String(meta.autoAliasSignature || "").trim();
   const autoAliasSource = String(meta.autoAliasSource || "").trim();
   const codexExecMode = Boolean(meta.codexExecMode);
@@ -132,6 +151,7 @@ export function normalizeProfileHealth(rawMeta = {}, { installed = true, now = D
       cooldownUntil: 0,
       disabled,
       alias,
+      note,
       codexExecMode,
       codexExecSuggested,
       ...(autoAliasSignature ? { autoAliasSignature } : {}),
@@ -144,12 +164,13 @@ export function normalizeProfileHealth(rawMeta = {}, { installed = true, now = D
   let shortReason = String(meta.shortReason || "");
   let detail = String(meta.detail || "");
   let cooldownUntil = Number(meta.cooldownUntil) || 0;
+  const checkedAt = Number(meta.checkedAt) || 0;
 
   if (!["healthy", "unknown", "cooldown", "unavailable"].includes(status)) {
     status = "unknown";
   }
 
-  // 历史曾因会话并发占用锁（如 already has an active writer）误标成实例不可用时，自动清洗恢复为 unknown。
+  // 历史曾因会话并发占用锁、单轮内容拦截或单轮等待超时误标成实例不可用时，自动清洗恢复为 unknown。
   if (status === "unavailable" && detail && isIgnorableTurnError({ message: detail })) {
     status = "unknown";
     reasonCode = "";
@@ -158,7 +179,39 @@ export function normalizeProfileHealth(rawMeta = {}, { installed = true, now = D
     cooldownUntil = 0;
   }
 
+  // 对历史上归入通用 error 的持久化鉴权/订阅异常做精细归类，避免被当作瞬态错误自动清除。
+  if (status === "unavailable" && reasonCode === "error" && detail) {
+    if (AUTH_ERROR_RE.test(detail)) {
+      reasonCode = "auth";
+      shortReason = /CLI未登录/.test(detail) ? "CLI未登录" : "鉴权失效";
+    } else if (BILLING_ERROR_RE.test(detail)) {
+      reasonCode = "billing";
+      shortReason = "订阅异常";
+    } else if (isCodexOfficialClientError(detail)) {
+      reasonCode = "official_client_only";
+      shortReason = "仅限官方CLI";
+    } else if (NOT_INSTALLED_RE.test(detail)) {
+      reasonCode = "not_installed";
+      shortReason = "未安装";
+    }
+  }
+
   if (status === "cooldown" && cooldownUntil > 0 && nowSec >= cooldownUntil) {
+    status = "unknown";
+    reasonCode = "";
+    shortReason = "";
+    detail = "";
+    cooldownUntil = 0;
+  }
+
+  if (
+    status === "unavailable"
+    && (reasonCode === "network" || reasonCode === "error")
+    && (
+      (cooldownUntil > 0 && nowSec >= cooldownUntil)
+      || (cooldownUntil === 0 && checkedAt > 0 && (nowSec - checkedAt) >= TRANSIENT_UNAVAILABLE_TTL_SEC)
+    )
+  ) {
     status = "unknown";
     reasonCode = "";
     shortReason = "";
@@ -172,10 +225,11 @@ export function normalizeProfileHealth(rawMeta = {}, { installed = true, now = D
     shortReason,
     detail,
     latencyMs: Number.isFinite(Number(meta.latencyMs)) && Number(meta.latencyMs) >= 0 ? Math.round(Number(meta.latencyMs)) : null,
-    checkedAt: Number(meta.checkedAt) || 0,
+    checkedAt,
     cooldownUntil,
     disabled,
     alias,
+    note,
     codexExecMode,
     codexExecSuggested: Object.hasOwn(meta, "codexExecSuggested")
       ? Boolean(meta.codexExecSuggested)
@@ -226,5 +280,7 @@ export function isIgnorableTurnError(error) {
     return true;
   }
   const msg = extractErrorMessage(error);
+  if (/ACP 请求超时 \(session\/prompt\)/.test(msg)) return true;
+  if (NON_ACCOUNT_TURN_ERROR_RE.test(msg)) return true;
   return /(?:interrupted|aborted|cancelled|canceled|已中断|already has an active writer|\bactive writer\b|thread is busy|正在运行|已被.*占用|被本地客户端占用)/i.test(msg);
 }

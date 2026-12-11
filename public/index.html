@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="ac-ui-version" content="20261207a" />
+  <meta name="ac-ui-version" content="20261210wave2j" />
   <title>RemoDeck · 多智能体远程控制台</title>
   <link rel="icon" href="./favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
@@ -22,13 +22,13 @@
       } catch {}
     })();
   </script>
-  <link rel="stylesheet" href="./app.css?v=20261207a" />
-  <link rel="stylesheet" href="./project-workspace.css?v=20261207a" />
-  <link rel="stylesheet" href="./tycoon-assistant.css?v=20261204a" />
-  <link rel="stylesheet" href="./sprite-assistant.css?v=20261204a" />
-  <link rel="stylesheet" href="./vendor/xterm.css?v=20261204a" />
-  <link rel="stylesheet" href="./terminal-drawer.css?v=20261204a" />
-  <link rel="stylesheet" href="./iq-bench.css?v=20261204a" />
+  <link rel="stylesheet" href="./app.css?v=20261210wave2j" />
+  <link rel="stylesheet" href="./project-workspace.css?v=20261210wave2j" />
+  <link rel="stylesheet" href="./tycoon-assistant.css?v=20261210wave2j" />
+  <link rel="stylesheet" href="./sprite-assistant.css?v=20261210wave2j" />
+  <link rel="stylesheet" href="./vendor/xterm.css?v=20261210wave2j" />
+  <link rel="stylesheet" href="./terminal-drawer.css?v=20261210wave2j" />
+  <link rel="stylesheet" href="./iq-bench.css?v=20261210wave2j" />
 </head>
 <body>
   <div id="appShell" class="app-shell">
@@ -39,16 +39,19 @@
         <div class="brand-row">
           <button
             type="button"
-            id="themeToggleBtn"
-            class="brand-title brand-theme-toggle"
-            title="主题：跟随系统（点击切换日间 / 深色模式，右键恢复跟随系统）"
-            aria-label="切换日间与深色模式"
+            id="brandHomeBtn"
+            class="brand-title"
+            title="首页"
+            aria-label="首页"
           >
             <span class="brand-dot" id="sseStatusDot" title="实时连接状态"></span>
             <strong>RemoDeck</strong>
-            <span id="themeToggleIcon" class="brand-theme-icon" data-icon="monitor" data-icon-size="12" aria-hidden="true"></span>
           </button>
           <div class="brand-row-meta">
+            <button type="button" id="commandPaletteBtn" class="brand-cmd-btn" aria-label="命令面板" title="命令面板 (⌘K)">
+              <svg class="brand-cmd-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.6"/><path d="m10.5 10.5 3.25 3.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              <kbd data-shortcut-hint>⌘K</kbd>
+            </button>
             <button
               type="button"
               id="sidebarAutomationsBtn"
@@ -62,7 +65,7 @@
           </div>
         </div>
         <div class="sidebar-actions">
-          <button type="button" id="newThreadBtn" class="btn-primary btn-sm sidebar-new-btn">+ 新建会话</button>
+          <button type="button" id="newThreadBtn" class="btn-primary btn-sm sidebar-new-btn">+ 新会话</button>
           <button type="button" id="sidebarTasksBtn" class="btn-secondary btn-xs sidebar-view-btn" title="树状任务：查看父子任务、规划锚点与多会话联动">
             <span class="btn-icon-glyph" data-icon="layers" data-icon-size="11" aria-hidden="true"></span>
             <span>任务</span>
@@ -113,16 +116,24 @@
 
       <div id="cliMaintenanceBanner" class="cli-maintenance-banner" hidden></div>
       <div id="threadWarnings" class="thread-warnings" hidden></div>
+      <div class="sidebar-project-entry"><span>项目</span><button type="button" data-add-project class="btn-secondary btn-xs">＋ 添加项目</button></div>
       <div id="threadList" class="thread-list"></div>
       <div id="sidebarBatchBar" class="batch-action-bar is-sidebar" hidden></div>
+      <button id="sidebarAccountStatus" type="button" data-open-engine-connect class="sidebar-account-status">账号状态</button>
       <div id="sidebarFooterBar" class="sidebar-footer-bar">
-        <button type="button" id="sidebarUpdateBtn" class="sidebar-update-btn" title="查看版本状态与一键更新">
-          <span id="sidebarUpdateDot" class="update-indicator-dot" aria-hidden="true"></span>
-          <span class="btn-icon-glyph" data-icon="refresh" data-icon-size="12" aria-hidden="true"></span>
-          <span id="sidebarUpdateVersion" class="sidebar-update-version">v0.1.0</span>
-          <span id="sidebarUpdateBadge" class="sidebar-update-badge" hidden>有更新</span>
+        <div class="sidebar-footer-left">
+          <button type="button" id="sidebarUpdateBtn" class="sidebar-update-btn" title="查看版本状态与一键更新">
+            <span id="sidebarUpdateDot" class="update-indicator-dot" aria-hidden="true"></span>
+            <span class="btn-icon-glyph" data-icon="refresh" data-icon-size="12" aria-hidden="true"></span>
+            <span id="sidebarUpdateVersion" class="sidebar-update-version">v0.1.0</span>
+            <span id="sidebarUpdateBadge" class="sidebar-update-badge" hidden>有更新</span>
+          </button>
+          <span id="sidebarAutoUpdateTag" class="sidebar-auto-tag" hidden title="已开启闲时自动更新">自动更新</span>
+        </div>
+        <button type="button" id="sidebarSettingsBtn" class="sidebar-settings-btn" title="打开设置（常规、引擎策略、记忆与桥接）" aria-label="设置">
+          <span class="btn-icon-glyph" data-icon="settings" data-icon-size="13" aria-hidden="true"></span>
+          <span>设置</span>
         </button>
-        <span id="sidebarAutoUpdateTag" class="sidebar-auto-tag" hidden title="已开启闲时自动更新">自动更新</span>
       </div>
     </aside>
 
@@ -231,21 +242,12 @@
                 <button type="button" id="openIqBenchMenuBtn" class="btn-secondary btn-sm" title="用经典 SVG 动画题横评各 Agent 与模型智商">SVG 测智实验室</button>
                 <button type="button" id="openUsageModalBtn" class="btn-secondary btn-sm" title="查看本机操作埋点统计，或一键让 Agent 分析使用习惯与界面精简建议">使用习惯分析</button>
                 <button type="button" id="switchNetworkLinkBtn" class="btn-secondary btn-sm" hidden title="在局域网直连与公网中继间切换">切到局域网直连</button>
-                <button type="button" id="openEngineConnectBtn" class="btn-secondary btn-sm" title="一键安装 CLI 或应用内登录 Codex / Claude / Antigravity">连接 AI 引擎</button>
+                <button type="button" id="openEngineConnectBtn" class="btn-secondary btn-sm" title="一键安装 CLI 或应用内登录 Codex / Claude / Antigravity">连接智能体</button>
+                <button type="button" id="openSettingsModalBtn" class="btn-secondary btn-sm" title="管理常规、引擎策略、共享记忆与桥接扩展设置">设置</button>
                 <button type="button" id="openUpdateModalBtn" class="btn-secondary btn-sm topbar-update-menu-btn" title="检查版本更新与设置自动更新">
                   <span>版本与更新</span>
                   <span id="topbarMenuUpdateBadge" class="menu-update-badge" hidden>新</span>
                 </button>
-                <label class="locale-select-row" for="localeSelect">
-                  <span>语言 / Language</span>
-                  <select id="localeSelect" class="locale-select" aria-label="Language">
-                    <option value="en">English</option>
-                    <option value="zh-CN">简体中文</option>
-                    <option value="zh-TW">繁體中文</option>
-                    <option value="ja">日本語</option>
-                    <option value="ko">한국어</option>
-                  </select>
-                </label>
               </div>
             </div>
           </div>
@@ -289,6 +291,7 @@
         <div id="projectBoard" class="project-board" hidden></div>
 
         <div id="turnList" class="turn-list"></div>
+        <div id="inlineRepairDock" class="inline-repair-dock" hidden></div>
         <div id="streamingTurn" class="turn-block streaming-turn" hidden></div>
       </section>
 
@@ -367,7 +370,7 @@
               </button>
               <div id="composerConfigPopover" class="composer-config-popover">
                 <div class="composer-config-head mobile-only">
-                  <span>对话参数与实例健康</span>
+                  <span>对话参数与账号健康</span>
                   <button type="button" id="composerConfigCloseBtn" class="icon-btn" aria-label="收起参数面板"><span class="btn-icon-glyph" data-icon="close" data-icon-size="14" aria-hidden="true"></span></button>
                 </div>
                 <div class="composer-controls">
@@ -376,8 +379,8 @@
                     <select id="composerProviderSelect" class="ctrl-select" aria-label="智能体" title="选择智能体"></select>
                   </div>
                   <div class="cfg-field cfg-field-profile" id="composerProfileField">
-                    <span class="cfg-field-label mobile-only">实例配置</span>
-                    <select id="composerProfileSelect" class="ctrl-select" aria-label="实例" title="选择实例配置"></select>
+                    <span class="cfg-field-label mobile-only">账号配置</span>
+                    <select id="composerProfileSelect" class="ctrl-select" aria-label="账号" title="选择账号配置"></select>
                     <div id="composerProfilePills" class="profile-pills-strip"></div>
                   </div>
                   <div class="cfg-field">
@@ -394,7 +397,7 @@
                       <option value="turbo" selected>Turbo（自动批准）</option>
                       <option value="workspace">工作区读写</option>
                       <option value="full">自动安全命令 (Auto)</option>
-                      <option value="safe">只读 / 询问</option>
+                      <option value="safe">先问我</option>
                       <option value="plan">仅规划 (Plan)</option>
                     </select>
                   </div>
@@ -437,11 +440,11 @@
     </main>
   </div>
 
-  <dialog id="newThreadModal" class="modal-dialog">
-    <form id="newThreadForm" method="dialog" class="modal-card">
+  <div id="newThreadLegacyFields" hidden inert>
+    <div class="modal-card">
       <div class="modal-head">
-        <h3 id="newModalTitle">新建远程会话</h3>
-        <button type="button" class="icon-btn" data-close-modal="newThreadModal" aria-label="关闭"><span class="btn-icon-glyph" data-icon="close" data-icon-size="14" aria-hidden="true"></span></button>
+        <h3 id="newModalTitle">新会话</h3>
+        <button type="button" class="icon-btn" data-legacy-close aria-label="关闭"><span class="btn-icon-glyph" data-icon="close" data-icon-size="14" aria-hidden="true"></span></button>
       </div>
       <div class="modal-body">
         <div class="field field-provider-picker">
@@ -451,10 +454,10 @@
         </div>
         <div class="field field-profile-picker">
           <div class="field-label-row">
-            <span>实例配置</span>
+            <span>账号配置</span>
             <div class="field-label-actions">
-              <button type="button" id="newModalAddProfileBtn" class="btn-probe-inline" title="创建或管理独立多开实例"><span class="btn-icon-glyph" data-icon="plus" data-icon-size="11" aria-hidden="true"></span><span>多开实例</span></button>
-              <button type="button" id="newModalProbeProfilesBtn" class="btn-probe-inline" title="手动测通当前智能体的全部实例"><span class="btn-icon-glyph" data-icon="bolt" data-icon-size="11" aria-hidden="true"></span><span>测通</span></button>
+              <button type="button" id="newModalAddProfileBtn" class="btn-probe-inline" title="添加或管理账号"><span class="btn-icon-glyph" data-icon="plus" data-icon-size="11" aria-hidden="true"></span><span>管理账号</span></button>
+              <button type="button" id="newModalProbeProfilesBtn" class="btn-probe-inline" title="手动测通当前智能体的全部账号"><span class="btn-icon-glyph" data-icon="bolt" data-icon-size="11" aria-hidden="true"></span><span>测通</span></button>
             </div>
           </div>
           <select id="newProfileSelect"></select>
@@ -465,17 +468,17 @@
           <select id="newModelSelect"></select>
         </label>
         <label class="field">
-          <span>工作目录（CWD）</span>
+          <span>工作目录</span>
           <input id="newCwdInput" type="text" list="recentCwdsList" placeholder="/path/to/project" />
           <datalist id="recentCwdsList"></datalist>
         </label>
         <label class="field">
           <span>权限模式</span>
           <select id="newPermissionSelect">
-            <option value="turbo" selected>Turbo（自动批准全权限）</option>
+            <option value="turbo">Turbo · 全自动·不询问</option>
             <option value="workspace">工作区读写（命令询问）</option>
             <option value="full">自动安全命令 (Auto)</option>
-            <option value="safe">只读 / 每次询问</option>
+            <option value="safe" selected>先问我</option>
             <option value="plan">仅规划 (Plan)</option>
           </select>
         </label>
@@ -484,17 +487,17 @@
           <span>启用 /goal 自动推进模式</span>
         </label>
         <label class="field">
-          <span>首条任务指令（可选）</span>
-          <textarea id="newPromptInput" rows="3" placeholder="输入你想让智能体立即开始的任务…"></textarea>
+          <span>首条任务指令</span>
+          <textarea id="newPromptInput" rows="3" required placeholder="输入你想让智能体立即开始的任务…"></textarea>
         </label>
         <div id="newThreadError" class="composer-status is-error" role="alert" hidden></div>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn-secondary" data-close-modal="newThreadModal">取消</button>
-        <button type="submit" id="createThreadSubmitBtn" class="btn-primary">创建会话</button>
+        <button type="button" class="btn-secondary" data-legacy-close>取消</button>
+        <button type="submit" id="createThreadSubmitBtn" class="btn-primary" disabled>发送</button>
       </div>
-    </form>
-  </dialog>
+    </div>
+  </div>
 
   <dialog id="continueThreadModal" class="modal-dialog">
     <form id="continueThreadForm" method="dialog" class="modal-card">
@@ -505,7 +508,7 @@
       <div class="modal-body">
         <p id="continueThreadSource"></p>
         <p>携带近期对话上下文和原项目目录，原会话保持不动。创建后输入指令继续。</p>
-        <div class="field"><span>Agent · 账号实例</span><select id="continueAgentSelect" aria-label="Agent · 账号实例" required></select></div>
+        <div class="field"><span>Agent · 账号</span><select id="continueAgentSelect" aria-label="Agent · 账号" required></select></div>
         <div class="field"><span>模型</span><select id="continueModelSelect" aria-label="模型"></select></div>
         <div class="field"><span>思考强度</span><select id="continueEffortSelect" aria-label="思考强度"></select></div>
         <div id="continueThreadError" class="composer-status is-error" role="alert" hidden></div>
@@ -788,85 +791,17 @@
                 </span>
               </label>
               <label class="update-toggle-row">
-                <input id="agentAutoTitleToggle" type="checkbox" checked />
-                <span class="update-toggle-copy">
-                  <strong>允许 AI 会话主动同步标题</strong>
-                  <small>在确定主题时自动同步简短中文标题，关闭后保留原标题</small>
-                </span>
-              </label>
-              <label class="update-toggle-row">
                 <input id="autoUpdateCliToggle" type="checkbox" checked />
                 <span class="update-toggle-copy">
-                  <strong>闲时自动更新已接入的 CLI</strong>
-                  <small>每 6 小时检查 Codex / Claude / Grok / Qoder 及已发现 ACP CLI 最新版，空闲时自动升级</small>
-                </span>
-              </label>
-              <div class="update-toggle-row">
-                <input id="agyAutoCompactToggle" type="checkbox" checked />
-                <span class="update-toggle-copy">
-                  <label for="agyAutoCompactToggle" class="update-toggle-label">
-                    <strong>AGY 发送前自动压缩上下文</strong>
-                    <small>上下文较上次压缩增长超过阈值时，先执行 /compact 再发送消息，节省周额度</small>
-                  </label>
-                  <select id="agyAutoCompactTokensSelect" class="update-inline-select" aria-label="AGY 自动压缩阈值">
-                    <option value="40000">40K</option>
-                    <option value="60000" selected>60K</option>
-                    <option value="90000">90K</option>
-                    <option value="120000">120K</option>
-                    <option value="200000">200K</option>
-                    <option value="300000">300K</option>
-                    <option value="500000">500K</option>
-                    <option value="700000">700K</option>
-                    <option value="900000">900K</option>
-                  </select>
-                </span>
-              </div>
-              <label class="update-toggle-row">
-                <input id="agyAutoRetryAuth401Toggle" type="checkbox" checked />
-                <span class="update-toggle-copy">
-                  <strong>AGY 遇到瞬时 401 自动续发一次继续</strong>
-                  <small>每小时 OAuth 令牌刷新间隙触发 401 中断时，延迟 2.5 秒自动补发一次「继续」（单轮最多 1 次）</small>
-                </span>
-              </label>
-              <label class="update-toggle-row">
-                <input id="sharedMemoryToggle" type="checkbox" checked />
-                <span class="update-toggle-copy">
-                  <strong>启用内置共享记忆与任务投影</strong>
-                  <small>自动注入项目记忆指针，并将树状任务单向投影到记忆库（默认使用数据目录下的 memory 文件夹）</small>
+                  <strong>闲时自动更新已登录账号的 CLI</strong>
+                  <small>仅针对已登录账号的 CLI，每 6 小时检查新版并在空闲时自动升级（未登录账号不会自动下载或更新）</small>
                 </span>
               </label>
             </section>
-            <section class="tunnel-card update-settings-card memory-skill-settings-card">
-              <div class="tunnel-card-head">
-                <strong class="tunnel-card-title">共享记忆库目录与三端技能同步</strong>
-              </div>
-              <label class="field">
-                <span>自定义记忆库目录（支持 Obsidian Vault，留空则使用内置默认）</span>
-                <div class="memory-vault-row">
-                  <input id="memoryVaultPathInput" type="text" placeholder="留空使用内置默认记忆目录" />
-                  <button type="button" id="saveMemoryConfigBtn" class="btn-secondary btn-xs">保存路径</button>
-                  <button type="button" id="resetMemoryVaultBtn" class="btn-secondary btn-xs">恢复默认</button>
-                </div>
-                <small id="memoryVaultEffectiveHint" class="task-muted"></small>
-              </label>
-              <label class="update-toggle-row">
-                <input id="memoryWeeklyCompactToggle" type="checkbox" />
-                <span class="update-toggle-copy">
-                  <strong>开启每周自动记忆整理与遗忘（默认关闭）</strong>
-                  <small>每周自动清理过期动态事实与旧任务投影，并对超标项目卡做保守合并瘦身；每次改写前自动快照，支持回滚</small>
-                </span>
-              </label>
-              <div class="skill-sync-box">
-                <div class="skill-sync-head">
-                  <span>内置跨端技能同步（Claude / Codex / Antigravity）</span>
-                  <div class="skill-sync-actions">
-                    <button type="button" id="installSkillSyncBtn" class="btn-primary btn-xs">一键同步全部技能</button>
-                    <button type="button" id="uninstallSkillSyncBtn" class="btn-secondary btn-xs">卸载托管技能</button>
-                  </div>
-                </div>
-                <div id="skillSyncTargets" class="skill-sync-targets"></div>
-              </div>
-            </section>
+            <div class="settings-redirect-bar">
+              <span>会话标题、引擎策略、共享记忆、桌面操控与桥接配置已整合至「设置」</span>
+              <button type="button" id="updateGoToSettingsBtn" class="btn-secondary btn-xs">打开设置</button>
+            </div>
           </div>
 
           <div class="update-tab-panel" data-update-panel="cli" role="tabpanel" hidden>
@@ -973,7 +908,7 @@
                 </select>
               </label>
               <label class="field">
-                <span>实例配置</span>
+                <span>账号配置</span>
                 <select id="autoProfileSelect"></select>
               </label>
             </div>
@@ -1037,23 +972,30 @@
     <div id="iqBenchRoot" class="modal-card iq-bench-shell"></div>
   </dialog>
 
-  <dialog id="instanceManagerModal" class="modal-dialog instance-manager-modal" aria-label="多开实例管理">
+  <dialog id="instanceManagerModal" class="modal-dialog instance-manager-modal" aria-label="智能体与账号">
     <div class="modal-card instance-manager-modal-card">
       <div class="modal-head">
-        <h3>多开实例管理</h3>
+        <h3>智能体与账号</h3>
         <button type="button" id="closeInstanceManagerBtn" class="icon-btn" data-close-modal="instanceManagerModal" aria-label="关闭"><span class="btn-icon-glyph" data-icon="close" data-icon-size="14" aria-hidden="true"></span></button>
       </div>
       <div class="modal-body instance-manager-modal-body">
-        <p class="instance-mgr-intro">每个实例使用独立隔离目录保存登录态；首次登录授权后即可关闭外部窗口，平时由 RemoDeck 在后台直接接管控制。</p>
+        <p id="instManagerIntro" class="instance-mgr-intro">每个账号使用独立隔离目录保存登录态；首次登录授权后即可关闭外部窗口，平时由 RemoDeck 在后台直接接管控制。</p>
         <div id="instProviderTabs" class="inst-provider-tabs" role="tablist" aria-label="选择智能体">
-          <button type="button" class="inst-provider-tab is-active" data-inst-provider="codex">Codex</button>
+          <button type="button" class="inst-provider-tab is-active" data-inst-provider="codex">Codex（支持 API）</button>
           <button type="button" class="inst-provider-tab" data-inst-provider="claude">Claude Code（支持 API）</button>
         </div>
+        <div id="instLocalSummary" class="inst-local-summary" hidden></div>
+        <p id="instProbeStatus" class="inst-claude-api-status inst-probe-status" role="status" aria-live="polite" hidden></p>
+        <div id="instanceManagerList" class="instance-mgr-list">
+          <div class="empty-state">正在加载账号列表…</div>
+        </div>
+        <div id="instLoginGuide" class="inst-login-guide" hidden></div>
         <form id="instanceCreateForm" class="tunnel-card instance-create-form">
-          <div class="instance-create-grid">
+          <fieldset class="account-methods"><legend>添加新账号</legend><label><input type="radio" name="accountMethod" value="oauth" checked /><span id="instLoginMethodLabel">ChatGPT 账号</span></label><label><input type="radio" name="accountMethod" value="api" />API Key · 中转站</label><label id="instImportMethod"><input type="radio" name="accountMethod" value="import" />导入 auth.json</label></fieldset>
+          <div class="instance-create-grid" hidden>
             <label class="field">
-              <span>实例名称</span>
-              <input id="instNameInput" type="text" maxlength="40" placeholder="例如：Codex 备用号 / 工作号" required />
+              <span>账号名称</span>
+              <input id="instNameInput" type="text" maxlength="40" placeholder="名称（可选）" />
             </label>
             <label class="field">
               <span>独立目录（可选）</span>
@@ -1061,13 +1003,14 @@
             </label>
           </div>
           <div class="instance-create-actions">
-            <button type="submit" id="instCreateAndLoginBtn" class="btn-primary btn-sm">创建并去登录</button>
-            <button type="button" id="instCreateOnlyBtn" class="btn-secondary btn-sm">仅创建</button>
+            <button type="submit" id="instCreateAndLoginBtn" class="btn-primary btn-sm">继续</button>
+            <button type="button" hidden id="instCreateWithApiBtn" class="btn-secondary btn-sm is-primary-outline">创建并配置 API</button>
+            <button type="button" hidden id="instCreateOnlyBtn" class="btn-secondary btn-sm">仅创建</button>
           </div>
         </form>
         <form id="instTokenImportForm" class="tunnel-card" hidden>
           <p id="instTokenImportTitle"></p>
-          <p class="instance-mgr-intro">选择 auth.json 或粘贴包含凭证 JSON 的内容，支持说明文字、代码块和包装 JSON。自动识别 id_token、access_token、refresh_token；替换前会把原始登录凭证保存到该实例的收集箱，可随时恢复。</p>
+          <p class="instance-mgr-intro">选择完整 auth.json 登录文件；替换前自动备份，可在「凭证备份」中恢复。</p>
           <label class="field">
             <span>凭证文件</span>
             <input id="instTokenFileInput" type="file" accept=".json,.txt,application/json,text/plain" />
@@ -1076,6 +1019,10 @@
             <span>凭证内容（自动识别）</span>
             <textarea id="instTokenJsonInput" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea>
           </label>
+          <div id="instImportEndpointChoice" hidden><label class="field"><span>账号类型</span><select id="instImportProviderMode"><option value="">请选择</option><option value="official">官方 Key</option><option value="custom">中转站</option></select></label><label class="field"><span>接口地址</span><input id="instImportBaseUrl" type="text" placeholder="https://relay.example.com/v1" /></label></div>
+          <div id="instImportModeChoice" hidden><label class="field"><span>凭证类型</span><select id="instImportMode"><option value="">请选择</option><option value="oauth">OAuth</option><option value="api_key">API Key</option></select></label></div>
+          <div id="instImportDuplicateChoice" hidden><p>同账号凭证已存在，推荐重新登录，也可确认替换或仍导入</p><button type="button" data-import-relogin>重新登录</button><button type="button" data-import-continue>替换 / 仍导入</button></div>
+          <button id="instImportKeyringFix" type="button" data-fix-keyring hidden>一键修复</button>
           <p id="instTokenImportStatus" role="status"></p>
           <div class="instance-create-actions">
             <button type="submit" id="instTokenImportBtn" class="btn-primary btn-sm">导入凭证</button>
@@ -1087,42 +1034,48 @@
           <p class="instance-mgr-intro">这里保留导入或恢复前的原始登录凭证。恢复前也会保存当前凭证，列表仅显示账号与保存时间。</p>
           <div id="instAuthInboxList"></div>
           <p id="instAuthInboxStatus" role="status"></p>
-          <button type="button" id="instAuthInboxCloseBtn" class="btn-secondary btn-sm">关闭收集箱</button>
+          <button type="button" id="instAuthInboxCloseBtn" class="btn-secondary btn-sm">关闭凭证备份</button>
         </section>
         <form id="instClaudeApiForm" class="tunnel-card instance-create-form" hidden>
           <p id="instClaudeApiTitle"></p>
-          <p class="instance-mgr-intro">配置 Anthropic 官方 API Key，或填写 DeepSeek、Kimi、智谱 GLM、MiniMax、阿里云百炼、火山方舟、硅基流动等 Anthropic 兼容接口；仅写入该实例的原生 <code>settings.json</code>，接口响应与界面均不回显密钥。</p>
+          <p id="instApiConfigIntro" class="instance-mgr-intro">配置官方 API Key 或三方兼容接口；仅写入该账号的原生配置文件，接口响应与界面均不回显密钥。</p>
           <div class="instance-create-grid">
             <label class="field">
               <span>接口预设</span>
               <select id="instClaudeApiPreset"></select>
             </label>
             <label class="field">
-              <span>Base URL（Anthropic 官方留空即可）</span>
-              <input id="instClaudeApiBaseUrl" type="url" autocomplete="off" spellcheck="false" placeholder="例如 https://api.deepseek.com/anthropic" />
+              <span id="instApiBaseUrlLabel">Base URL（官方 API 留空即可）</span>
+              <input id="instClaudeApiBaseUrl" type="text" autocomplete="off" spellcheck="false" placeholder="例如 https://api.deepseek.com/anthropic" />
             </label>
             <label class="field">
               <span>API Key</span>
-              <input id="instClaudeApiKey" type="password" autocomplete="off" placeholder="输入 API Key (sk-...)" />
+              <input id="instClaudeApiKey" type="password" autocomplete="off" placeholder="API Key" />
             </label>
             <label class="field">
               <span>默认模型 ID（可选）</span>
-              <input id="instClaudeApiModel" type="text" autocomplete="off" spellcheck="false" placeholder="例如 deepseek-chat / glm-4.7 / kimi-k2.5" />
+              <input id="instClaudeApiModel" type="text" list="instApiModels" autocomplete="off" spellcheck="false" placeholder="例如 deepseek-chat / glm-4.7 / kimi-k2.5" />
             </label>
+            <details class="inst-api-advanced"><summary>高级设置</summary>
+            <label id="instApiWireField" class="field" hidden>
+              <span>协议</span>
+              <select id="instCodexWireApi">
+                <option value="responses">Responses API（responses · Codex/OpenAI 中转推荐）</option>
+                <option value="chat">Chat Completions（chat · 通用 OpenAI 兼容网关）</option>
+              </select>
+            </label>
+            </details>
           </div>
+          <button type="button" id="instApiGetModelsBtn" class="btn-secondary btn-xs">获取模型</button><datalist id="instApiModels"></datalist>
           <p id="instClaudeApiPresetHint" class="inst-claude-api-hint"></p>
           <p id="instClaudeApiStatus" class="inst-claude-api-status" role="status"></p>
           <div class="instance-create-actions">
-            <button type="submit" id="instClaudeApiSaveProbeBtn" class="btn-primary btn-sm">保存并测通</button>
-            <button type="button" id="instClaudeApiSaveOnlyBtn" class="btn-secondary btn-sm">仅保存</button>
+            <button type="submit" id="instClaudeApiSaveProbeBtn" class="btn-primary btn-sm">测试并保存（会发送 1 条极短请求）</button>
+            <button type="button" id="instClaudeApiSaveOnlyBtn" class="btn-secondary btn-sm" hidden>仅保存</button>
             <button type="button" id="instClaudeApiClearBtn" class="btn-secondary btn-sm is-danger-outline" hidden>清除 API 配置</button>
             <button type="button" id="instClaudeApiCancelBtn" class="btn-secondary btn-sm">取消</button>
           </div>
         </form>
-        <div id="instLoginGuide" class="inst-login-guide" hidden></div>
-        <div id="instanceManagerList" class="instance-mgr-list">
-          <div class="empty-state">正在加载实例列表…</div>
-        </div>
       </div>
     </div>
   </dialog>
@@ -1153,15 +1106,43 @@
     <div id="newThreadCwdList" class="cwd-picker-list" role="listbox" aria-label="工作目录列表"></div>
   </div>
 
-  <dialog id="engineConnectModal" class="modal-dialog" aria-label="连接与登录 AI 引擎">
+  <dialog id="composerContextModal" class="modal-dialog context-sheet">
+    <form id="composerContextForm" class="modal-card">
+      <div class="modal-head">
+        <h3>对话参数与账号健康</h3>
+        <button type="button" class="icon-btn" data-close-modal="composerContextModal" aria-label="关闭"><span class="btn-icon-glyph" data-icon="close" data-icon-size="14" aria-hidden="true"></span></button>
+      </div>
+      <div class="modal-body">
+        <div class="field"><span>智能体与账号</span><select id="contextAccountSelect" class="ctrl-select" aria-label="智能体与账号"></select></div>
+        <div class="field">
+          <div class="context-field-head"><span>项目</span><button type="button" data-add-project class="btn-secondary btn-xs">+ 添加项目</button></div>
+          <select id="contextProjectSelect" class="ctrl-select" aria-label="项目"></select>
+        </div>
+        <div class="field"><span>模型</span><select id="contextModelSelect" class="ctrl-select ctrl-model" aria-label="模型"></select></div>
+        <div class="field" id="contextEffortField" hidden><span>思考强度</span><select id="contextEffortSelect" class="ctrl-select ctrl-effort" aria-label="推理强度"></select></div>
+        <div class="field"><span>权限模式</span><select id="contextPermissionSelect" class="ctrl-select ctrl-permission" aria-label="权限模式"></select></div>
+      </div>
+      <div class="modal-foot"><button type="submit" class="btn-primary">应用</button></div>
+    </form>
+  </dialog>
+  <dialog id="addProjectModal" class="modal-dialog project-add-dialog">
+    <form id="projectRegisterForm" class="modal-card">
+      <div class="modal-head"><h3>添加项目</h3><button type="button" class="icon-btn" data-close-modal="addProjectModal" aria-label="关闭"><span class="btn-icon-glyph" data-icon="close" data-icon-size="14" aria-hidden="true"></span></button></div>
+      <div class="modal-body"><div id="projectDirectoryBrowser" class="project-directory-browser"></div><h4>最近用过</h4><div id="projectRecentPaths" class="project-recent-paths"></div>
+        <label class="field"><span>工作目录</span><input id="projectPathInput" type="text" autocomplete="off" placeholder="/Users/alice/projects/demo" /></label><p id="projectPathStatus" role="status"></p>
+      </div><div class="modal-foot"><button type="submit" id="projectRegisterBtn" class="btn-primary" disabled>添加项目</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="engineConnectModal" class="modal-dialog" aria-label="连接与登录智能体">
     <div class="modal-card engine-connect-modal-card">
       <div class="modal-head">
-        <h3>连接与登录 AI 引擎</h3>
+        <h3>连接与登录智能体</h3>
         <button type="button" class="icon-btn" data-close-modal="engineConnectModal" aria-label="关闭"><span class="btn-icon-glyph" data-icon="close" data-icon-size="14" aria-hidden="true"></span></button>
       </div>
       <div class="modal-body">
         <div class="engine-extra-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-          <p class="instance-mgr-intro" style="margin:0;">直接在 RemoDeck 内一键安装或自动识别本机 AI 引擎（支持 ACP CLI 与 custom-clis.json）；所有凭据仍仅保留在各工具原生目录中。</p>
+          <p class="instance-mgr-intro" style="margin:0;">直接在 RemoDeck 内一键安装或自动识别本机智能体（支持 ACP CLI 与 custom-clis.json）；所有凭据仍仅保留在各工具原生目录中。</p>
           <button type="button" id="rescanLocalClisBtn" class="btn-secondary btn-xs" style="flex-shrink:0;">重新扫描本机 CLI</button>
         </div>
         <div id="engineConnectStatus" class="composer-status" role="status" aria-live="polite" hidden></div>
@@ -1199,9 +1180,202 @@
     </div>
   </dialog>
 
-  <script src="./vendor/xterm.js?v=20261204a"></script>
-  <script src="./vendor/xterm-addon-fit.js?v=20261204a"></script>
-  <script type="module" src="./i18n.js?v=20261207a"></script>
-  <script type="module" src="./app.js?v=20261207a"></script>
+  <dialog id="commandPalette" class="modal-dialog command-palette" aria-label="命令面板">
+    <div class="modal-card"><input id="commandPaletteInput" type="search" placeholder="搜索命令、项目或会话" aria-label="搜索命令、项目或会话" autocomplete="off" /><div id="commandPaletteList" class="command-palette-list"></div></div>
+  </dialog>
+  <dialog id="settingsModal" class="modal-dialog settings-modal" aria-label="设置">
+    <div class="modal-card settings-modal-card">
+      <div class="modal-head">
+        <h3>设置</h3>
+        <button type="button" class="icon-btn" data-close-modal="settingsModal" aria-label="关闭"><span class="btn-icon-glyph" data-icon="close" data-icon-size="14" aria-hidden="true"></span></button>
+      </div>
+      <div class="modal-body settings-modal-body">
+        <div class="settings-modal-layout">
+          <nav class="settings-nav" role="tablist" aria-label="设置分类">
+            <button type="button" role="tab" class="settings-nav-btn is-active" data-settings-tab="general" aria-selected="true">
+              <span class="btn-icon-glyph" data-icon="settings" data-icon-size="14" aria-hidden="true"></span>
+              <span>常规与会话</span>
+            </button>
+            <button type="button" role="tab" class="settings-nav-btn" data-settings-tab="engine" aria-selected="false">
+              <span class="btn-icon-glyph" data-icon="bolt" data-icon-size="14" aria-hidden="true"></span>
+              <span>引擎策略</span>
+            </button>
+            <button type="button" role="tab" class="settings-nav-btn" data-settings-tab="memory" aria-selected="false">
+              <span class="btn-icon-glyph" data-icon="layers" data-icon-size="14" aria-hidden="true"></span>
+              <span>记忆与技能</span>
+            </button>
+            <button type="button" role="tab" class="settings-nav-btn" data-settings-tab="bridge" aria-selected="false">
+              <span class="btn-icon-glyph" data-icon="radio" data-icon-size="14" aria-hidden="true"></span>
+              <span>扩展与桥接</span>
+            </button>
+          </nav>
+          <div class="settings-panels">
+            <div class="settings-tab-panel" data-settings-panel="general" role="tabpanel">
+              <div class="settings-panel-head">
+                <h4>常规与会话</h4>
+                <p>管理界面语言、会话标题同步与本机统计偏好。</p>
+              </div>
+              <section class="tunnel-card update-settings-card">
+                <h4>外观</h4>
+                <label class="settings-select-row"><span>主题</span><select id="themeModeSelect" class="update-inline-select"><option value="system">跟随系统</option><option value="light">日间</option><option value="dark">深色</option></select></label>
+                <button type="button" id="themeToggleBtn" class="btn-secondary btn-sm"><span id="themeToggleIcon" aria-hidden="true"></span><span>切换主题</span></button>
+              </section>
+              <section class="tunnel-card update-settings-card">
+                <div class="settings-select-row">
+                  <div class="update-toggle-copy">
+                    <strong>界面语言</strong>
+                    <small>切换控制台界面显示语言（即时生效）</small>
+                  </div>
+                  <select id="localeSelect" class="update-inline-select settings-locale-select" aria-label="Language">
+                    <option value="en">English</option>
+                    <option value="zh-CN">简体中文</option>
+                    <option value="zh-TW">繁體中文</option>
+                    <option value="ja">日本語</option>
+                    <option value="ko">한국어</option>
+                  </select>
+                </div>
+                <label class="update-toggle-row">
+                  <input id="agentAutoTitleToggle" type="checkbox" checked />
+                  <span class="update-toggle-copy">
+                    <strong>允许 AI 会话主动同步标题</strong>
+                    <small>在确定主题时自动同步简短中文标题，关闭后保留原标题</small>
+                  </span>
+                </label>
+                <label class="update-toggle-row">
+                  <input id="settingsLocalUsageTrackingToggle" type="checkbox" checked />
+                  <span class="update-toggle-copy">
+                    <strong>本机使用习惯统计</strong>
+                    <small>仅在本机记录控件点击与页面停留，绝不记录对话内容或敏感路径</small>
+                  </span>
+                </label>
+              </section>
+              <div class="settings-shortcut-row">
+                <span>查看最近使用习惯与界面精简诊断</span>
+                <button type="button" class="btn-secondary btn-xs" data-settings-open="usage">查看习惯分析</button>
+              </div>
+            </div>
+
+            <div class="settings-tab-panel" data-settings-panel="engine" role="tabpanel" hidden>
+              <div class="settings-panel-head">
+                <h4>引擎策略</h4>
+                <p>控制智能体上下文压缩与异常重试行为。</p>
+              </div>
+              <section class="tunnel-card update-settings-card">
+                <div class="tunnel-card-head settings-card-subhead">
+                  <strong class="tunnel-card-title">Antigravity (AGY)</strong>
+                </div>
+                <div class="update-toggle-row">
+                  <input id="agyAutoCompactToggle" type="checkbox" checked />
+                  <span class="update-toggle-copy">
+                    <label for="agyAutoCompactToggle" class="update-toggle-label">
+                      <strong>AGY 发送前自动压缩上下文</strong>
+                      <small>上下文较上次压缩增长超过阈值时，先执行 /compact 再发送消息，节省周额度</small>
+                    </label>
+                    <select id="agyAutoCompactTokensSelect" class="update-inline-select" aria-label="AGY 自动压缩阈值">
+                      <option value="40000">40K</option>
+                      <option value="60000" selected>60K</option>
+                      <option value="90000">90K</option>
+                      <option value="120000">120K</option>
+                      <option value="200000">200K</option>
+                      <option value="300000">300K</option>
+                      <option value="500000">500K</option>
+                      <option value="700000">700K</option>
+                      <option value="900000">900K</option>
+                    </select>
+                  </span>
+                </div>
+                <label class="update-toggle-row">
+                  <input id="agyAutoRetryAuth401Toggle" type="checkbox" checked />
+                  <span class="update-toggle-copy">
+                    <strong>AGY 遇到瞬时 401 自动续发一次继续</strong>
+                    <small>每小时 OAuth 令牌刷新间隙触发 401 中断时，延迟 2.5 秒自动补发一次「继续」（单轮最多 1 次）</small>
+                  </span>
+                </label>
+              </section>
+              <div class="settings-shortcut-row">
+                <span>引擎登录与 CLI 版本</span>
+                <div class="settings-shortcut-actions">
+                  <button type="button" class="btn-secondary btn-xs" data-settings-open="engine-connect">连接智能体</button>
+                  <button type="button" class="btn-secondary btn-xs" data-settings-open="update-cli">检查 CLI 更新</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-tab-panel" data-settings-panel="memory" role="tabpanel" hidden>
+              <div class="settings-panel-head">
+                <h4>记忆与技能</h4>
+                <p>配置跨引擎共享记忆库目录、自动整理与三端技能同步。</p>
+              </div>
+              <section class="tunnel-card update-settings-card">
+                <label class="update-toggle-row">
+                  <input id="sharedMemoryToggle" type="checkbox" checked />
+                  <span class="update-toggle-copy">
+                    <strong>启用内置共享记忆与任务投影</strong>
+                    <small>自动注入项目记忆指针，并将树状任务单向投影到记忆库（默认使用数据目录下的 memory 文件夹）</small>
+                  </span>
+                </label>
+                <label class="update-toggle-row">
+                  <input id="memoryWeeklyCompactToggle" type="checkbox" />
+                  <span class="update-toggle-copy">
+                    <strong>开启每周自动记忆整理与遗忘（默认关闭）</strong>
+                    <small>每周自动清理过期动态事实与旧任务投影，并对超标项目卡做保守合并瘦身；每次改写前自动快照，支持回滚</small>
+                  </span>
+                </label>
+              </section>
+              <section class="tunnel-card update-settings-card memory-skill-settings-card">
+                <div class="tunnel-card-head">
+                  <strong class="tunnel-card-title">共享记忆库目录与三端技能同步</strong>
+                </div>
+                <label class="field">
+                  <span>自定义记忆库目录（支持 Obsidian Vault，留空则使用内置默认）</span>
+                  <div class="memory-vault-row">
+                    <input id="memoryVaultPathInput" type="text" placeholder="留空使用内置默认记忆目录" />
+                    <button type="button" id="saveMemoryConfigBtn" class="btn-secondary btn-xs">保存路径</button>
+                    <button type="button" id="resetMemoryVaultBtn" class="btn-secondary btn-xs">恢复默认</button>
+                  </div>
+                  <small id="memoryVaultEffectiveHint" class="task-muted"></small>
+                </label>
+                <div class="skill-sync-box">
+                  <div class="skill-sync-head">
+                    <span>内置跨端技能同步（Claude / Codex / Antigravity）</span>
+                    <div class="skill-sync-actions">
+                      <button type="button" id="installSkillSyncBtn" class="btn-primary btn-xs">一键同步全部技能</button>
+                      <button type="button" id="uninstallSkillSyncBtn" class="btn-secondary btn-xs">卸载托管技能</button>
+                    </div>
+                  </div>
+                  <div id="skillSyncTargets" class="skill-sync-targets"></div>
+                </div>
+              </section>
+            </div>
+
+            <div class="settings-tab-panel" data-settings-panel="bridge" role="tabpanel" hidden>
+              <div class="settings-panel-head">
+                <h4>扩展与桥接</h4>
+                <p>管理桌面操控、浏览器网页额度桥接与薄 MCP 服务。</p>
+              </div>
+              <section class="tunnel-card update-settings-card">
+                <label class="update-toggle-row">
+                  <input id="computerUseToggle" type="checkbox" />
+                  <span class="update-toggle-copy">
+                    <strong>启用桌面操控（Computer Use · Cua Driver）</strong>
+                    <small>打开开关自动安装 Cua Driver、同步跨端技能并接入 MCP / ACP；如缺少系统权限会自动弹出引导</small>
+                  </span>
+                </label>
+                <div id="computerUseGuideBox" class="computer-use-guide-box" hidden></div>
+              </section>
+              <div id="mcpBridgeModalBody" class="settings-bridge-host">
+                <div class="empty-state">正在读取 MCP 与网页桥接状态…</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="./vendor/xterm.js?v=20261210wave2j"></script>
+  <script src="./vendor/xterm-addon-fit.js?v=20261210wave2j"></script>
+  <script type="module" src="./i18n.js?v=20261210wave2j"></script>
+  <script type="module" src="./app.js?v=20261210wave2j"></script>
 </body>
 </html>

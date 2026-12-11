@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
@@ -14,11 +15,20 @@ import {
   computeDesktopSourceHash,
   computePendingReleaseNotes,
   DESKTOP_APP_NAME,
+  formatUpdateGitError,
+  hasExplicitProxyEnv,
+  isHttpRemoteUrl,
+  isTransientGitNetworkError,
+  matchesProxyException,
+  parseMacScutilProxyOutput,
+  parsePacProxyCandidates,
   parsePlistStrings,
   parsePorcelainDirtyFiles,
   parseReleaseNotes,
+  parseWindowsProxyRegOutput,
   readInstalledDesktopAppInfo,
   resolveDesktopLaunchSpec,
+  resolveSystemProxyCandidates,
   sanitizeRemoteUrl,
   summarizeCommitsAsReleaseEntry,
   UpdateService,
@@ -1163,4 +1173,522 @@ test("Windows native launcher and Linux/cross-platform desktop shells maintain f
   assert.match(appJs, /function openLocalFileContextMenu\(/);
   assert.match(appJs, /function localFileManagerName\(/);
   assert.match(appJs, /window\.webkit\?\.messageHandlers\?\.localFileContextMenu/);
+});
+
+async function createMockHttpRemoteRepo(t, {
+  remoteUrl = "https://github.com/example/remodeck.git",
+  localVersion = "0.1.0",
+  remoteVersion = "0.1.0",
+  localSha = "1111111111111111111111111111111111111111",
+  remoteSha = "1111111111111111111111111111111111111111",
+  behindCount = 0,
+} = {}) {
+  const baseDir = await mkdtemp(resolve(os.tmpdir(), "ac-update-proxy-"));
+  t.after(() => rm(baseDir, { recursive: true, force: true }));
+  const appDir = resolve(baseDir, "app");
+  const dataDir = resolve(baseDir, "data");
+  await mkdir(resolve(appDir, "public"), { recursive: true });
+  await mkdir(resolve(appDir, "node_modules"), { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+  await writeFile(resolve(appDir, "package.json"), JSON.stringify({ name: "agent-control", version: localVersion }, null, 2), "utf8");
+  await writeFile(resolve(appDir, "public", "index.html"), '<meta name="ac-ui-version" content="20261116af" />\n', "utf8");
+
+  const state = {
+    localSha,
+    remoteSha,
+    behindCount,
+    localVersion,
+    remoteVersion,
+  };
+
+  function createExecGit({ onFetch = () => ({ stdout: "", stderr: "" }), onPull = () => ({ stdout: "", stderr: "" }) } = {}) {
+    return async (args, opts = {}) => {
+      if (args.includes("fetch")) {
+        return onFetch(args, opts);
+      }
+      if (args.includes("pull")) {
+        const res = await onPull(args, opts);
+        state.localSha = state.remoteSha;
+        state.behindCount = 0;
+        state.localVersion = state.remoteVersion;
+        await writeFile(resolve(appDir, "package.json"), JSON.stringify({ name: "agent-control", version: state.localVersion }, null, 2), "utf8");
+        return res;
+      }
+      const key = args.join(" ");
+      if (key === "rev-parse --is-inside-work-tree") return { stdout: "true\n", stderr: "" };
+      if (key === "rev-parse --abbrev-ref HEAD") return { stdout: "main\n", stderr: "" };
+      if (key === "rev-parse HEAD") return { stdout: `${state.localSha}\n`, stderr: "" };
+      if (key === "log -1 --format=%h%n%ct%n%s") return { stdout: `${state.localSha.slice(0, 7)}\n1700000000\ninit\n`, stderr: "" };
+      if (key === "remote get-url origin") return { stdout: `${remoteUrl}\n`, stderr: "" };
+      if (key === "status --porcelain") return { stdout: "", stderr: "" };
+      if (key === "rev-parse origin/main") return { stdout: `${state.remoteSha}\n`, stderr: "" };
+      if (key === "log -1 --format=%h%n%ct%n%s origin/main") return { stdout: `${state.remoteSha.slice(0, 7)}\n1700000100\nrelease update\n`, stderr: "" };
+      if (key === "rev-list --left-right --count HEAD...origin/main") return { stdout: `0 ${state.behindCount}\n`, stderr: "" };
+      if (key.startsWith("log --format=%h%x09%ct%x09%s")) {
+        return {
+          stdout: state.behindCount > 0 ? `${state.remoteSha.slice(0, 7)}\t1700000100\tfeat: remote change\n` : "",
+          stderr: "",
+        };
+      }
+      if (key === "show origin/main:package.json") {
+        return { stdout: JSON.stringify({ name: "agent-control", version: state.remoteVersion }), stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    };
+  }
+
+  return { baseDir, appDir, dataDir, state, createExecGit };
+}
+
+test("proxy discovery, error classification, and error formatting helpers work across macOS/Windows/PAC", async (t) => {
+  assert.equal(isHttpRemoteUrl("https://github.com/example/remodeck.git"), true);
+  assert.equal(isHttpRemoteUrl("http://git.example.com/repo.git"), true);
+  assert.equal(isHttpRemoteUrl("git@github.com:example/remodeck.git"), false);
+  assert.equal(isHttpRemoteUrl("/tmp/local-repo"), false);
+
+  assert.equal(hasExplicitProxyEnv({}), false);
+  assert.equal(hasExplicitProxyEnv({ HTTPS_PROXY: "   " }), false);
+  assert.equal(hasExplicitProxyEnv({ https_proxy: "http://127.0.0.1:18080" }), true);
+  assert.equal(hasExplicitProxyEnv({ ALL_PROXY: "socks5h://127.0.0.1:18081" }), true);
+
+  assert.equal(isTransientGitNetworkError({ stderr: "fatal: unable to access 'https://github.com/example/remodeck.git/': LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443" }), true);
+  assert.equal(isTransientGitNetworkError("fatal: unable to access '...': Recv failure: Connection reset by peer"), true);
+  assert.equal(isTransientGitNetworkError({ killed: true, signal: "SIGTERM", message: "Command failed" }), true);
+  assert.equal(isTransientGitNetworkError({ stderr: "fatal: Authentication failed for 'https://github.com/example/remodeck.git/'" }), false);
+  assert.equal(isTransientGitNetworkError("fatal: not a git repository"), false);
+
+  assert.deepEqual(
+    parsePacProxyCandidates(`
+      function FindProxyForURL(url, host) {
+        if (isPlainHostName(host)) return "DIRECT";
+        return "PROXY 0.0.0.0:8080; PROXY 127.0.0.1:18080; SOCKS5 [::1]:18081; PROXY 127.0.0.1:18080; PROXY bad:70000; PROXY bad:0";
+      }
+    `, 4),
+    ["http://127.0.0.1:18080", "socks5h://[::1]:18081"],
+  );
+
+  const macParsed = parseMacScutilProxyOutput(`
+    <dictionary> {
+      ExceptionsList : <array> {
+        0 : *.local
+        1 : internal.example.com
+      }
+      HTTPEnable : 1
+      HTTPProxy : 127.0.0.1
+      HTTPPort : 18080
+      HTTPSEnable : 1
+      HTTPSProxy : 127.0.0.1
+      HTTPSPort : 18443
+      SOCKSEnable : 1
+      SOCKSProxy : 127.0.0.1
+      SOCKSPort : 18081
+      ProxyAutoConfigEnable : 1
+      ProxyAutoConfigURLString : http://127.0.0.1:19000/pac
+    }
+  `);
+  assert.deepEqual(macParsed, {
+    directProxies: [
+      "http://127.0.0.1:18443",
+      "http://127.0.0.1:18080",
+      "socks5h://127.0.0.1:18081",
+    ],
+    pacUrl: "http://127.0.0.1:19000/pac",
+    exceptions: ["*.local", "internal.example.com"],
+  });
+
+  const macPacOnly = parseMacScutilProxyOutput(`
+    <dictionary> {
+      ExceptionsList : <array> {
+        0 : *.local
+      }
+      HTTPEnable : 0
+      HTTPSEnable : 0
+      ProxyAutoConfigEnable : 1
+      ProxyAutoConfigURLString : http://127.0.0.1:19000/pac
+      SOCKSEnable : 0
+    }
+  `);
+  assert.deepEqual(macPacOnly, {
+    directProxies: [],
+    pacUrl: "http://127.0.0.1:19000/pac",
+    exceptions: ["*.local"],
+  });
+
+  const winSingle = parseWindowsProxyRegOutput(`
+    HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings
+        ProxyEnable    REG_DWORD    0x1
+        ProxyServer    REG_SZ    127.0.0.1:18080
+        ProxyOverride    REG_SZ    localhost;*.local;<local>
+  `);
+  assert.deepEqual(winSingle, {
+    directProxies: ["http://127.0.0.1:18080"],
+    pacUrl: "",
+    exceptions: ["localhost", "*.local", "<local>"],
+  });
+
+  const winProtoMap = parseWindowsProxyRegOutput(`
+    HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings
+        ProxyEnable    REG_DWORD    0x1
+        ProxyServer    REG_SZ    http=127.0.0.1:18080;https=127.0.0.1:18443;socks=127.0.0.1:18081
+        AutoConfigURL    REG_SZ    http://127.0.0.1:19000/proxy.pac
+        ProxyOverride    REG_SZ    *.internal.example
+  `);
+  assert.deepEqual(winProtoMap, {
+    directProxies: [
+      "http://127.0.0.1:18443",
+      "http://127.0.0.1:18080",
+      "socks5h://127.0.0.1:18081",
+    ],
+    pacUrl: "http://127.0.0.1:19000/proxy.pac",
+    exceptions: ["*.internal.example"],
+  });
+
+  assert.equal(matchesProxyException("dev.local", ["*.local"]), true);
+  assert.equal(matchesProxyException("api.example.com", [".example.com"]), true);
+  assert.equal(matchesProxyException("example.com", [".example.com"]), true);
+  assert.equal(matchesProxyException("intranet", ["<local>"]), true);
+  assert.equal(matchesProxyException("localhost", ["<local>"]), true);
+  assert.equal(matchesProxyException("github.com", ["*.local", "<local>"]), false);
+
+  assert.match(
+    formatUpdateGitError({ stderr: "LibreSSL SSL_connect: SSL_ERROR_SYSCALL" }, { triedProxies: ["http://127.0.0.1:18080"] }),
+    /直连与系统代理均不可达.*SSL_ERROR_SYSCALL/,
+  );
+  assert.match(
+    formatUpdateGitError({ killed: true, signal: "SIGTERM" }, { triedProxies: [] }),
+    /网络或 TLS 握手中断.*连接远端超时/,
+  );
+  assert.equal(
+    formatUpdateGitError({ stderr: "fatal: Authentication failed" }),
+    "fatal: Authentication failed",
+  );
+
+  // Local HTTP PAC server on 127.0.0.1:0 (zero external network calls).
+  const pacServer = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/x-ns-proxy-autoconfig" });
+    res.end('function FindProxyForURL() { return "PROXY 127.0.0.1:18080; SOCKS5 127.0.0.1:18081; DIRECT"; }');
+  });
+  await new Promise((resolveListen) => pacServer.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => new Promise((resolveClose) => pacServer.close(resolveClose)));
+  const pacPort = pacServer.address().port;
+
+  const mockScutil = async () => ({
+    stdout: `
+      <dictionary> {
+        ExceptionsList : <array> {
+          0 : *.local
+          1 : bypass.example.com
+        }
+        HTTPEnable : 0
+        HTTPSEnable : 0
+        ProxyAutoConfigEnable : 1
+        ProxyAutoConfigURLString : http://127.0.0.1:${pacPort}/pac
+        SOCKSEnable : 0
+      }
+    `,
+    stderr: "",
+  });
+
+  const resolved = await resolveSystemProxyCandidates("https://github.com/example/remodeck.git", {
+    platform: "darwin",
+    env: {},
+    execCmd: mockScutil,
+  });
+  assert.deepEqual(resolved, ["http://127.0.0.1:18080", "socks5h://127.0.0.1:18081"]);
+
+  const envBypassed = await resolveSystemProxyCandidates("https://github.com/example/remodeck.git", {
+    platform: "darwin",
+    env: { HTTPS_PROXY: "http://127.0.0.1:19999" },
+    execCmd: mockScutil,
+  });
+  assert.deepEqual(envBypassed, []);
+
+  const exceptionBypassed = await resolveSystemProxyCandidates("https://bypass.example.com/repo.git", {
+    platform: "darwin",
+    env: {},
+    execCmd: mockScutil,
+  });
+  assert.deepEqual(exceptionBypassed, []);
+});
+
+test("UpdateService falls back to system proxy, caches working proxy, and heals when proxy goes offline", async (t) => {
+  const { appDir, dataDir, createExecGit } = await createMockHttpRemoteRepo(t);
+  const fetchCalls = [];
+  let resolveProxyCalls = 0;
+  let phaseMode = "direct_fails_proxy_works";
+
+  const execGit = createExecGit({
+    onFetch: (args, opts) => {
+      const proxyIdx = args.findIndex((item) => item.startsWith("http.proxy="));
+      const proxyArg = proxyIdx >= 0 ? args[proxyIdx].slice("http.proxy=".length) : "";
+      fetchCalls.push({ proxyArg, args, envHttpsProxy: opts?.env?.HTTPS_PROXY || "" });
+
+      if (phaseMode === "direct_fails_proxy_works") {
+        if (!proxyArg) {
+          throw Object.assign(new Error("fetch failed"), {
+            stderr: "fatal: unable to access 'https://github.com/example/remodeck.git/': LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443",
+          });
+        }
+        return { stdout: "", stderr: "" };
+      }
+
+      if (phaseMode === "proxy_dies_direct_recovers") {
+        if (proxyArg) {
+          throw Object.assign(new Error("proxy refused"), {
+            stderr: "fatal: unable to access 'https://github.com/example/remodeck.git/': Failed to connect to 127.0.0.1 port 18080: Connection refused",
+          });
+        }
+        return { stdout: "", stderr: "" };
+      }
+
+      return { stdout: "", stderr: "" };
+    },
+  });
+
+  const service = new UpdateService({
+    rootDir: appDir,
+    dataDir,
+    env: {},
+    initialDelayMs: 60_000,
+    gitRetryDelayMs: 0,
+    execGit,
+    resolveSystemProxies: async () => {
+      resolveProxyCalls += 1;
+      return ["http://127.0.0.1:18080"];
+    },
+  });
+  t.after(() => service.close());
+  await service.load();
+
+  // Check #1: direct fails with SSL_ERROR_SYSCALL -> falls back to proxy and succeeds.
+  const snap1 = await service.checkForUpdates({ silent: false });
+  assert.equal(snap1.lastError, "");
+  assert.equal(snap1.phase, "idle");
+  assert.equal(resolveProxyCalls, 1);
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[0].proxyArg, "");
+  assert.equal(fetchCalls[1].proxyArg, "http://127.0.0.1:18080");
+  assert.ok(fetchCalls[1].args.includes("http.version=HTTP/1.1"));
+  assert.equal(fetchCalls[1].envHttpsProxy, "http://127.0.0.1:18080");
+
+  // Check #2: cached working proxy is tried first without re-querying system proxy.
+  const snap2 = await service.checkForUpdates({ silent: false });
+  assert.equal(snap2.lastError, "");
+  assert.equal(resolveProxyCalls, 1);
+  assert.equal(fetchCalls.length, 3);
+  assert.equal(fetchCalls[2].proxyArg, "http://127.0.0.1:18080");
+
+  // Check #3: cached proxy dies -> falls back to direct and clears cached proxy.
+  phaseMode = "proxy_dies_direct_recovers";
+  const snap3 = await service.checkForUpdates({ silent: false });
+  assert.equal(snap3.lastError, "");
+  assert.equal(fetchCalls.length, 5);
+  assert.equal(fetchCalls[3].proxyArg, "http://127.0.0.1:18080");
+  assert.equal(fetchCalls[4].proxyArg, "");
+
+  // Check #4: subsequent check tries direct first because cached proxy was cleared.
+  await service.checkForUpdates({ silent: false });
+  assert.equal(fetchCalls.length, 6);
+  assert.equal(fetchCalls[5].proxyArg, "");
+});
+
+test("UpdateService retries direct over HTTP/1.1 when no system proxy exists and fails fast on auth errors", async (t) => {
+  const { appDir, dataDir, createExecGit } = await createMockHttpRemoteRepo(t);
+  const fetchCalls = [];
+  let resolveProxyCalls = 0;
+  let scenario = "http1_retry_recovers";
+
+  const execGit = createExecGit({
+    onFetch: (args) => {
+      fetchCalls.push([...args]);
+      if (scenario === "http1_retry_recovers") {
+        if (!args.includes("http.version=HTTP/1.1")) {
+          throw Object.assign(new Error("ssl syscall"), {
+            stderr: "fatal: unable to access 'https://github.com/example/remodeck.git/': LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443",
+          });
+        }
+        return { stdout: "", stderr: "" };
+      }
+      throw Object.assign(new Error("auth failed"), {
+        stderr: "fatal: Authentication failed for 'https://github.com/example/remodeck.git/'",
+      });
+    },
+  });
+
+  const service = new UpdateService({
+    rootDir: appDir,
+    dataDir,
+    env: {},
+    initialDelayMs: 60_000,
+    gitRetryDelayMs: 0,
+    execGit,
+    resolveSystemProxies: async () => {
+      resolveProxyCalls += 1;
+      return [];
+    },
+  });
+  t.after(() => service.close());
+  await service.load();
+
+  const okSnap = await service.checkForUpdates({ silent: false });
+  assert.equal(okSnap.lastError, "");
+  assert.equal(resolveProxyCalls, 1);
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[0].includes("http.version=HTTP/1.1"), false);
+  assert.equal(fetchCalls[1].includes("http.version=HTTP/1.1"), true);
+
+  scenario = "auth_failed";
+  await assert.rejects(() => service.checkForUpdates({ silent: false }), /Authentication failed/);
+  assert.equal(resolveProxyCalls, 1);
+  assert.equal(fetchCalls.length, 3);
+  assert.match(service.statusSnapshot().lastError, /Authentication failed/);
+});
+
+test("UpdateService silent background check schedules backoff retry and clears stale lastError", async (t) => {
+  const { appDir, dataDir, createExecGit } = await createMockHttpRemoteRepo(t);
+  let fetchCount = 0;
+  const serviceWithRetry = new UpdateService({
+    rootDir: appDir,
+    dataDir,
+    env: {},
+    initialDelayMs: 60_000,
+    gitRetryDelayMs: 0,
+    networkRetryDelayMs: 30,
+    execGit: createExecGit({
+      onFetch: () => {
+        fetchCount += 1;
+        if (fetchCount <= 2) {
+          throw Object.assign(new Error("ssl syscall"), {
+            stderr: "fatal: unable to access 'https://github.com/example/remodeck.git/': LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443",
+          });
+        }
+        return { stdout: "", stderr: "" };
+      },
+    }),
+    resolveSystemProxies: async () => [],
+  });
+  t.after(() => serviceWithRetry.close());
+  await serviceWithRetry.load();
+
+  const firstSnap = await serviceWithRetry.checkForUpdates({ silent: true });
+  assert.equal(firstSnap.phase, "error");
+  assert.match(firstSnap.lastError, /连接远端仓库失败.*SSL_ERROR_SYSCALL/);
+
+  // Wait for silent backoff retry to execute and recover.
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    const snap = serviceWithRetry.statusSnapshot();
+    if (snap.phase === "idle" && snap.lastError === "") break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  const healed = serviceWithRetry.statusSnapshot();
+  assert.equal(healed.phase, "idle");
+  assert.equal(healed.lastError, "");
+  assert.equal(fetchCount, 3);
+});
+
+test("UpdateService.applyUpdate reuses working proxy for git pull and npm install", async (t) => {
+  const { appDir, dataDir, createExecGit } = await createMockHttpRemoteRepo(t, {
+    localVersion: "0.1.0",
+    remoteVersion: "0.1.1",
+    localSha: "1111111111111111111111111111111111111111",
+    remoteSha: "2222222222222222222222222222222222222222",
+    behindCount: 1,
+  });
+
+  const remoteGitCalls = [];
+  const npmCalls = [];
+  let restartCalled = false;
+
+  const execGit = createExecGit({
+    onFetch: (args, opts) => {
+      const proxyIdx = args.findIndex((item) => item.startsWith("http.proxy="));
+      const proxyArg = proxyIdx >= 0 ? args[proxyIdx].slice("http.proxy=".length) : "";
+      remoteGitCalls.push({ op: "fetch", proxyArg, envHttpsProxy: opts?.env?.HTTPS_PROXY || "" });
+      if (!proxyArg) {
+        throw Object.assign(new Error("ssl syscall"), {
+          stderr: "fatal: unable to access 'https://github.com/example/remodeck.git/': LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443",
+        });
+      }
+      return { stdout: "", stderr: "" };
+    },
+    onPull: (args, opts) => {
+      const proxyIdx = args.findIndex((item) => item.startsWith("http.proxy="));
+      const proxyArg = proxyIdx >= 0 ? args[proxyIdx].slice("http.proxy=".length) : "";
+      remoteGitCalls.push({ op: "pull", proxyArg, envHttpsProxy: opts?.env?.HTTPS_PROXY || "" });
+      if (!proxyArg) {
+        throw Object.assign(new Error("pull should use cached proxy"), {
+          stderr: "fatal: unable to access 'https://github.com/example/remodeck.git/': LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443",
+        });
+      }
+      return { stdout: "Updating 1111111..2222222\n", stderr: "" };
+    },
+  });
+
+  const service = new UpdateService({
+    rootDir: appDir,
+    dataDir,
+    env: {},
+    initialDelayMs: 60_000,
+    restartDelayMs: 10,
+    gitRetryDelayMs: 0,
+    execGit,
+    execNpm: async (args, opts) => {
+      npmCalls.push({ args, env: opts?.env || null });
+      return { stdout: "added 0 packages", stderr: "" };
+    },
+    resolveSystemProxies: async () => ["http://127.0.0.1:18080"],
+    restartService: () => {
+      restartCalled = true;
+    },
+  });
+  t.after(() => service.close());
+  await service.load();
+
+  const applyRes = await service.applyUpdate({ reason: "manual" });
+  assert.equal(applyRes.ok, true);
+  assert.equal(applyRes.updated, true);
+  assert.equal(applyRes.status.packageVersion, "0.1.1");
+
+  // First check inside applyUpdate fell back to proxy, then pull reused cached proxy directly.
+  assert.deepEqual(
+    remoteGitCalls.map((c) => [c.op, c.proxyArg, c.envHttpsProxy]),
+    [
+      ["fetch", "", ""],
+      ["fetch", "http://127.0.0.1:18080", "http://127.0.0.1:18080"],
+      ["pull", "http://127.0.0.1:18080", "http://127.0.0.1:18080"],
+    ],
+  );
+  assert.equal(npmCalls.length, 1);
+  assert.equal(npmCalls[0].env?.HTTPS_PROXY, "http://127.0.0.1:18080");
+  assert.equal(npmCalls[0].env?.HTTP_PROXY, "http://127.0.0.1:18080");
+  assert.equal(npmCalls[0].env?.ALL_PROXY, "http://127.0.0.1:18080");
+
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(restartCalled, true);
+});
+
+test("parseReleaseNotes parses top v0.2.11 entry cleanly from RELEASE_NOTES.md and RELEASE_NOTES.en.md", async () => {
+  const { fileURLToPath } = await import("node:url");
+  const [zhRaw, enRaw] = await Promise.all([
+    readFile(fileURLToPath(new URL("../RELEASE_NOTES.md", import.meta.url)), "utf8"),
+    readFile(fileURLToPath(new URL("../RELEASE_NOTES.en.md", import.meta.url)), "utf8"),
+  ]);
+
+  const zhEntries = parseReleaseNotes(zhRaw, { locale: "zh" });
+  const enEntries = parseReleaseNotes(enRaw, { locale: "en" });
+
+  assert.equal(zhEntries[0]?.version, "0.2.11");
+  assert.ok(zhEntries[0]?.summary?.length > 10, "RELEASE_NOTES.md top summary must be non-empty");
+  assert.equal(zhEntries[0]?.items?.length, 12);
+  assert.ok(zhEntries[0].items.some((item) => item.category === "new"));
+  assert.ok(zhEntries[0].items.some((item) => item.category === "improve"));
+  assert.ok(zhEntries[0].items.some((item) => item.category === "fix"));
+
+  assert.equal(enEntries[0]?.version, "0.2.11");
+  assert.ok(enEntries[0]?.summary?.length > 10, "RELEASE_NOTES.en.md top summary must be non-empty");
+  assert.equal(enEntries[0]?.items?.length, 12);
+  assert.ok(enEntries[0].items.some((item) => item.category === "new"));
+  assert.ok(enEntries[0].items.some((item) => item.category === "improve"));
+  assert.ok(enEntries[0].items.some((item) => item.category === "fix"));
 });

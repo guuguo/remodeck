@@ -1,4 +1,4 @@
-import { isRawToolEchoItem } from "./markdown.js";
+import { isRawToolEchoItem } from "./markdown.js?v=20261210wave2j";
 
 export function stripMarkdownForSpeech(input = "", maxChars = 420) {
   let text = String(input || "");
@@ -205,6 +205,7 @@ export function mergeQueuedVoiceTurns(turns = [], { gapSamples = 2560 } = {}) {
         ...audioRun[0],
         samples: mergePcm16ChunksWithGap(audioRun.map((t) => t.samples), gapSamples),
         overlapDurationMs: audioRun[0].overlapDurationMs || 0,
+        ...(audioRun.at(-1).endpointTiming ? { endpointTiming: audioRun.at(-1).endpointTiming } : {}),
         mergedCount: audioRun.length,
       });
     }
@@ -313,6 +314,7 @@ export function createVadTurnDetector({
     const failsTransient = requireSustainedOnset && (
       maxContiguousVoicedSamples < Math.min(minSamplesRequired, Math.round(sampleRate * 0.16))
     );
+    const silenceMs = Math.round(silenceSamples * 1000 / sampleRate);
     reset();
     if (!merged.length || !hadEnoughSpeech) {
       return { type: "discarded_short", samples: new Int16Array(0), reason: "too_short" };
@@ -323,7 +325,7 @@ export function createVadTurnDetector({
     if (failsPeak || failsSnr) {
       return { type: "discarded_noise", samples: new Int16Array(0), reason: "low_energy_noise" };
     }
-    return { type: "utterance", samples: merged };
+    return { type: "utterance", samples: merged, silenceMs };
   };
 
   return {

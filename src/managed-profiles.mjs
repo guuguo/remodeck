@@ -1,7 +1,10 @@
+import { buildCodexChildEnv, readCodexConnectionConfig, readCodexEnvOverrides, saveCodexEnvOverrides } from "./providers/codex-env.mjs";
 import { constants as fsConstants } from "node:fs";
 import { access, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { dirname, resolve } from "node:path";
+import { assertCodexHomeWritable, CODEX_INITIAL_CONFIG } from "./providers/codex-home-guard.mjs";
+import { normalizeProjectPath } from "./project-path.mjs";
 import { defaultDataDir } from "./instance-identity.mjs";
 
 export const MANAGED_PROFILE_PROVIDERS = new Set(["codex", "claude", "grok"]);
@@ -79,6 +82,7 @@ export async function readManagedProfiles(dataDir = "") {
         name: name || id,
         home: resolve(home),
         createdAt: Number(item.createdAt) || 0,
+        ...(provider === "codex" ? { isolated: item.isolated === true } : {}),
       });
     }
     return out;
@@ -110,6 +114,8 @@ export async function createManagedProfile({
   customHome = "",
   existingHomes = [],
   existingIds = [],
+  localWriteNonce,
+  env = process.env,
 } = {}) {
   const cleanProvider = String(provider || "").trim().toLowerCase();
   if (!MANAGED_PROFILE_PROVIDERS.has(cleanProvider)) {
@@ -139,13 +145,13 @@ export async function createManagedProfile({
     ? expandHomePath(rawCustomHome)
     : resolve(dataDir, "instances", cleanProvider, id);
 
-  const targetCanon = await canonicalPath(home);
+  const targetCanon = normalizeProjectPath(home).pathKey;
   const candidateHomes = [
     ...sameProvider.map((item) => item.home),
     ...(Array.isArray(existingHomes) ? existingHomes : []),
   ].filter(Boolean);
   for (const existing of candidateHomes) {
-    if ((await canonicalPath(existing)) === targetCanon) {
+    if (normalizeProjectPath(existing).pathKey === targetCanon) {
       throw Object.assign(new Error("该实例目录已被占用"), {
         status: 409,
         code: "profile_home_conflict",
@@ -153,16 +159,12 @@ export async function createManagedProfile({
     }
   }
 
+  if (cleanProvider === "codex") await assertCodexHomeWritable(home, { dataDir, localWriteNonce, env, action: "create-profile", managed: true });
   await mkdir(home, { recursive: true, mode: 0o700 });
   if (cleanProvider === "codex") {
     const configPath = resolve(home, "config.toml");
     if (!(await pathExists(configPath))) {
-      const defaultConfig = [
-        'sandbox_mode = "danger-full-access"',
-        'approval_policy = "never"',
-        "",
-      ].join("\n");
-      await writeFile(configPath, defaultConfig, { encoding: "utf8", mode: 0o600 });
+      await writeFile(configPath, CODEX_INITIAL_CONFIG, { encoding: "utf8", mode: 0o600 });
     }
   }
 
@@ -172,6 +174,7 @@ export async function createManagedProfile({
     name: normalizedName,
     home,
     createdAt: Math.floor(Date.now() / 1000),
+    ...(cleanProvider === "codex" ? { isolated: true } : {}),
   };
   await writeJsonAtomic(managedProfilesPath(dataDir), {
     version: 1,
@@ -201,4 +204,40 @@ export async function deleteManagedProfile({
     profiles: remaining,
   });
   return target;
+}
+
+
+export async function isolateManagedProfile({ dataDir, provider, profileId, apiKey, env = process.env } = {}) {
+  if (provider !== "codex" || profileId === "default") throw Object.assign(new Error("仅支持将托管 Codex 账号改为独立账号"), { status: 400 });
+  const all = await readManagedProfiles(dataDir);
+  const profile = all.find((item) => item.provider === provider && item.id === profileId);
+  if (!profile) throw Object.assign(new Error("未找到托管账号"), { status: 400 });
+  if (!profile.isolated) {
+    const config = readCodexConnectionConfig(profile.home);
+    const keyName = config.envKey || "OPENAI_API_KEY";
+    const current = buildCodexChildEnv(profile, env, { dataDir }).env;
+    const key = typeof apiKey === "string" ? apiKey.trim() : current[keyName];
+    const overrides = readCodexEnvOverrides(dataDir, profileId);
+    if (key) overrides[keyName] = key;
+    if (current.OPENAI_BASE_URL) overrides.OPENAI_BASE_URL = current.OPENAI_BASE_URL;
+    saveCodexEnvOverrides(dataDir, profileId, overrides);
+    profile.isolated = true;
+    await writeJsonAtomic(managedProfilesPath(dataDir), { version: 1, profiles: all });
+  }
+  return { ok: true, profile, keySource: buildCodexChildEnv(profile, env, { dataDir }).keySource };
+}
+
+export async function cloneManagedCodexProfile({ dataDir, profile, name, env = process.env, existingHomes = [], existingIds = [] } = {}) {
+  const auth = JSON.parse(await readFile(resolve(profile.home, "auth.json"), "utf8").catch((error) => { if (error.code === "ENOENT") return "{}"; throw error; }));
+  if (auth.tokens && auth.auth_mode !== "apikey") throw Object.assign(new Error("ChatGPT 账号请在独立副本中使用同一账号重新登录"), { status: 409, code: "oauth_clone_forbidden", repairActions: ["login_independent_copy"] });
+  const config = readCodexConnectionConfig(profile.home);
+  const child = buildCodexChildEnv(profile, env, { dataDir });
+  const keyName = config.envKey || "OPENAI_API_KEY";
+  const key = child.env[keyName] || auth.OPENAI_API_KEY;
+  if (!key) throw Object.assign(new Error("仅支持复制 API 或中转站账号"), { status: 400 });
+  const created = await createManagedProfile({ dataDir, provider: "codex", name, env, existingHomes, existingIds });
+  const configText = await readFile(resolve(profile.home, "config.toml"), "utf8").catch((error) => { if (error.code === "ENOENT") return ""; throw error; });
+  await writeFile(resolve(created.home, "config.toml"), configText, { mode: 0o600 });
+  saveCodexEnvOverrides(dataDir, created.id, { [keyName]: key, ...(child.env.OPENAI_BASE_URL ? { OPENAI_BASE_URL: child.env.OPENAI_BASE_URL } : {}) });
+  return { ok: true, profile: created, keySource: "override" };
 }

@@ -1,4 +1,4 @@
-import { apiUrl } from "./api-client.js";
+import { apiUrl } from "./api-client.js?v=20261210wave2j";
 
 const MAX_SVG_CACHE = 120;
 const svgCache = new Map();

@@ -16,6 +16,7 @@ export const RESERVED_CORE_PROVIDER_IDS = new Set([
   "grok",
   "qoder",
   "zcode",
+  "web",
 ]);
 
 const VALID_PROVIDER_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/;

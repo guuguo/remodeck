@@ -1,10 +1,15 @@
-import { iconSvg, providerIconSvg } from "./icons.js";
-import { compactModelBadgeLabel, permissionVisualMeta } from "./instance-switcher.js";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261210wave2j";
+import { compactModelBadgeLabel, permissionVisualMeta } from "./instance-switcher.js?v=20261210wave2j";
 
 const FIELD_SELECT_IDS = new Set([
   "continueAgentSelect",
   "continueModelSelect",
   "continueEffortSelect",
+  "contextAccountSelect",
+  "contextProjectSelect",
+  "contextModelSelect",
+  "contextEffortSelect",
+  "contextPermissionSelect",
 ]);
 
 function compactTriggerLabel(id, value, label) {
@@ -25,7 +30,7 @@ function escapeSelectHtml(value = "") {
 }
 
 function resolveLeadingGlyphHtml(selectId, value) {
-  if (selectId === "permissionSelect") {
+  if (selectId === "permissionSelect" || selectId === "contextPermissionSelect") {
     const meta = permissionVisualMeta(value || "turbo");
     return `<span class="ac-select-leading is-perm-${escapeSelectHtml(meta.tone)}" aria-hidden="true">${iconSvg(meta.iconName, { size: 12 })}</span>`;
   }
@@ -60,6 +65,10 @@ function resolveVariantAndTone(selectId, value) {
     variant = "submit-mode";
   } else if (FIELD_SELECT_IDS.has(selectId)) {
     variant = "field";
+    if (selectId === "contextPermissionSelect") {
+      const meta = permissionVisualMeta(value || "turbo");
+      toneClass = `is-tone-${meta.tone}`;
+    }
   }
   return { variant, toneClass };
 }

@@ -1,3 +1,6 @@
+import { redactDynamicSecretsText } from "./secret-redactor.mjs";
+import { codexErrorMeta } from "./providers/codex-env.mjs";
+import { detectCodexAuth, readCodexConnectionConfig } from "./providers/codex-env.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, open, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
@@ -13,6 +16,7 @@ import {
   PROVIDER_LABELS,
   PROVIDERS,
   registerDynamicProvider,
+  tryParseCompositeThreadId,
 } from "./composite-id.mjs";
 import {
   ALLOWED_PREVIEW_IMAGE_MIMES,
@@ -24,7 +28,15 @@ import {
 import { createGoalController, GOAL_COMPLETE_MARKER } from "./goal-controller.mjs";
 import { createInflightTurnStore, inflightTurnsPath } from "./inflight-turns.mjs";
 import { ExecutionStats } from "./execution-stats.mjs";
-import { ForkStore, buildForkContextPrompt, stripForkContextPrefix } from "./fork-store.mjs";
+import {
+  ForkStore,
+  HANDOFF_TOKEN_BUDGET,
+  buildForkContextPrompt,
+  compactHandoff,
+  extractStructuredHandoffFromTurns,
+  formatStructuredHandoffMarkdown,
+  stripForkContextPrefix,
+} from "./fork-store.mjs";
 import { createManagedProfile, deleteManagedProfile } from "./managed-profiles.mjs";
 import { isInternalSubagentThread, isInternalVoiceCallThread } from "./thread-access.mjs";
 import { defaultDataDir } from "./instance-identity.mjs";
@@ -32,6 +44,7 @@ import { discoverAutoAcpSpecs } from "./providers/generic-acp-catalog.mjs";
 import { GenericAcpProvider } from "./providers/generic-acp-provider.mjs";
 import { CliMaintenanceManager } from "./providers/cli-maintenance.mjs";
 import { QoderProvider } from "./providers/qoder-provider.mjs";
+import { WebProvider } from "./providers/web-provider.mjs";
 import { ZCodeProvider } from "./providers/zcode-provider.mjs";
 import { isTurboPermissionMode, normalizePermissionMode } from "./permissions.mjs";
 import { isSubpathOrEqual, isUserHomePath, resolveUserHome } from "./platform.mjs";
@@ -61,6 +74,7 @@ import {
   validateAgentBaseTitle,
 } from "./thread-title-policy.mjs";
 import { goalStatePath } from "./goal-controller.mjs";
+import { resolveComputerUseAcpMcpServers } from "./skill-sync.mjs";
 import { AntigravityProvider } from "./providers/antigravity-provider.mjs";
 import { ClaudeProvider } from "./providers/claude-provider.mjs";
 import { CodexProvider } from "./providers/codex-provider.mjs";
@@ -353,6 +367,24 @@ function sanitizeItemsListForSse(items, maxInlineDataChars) {
   return changed ? next : items;
 }
 
+function sanitizeProviderErrorText(raw) {
+  return redactDynamicSecretsText(raw || "")
+    .replace(/\bsk-[A-Za-z0-9_-]+/g, "[REDACTED]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(/\b(?:id_token|wire_api|refresh_token)\b/gi, "[REDACTED]")
+    .trim();
+}
+
+function sanitizeProviderError(error, errorMeta) {
+  const shortError = sanitizeProviderErrorText(error?.shortError);
+  const message = sanitizeProviderErrorText(error?.message || (typeof error === "string" ? error : ""));
+  return {
+    ...(shortError ? { shortError } : {}),
+    message: message || shortError || "执行失败，请根据错误分类检查账号、网络或模型设置",
+    errorMeta,
+  };
+}
+
 export function sanitizeEventForSse(event, data, { maxInlineDataChars = DEFAULT_SSE_INLINE_DATA_CHARS } = {}) {
   if (!data || typeof data !== "object") return data;
   if (event === "queued_turn_event") {
@@ -363,6 +395,18 @@ export function sanitizeEventForSse(event, data, { maxInlineDataChars = DEFAULT_
     };
   }
   if (event !== "provider_event") return data;
+  if (data.errorMeta) {
+    data = {
+      ...data,
+      ...(data.error ? { error: sanitizeProviderError(data.error, data.errorMeta) } : {}),
+      ...(data.turn?.error ? { turn: { ...data.turn, error: sanitizeProviderError(data.turn.error, data.errorMeta) } } : {}),
+      ...(data.params ? { params: {
+        ...data.params,
+        ...(data.params.error ? { error: sanitizeProviderError(data.params.error, data.errorMeta) } : {}),
+        ...(data.params.turn?.error ? { turn: { ...data.params.turn, error: sanitizeProviderError(data.params.turn.error, data.errorMeta) } } : {}),
+      } } : {}),
+    };
+  }
 
   let next = null;
   const ensureCopy = () => {
@@ -1180,6 +1224,7 @@ export class ProviderHub {
     callLightweightProfileAi = null,
     taskStore = null,
     terminalService = null,
+    webBridge = null,
   } = {}) {
     this.#env = env;
     this.#dataDir = dataDir;
@@ -1203,10 +1248,29 @@ export class ProviderHub {
     const list = providers || [
       new CodexProvider({ env, dataDir, onEvent: emitEvent, onServerRequest: emitServerRequest }),
       new ClaudeProvider({ env, dataDir, onEvent: emitEvent, onServerRequest: emitServerRequest }),
-      new AntigravityProvider({ env, onEvent: emitEvent, onServerRequest: emitServerRequest }),
+      new AntigravityProvider({
+        env,
+        onEvent: emitEvent,
+        onServerRequest: emitServerRequest,
+        resolveMcpServers: (clientId) => this.#acpMcpServers(clientId),
+      }),
       new GrokProvider({ env, dataDir, onEvent: emitEvent }),
-      new QoderProvider({ env, dataDir, onEvent: emitEvent, onServerRequest: emitServerRequest }),
+      new QoderProvider({
+        env,
+        dataDir,
+        onEvent: emitEvent,
+        onServerRequest: emitServerRequest,
+        resolveMcpServers: (clientId) => this.#acpMcpServers(clientId),
+      }),
       new ZCodeProvider({ env, onEvent: emitEvent, onServerRequest: emitServerRequest }),
+      ...(webBridge ? [new WebProvider({
+        dataDir,
+        bridge: webBridge,
+        resolveMemoryBrief: async (cwd) => this.#readMemoryBriefForWeb(cwd),
+        resolveMemorySearch: async (query, cwd) => this.#searchMemoryForWeb(query, cwd),
+        onEvent: emitEvent,
+        onServerRequest: emitServerRequest,
+      })] : []),
     ];
     this.#quotaService = quotaService || new QuotaService({
       env,
@@ -1489,6 +1553,7 @@ export class ProviderHub {
         dataDir: this.#dataDir,
         onEvent: emitEvent,
         onServerRequest: emitServerRequest,
+        resolveMcpServers: (clientId) => this.#acpMcpServers(clientId),
       });
       this.#providers.set(spec.id, impl);
       this.#cliMaintenance?.registerSpec?.(spec);
@@ -1739,6 +1804,11 @@ export class ProviderHub {
       return;
     }
 
+    const eventError = evt.params?.turn?.error || (evt.method === "error" ? evt.params?.error : null) || evt.turn?.error || evt.error;
+    if (eventError) {
+      const errorMeta = evt.errorMeta || codexErrorMeta(eventError, { provider: evt.provider, profileId: evt.profileId, turnCreated: true });
+      evt = { ...evt, errorMeta, ...(evt.params ? { params: { ...evt.params, errorMeta } } : {}) };
+    }
     const threadId = evt.threadId || "";
     this.#executionStats.handle(evt, threadId ? (this.#metaStore.get(threadId) || {}) : {});
     for (const listener of this.#rawEventListeners) {
@@ -1793,7 +1863,7 @@ export class ProviderHub {
         const lastMsg = extractLastAgentMessageFromCodexParams(params) || this.#lastAssistantText.get(threadId) || "";
         if (evt.provider && evt.profileId) {
           if (turnStatus === "failed") {
-            void this.#recordProfileFailure(evt.provider, evt.profileId, fatalError || "Codex 执行失败");
+            void this.#recordProfileFailure(evt.provider, evt.profileId, fatalError || "Codex 执行失败", { source: "turn" });
           } else if (turnStatus === "completed") {
             void this.#recordProfileSuccess(evt.provider, evt.profileId);
           }
@@ -1859,7 +1929,7 @@ export class ProviderHub {
       const lastMsg = evt.lastAgentMessage || this.#lastAssistantText.get(threadId) || "";
       if (evt.provider && evt.profileId) {
         if (normalizedStatus === "failed") {
-          void this.#recordProfileFailure(evt.provider, evt.profileId, fatalError || "执行失败");
+          void this.#recordProfileFailure(evt.provider, evt.profileId, fatalError || "执行失败", { source: "turn" });
         } else if (normalizedStatus === "completed") {
           void this.#recordProfileSuccess(evt.provider, evt.profileId);
         }
@@ -2142,13 +2212,17 @@ export class ProviderHub {
     await this.#broadcastProfilesUpdated().catch(() => null);
   }
 
-  async #recordProfileFailure(provider, profileId, error, { broadcast = true } = {}) {
+  async #recordProfileFailure(provider, profileId, error, { broadcast = true, source = "" } = {}) {
     if (this.#closed || !provider || !profileId || isIgnorableTurnError(error)) return;
     const key = formatProfileKey(provider, profileId);
-    const prev = this.#metaStore.getProfileMeta(key);
+    const rawPrev = this.#metaStore.getProfileMeta(key);
+    const prev = normalizeProfileHealth(rawPrev, { installed: true });
     const classified = classifyProfileError(error);
+    if (classified.status === "unknown") return;
+    if (source === "turn" && classified.reasonCode === "error") return;
     const patch = {
       ...classified,
+      ...(provider === "codex" && source === "probe" ? { detail: classified.shortReason } : {}),
       ...(provider === "codex" && classified.reasonCode === "official_client_only"
         ? { codexExecSuggested: true }
         : {}),
@@ -2159,9 +2233,10 @@ export class ProviderHub {
     if (
       broadcast
       && (
-        prev?.status !== classified.status
-        || prev?.reasonCode !== classified.reasonCode
-        || (patch.codexExecSuggested && !prev?.codexExecSuggested)
+        prev.status !== classified.status
+        || prev.reasonCode !== classified.reasonCode
+        || (Number(prev.cooldownUntil) || 0) !== (Number(classified.cooldownUntil) || 0)
+        || (patch.codexExecSuggested && !prev.codexExecSuggested)
       )
     ) {
       await this.#broadcastProfilesUpdated().catch(() => null);
@@ -2217,7 +2292,7 @@ export class ProviderHub {
             installed: sortedProfiles.some((p) => p.installed),
             profileCount: sortedProfiles.length,
             availableCount,
-            protocol: provider.isGenericAcp ? "acp" : "native",
+            protocol: provider.id === "web" ? "web-bridge" : (provider.isGenericAcp ? "acp" : "native"),
             autoDiscovered: Boolean(provider.spec?.autoDiscovered),
             customConfigured: Boolean(provider.spec?.customConfigured),
             manualHint: provider.spec?.manualHint || "",
@@ -2308,6 +2383,7 @@ export class ProviderHub {
       const key = p.key || `${p.provider}:${p.id}`;
       return {
         ...p,
+        ...(p.provider === "codex" ? detectCodexAuth(p, this.#env, { dataDir: this.#dataDir }) : {}),
         quota: quotaByKey[key] || null,
       };
     });
@@ -2462,6 +2538,7 @@ export class ProviderHub {
         const probeRes = await (impl.probeProfile
           ? impl.probeProfile(target.id)
           : impl.listModels(target.id).then((items) => ({ ok: true, latencyMs: null, modelCount: items?.length || 0 })));
+        if (probeRes?.ok === false) throw new Error("接口测通未通过");
         await this.#recordProfileSuccess(target.provider, target.id, {
           latencyMs: probeRes?.latencyMs ?? null,
           broadcast: false,
@@ -2474,22 +2551,23 @@ export class ProviderHub {
           latencyMs: probeRes?.latencyMs ?? null,
         };
       } catch (error) {
-        await this.#recordProfileFailure(target.provider, target.id, error, { broadcast: false });
+        await this.#recordProfileFailure(target.provider, target.id, error, { broadcast: false, source: "probe" });
+        const publicError = target.provider === "codex" ? new Error(classifyProfileError(error).shortReason || "接口测通失败") : error;
         return {
           provider: target.provider,
           profileId: target.id,
           key: target.key,
           ok: false,
-          error: error?.message || "测通失败",
+          error: publicError?.message || "测通失败",
         };
       }
     }));
 
     const payload = await this.#broadcastProfilesUpdated();
-    return { ok: true, results, ...payload };
+    return { ...payload, ok: results.every((item) => item.ok), results };
   }
 
-  async updateProfileMeta({ provider = "", profileId = "", disabled, alias, codexExecMode, codexExecSuggested } = {}) {
+  async updateProfileMeta({ provider = "", profileId = "", disabled, alias, note, codexExecMode, codexExecSuggested } = {}) {
     const cleanProvider = String(provider || "").trim();
     const cleanProfileId = String(profileId || "").trim();
     if (!cleanProvider || !cleanProfileId) {
@@ -2502,6 +2580,9 @@ export class ProviderHub {
     if (alias !== undefined) {
       patch.alias = String(alias || "");
       patch.autoAliasSource = "manual";
+    }
+    if (note !== undefined) {
+      patch.note = String(note ?? "");
     }
     if (codexExecMode !== undefined) {
       patch.codexExecMode = Boolean(codexExecMode);
@@ -2531,7 +2612,7 @@ export class ProviderHub {
     return { ok: true, key, ...payload };
   }
 
-  async createProfile({ provider = "", name = "", customHome = "" } = {}) {
+  async createProfile({ provider = "", name = "", customHome = "", localWriteNonce } = {}) {
     const cleanProvider = String(provider || "").trim().toLowerCase();
     const impl = this.getProvider(cleanProvider);
     const currentProfiles = await impl.listProfiles().catch(() => []);
@@ -2542,6 +2623,8 @@ export class ProviderHub {
       provider: cleanProvider,
       name,
       customHome,
+      localWriteNonce,
+      env: this.#env,
       existingHomes,
       existingIds,
     });
@@ -2603,8 +2686,15 @@ export class ProviderHub {
     apiKey = "",
     baseUrl = "",
     model = "",
+    wireApi = "",
     authJson = "",
     archiveId = "",
+    localWriteNonce,
+    replaceExisting = false,
+    importMode,
+    duplicateAction,
+    providerMode,
+    testConnection = false,
     openOnHost = true,
   } = {}) {
     const cleanProvider = String(provider || "").trim().toLowerCase();
@@ -2618,7 +2708,7 @@ export class ProviderHub {
       ? (opts = {}) => this.#terminalService.createSession({ ...opts, kind: "login" })
       : null;
     if (
-      (cleanProvider === "codex" && (mode === "token" || mode === "restore-token" || mode === "apikey"))
+      (cleanProvider === "codex" && (mode === "token" || mode === "restore-token" || mode === "apikey" || mode === "clear-apikey"))
       || (cleanProvider === "claude" && (mode === "apikey" || mode === "clear-apikey"))
     ) {
       const prefix = `${cleanProvider}:${cleanProfileId}:`;
@@ -2632,13 +2722,15 @@ export class ProviderHub {
       ...(apiKey ? { apiKey: String(apiKey) } : {}),
       ...(baseUrl ? { baseUrl: String(baseUrl) } : {}),
       ...(model ? { model: String(model) } : {}),
+      ...(wireApi ? { wireApi: String(wireApi) } : {}),
       ...(authJson ? { authJson: String(authJson) } : {}),
       ...(archiveId ? { archiveId: String(archiveId) } : {}),
+      localWriteNonce, replaceExisting, importMode, duplicateAction, providerMode, testConnection,
       openOnHost: openOnHost !== false,
       createLoginTerminal,
     });
     if (
-      (cleanProvider === "codex" && (mode === "token" || mode === "restore-token" || mode === "refresh" || mode === "apikey"))
+      (cleanProvider === "codex" && (mode === "token" || mode === "restore-token" || mode === "refresh" || mode === "apikey" || mode === "clear-apikey"))
       || (cleanProvider === "claude" && (mode === "apikey" || mode === "clear-apikey"))
     ) {
       return { ...result, ...await this.#broadcastProfilesUpdated() };
@@ -2680,6 +2772,193 @@ export class ProviderHub {
       data.push(...list);
     });
     return { data, byProvider };
+  }
+
+  async listDispatchModels({ provider = "", profileId = "", availableOnly = false, refresh = false } = {}) {
+    const cleanProvider = String(provider || "").trim().toLowerCase();
+    const cleanProfileId = String(profileId || "").trim();
+    const summary = await this.listProvidersAndProfiles({ refreshQuotas: refresh });
+    const allProfiles = Array.isArray(summary?.profiles) ? summary.profiles : [];
+    const scopedProfiles = allProfiles.filter((p) => {
+      if (cleanProvider && String(p?.provider || "").toLowerCase() !== cleanProvider) return false;
+      if (cleanProfileId && String(p?.id || "") !== cleanProfileId) return false;
+      return true;
+    });
+
+    const modelCache = new Map();
+    const fetchModelsForProfile = async (p) => {
+      const impl = this.getProvider(p.provider);
+      if (!impl || typeof impl.listModels !== "function") return [];
+      const cacheKey = `${p.provider}::${p.endpointHost || ""}::${p.modelProvider || ""}`;
+      if (p.provider !== "codex" && p.provider !== "claude" && modelCache.has(cacheKey)) {
+        return modelCache.get(cacheKey);
+      }
+      try {
+        const raw = await impl.listModels(p.id);
+        const list = (Array.isArray(raw) ? raw : []).map((m) => ({
+          id: String(m?.id || m?.model || "").trim(),
+          displayName: String(m?.displayName || m?.id || m?.model || "").trim(),
+          isDefault: Boolean(m?.isDefault),
+          description: String(m?.description || "").trim(),
+          supportedReasoningEfforts: Array.isArray(m?.supportedReasoningEfforts) ? m.supportedReasoningEfforts : [],
+        })).filter((m) => m.id);
+        modelCache.set(cacheKey, list);
+        return list;
+      } catch {
+        return modelCache.get(cacheKey) || [];
+      }
+    };
+
+    const entries = await Promise.all(scopedProfiles.map(async (p) => {
+      const health = p.health || {};
+      const quota = p.quota || null;
+      const remPct = typeof quota?.primary?.remainingPercent === "number" && Number.isFinite(quota.primary.remainingPercent)
+        ? quota.primary.remainingPercent
+        : null;
+
+      let dispatchStatus = "available";
+      let unavailableReason = "";
+      const unauthenticatedProfile = Boolean(
+        p.needsLogin
+        || (p.provider === "codex" && (
+          ["api_missing_key", "corrupted"].includes(p.localDetectionState)
+          || p.keySource === "missing"
+          || p.authenticated === false
+          || p.ready === false
+        ))
+        || (p.account?.signedIn === false && !p.authenticated && !p.apiConfig?.configured),
+      );
+      if (!p.installed) {
+        dispatchStatus = "not_installed";
+        unavailableReason = "未安装";
+      } else if (health.disabled) {
+        dispatchStatus = "disabled";
+        unavailableReason = "已停用";
+      } else if (p.provider === "web" && !p.online) {
+        dispatchStatus = "unavailable";
+        unavailableReason = p.account?.label || "标签页未打开";
+      } else if (unauthenticatedProfile) {
+        dispatchStatus = "needs_login";
+        unavailableReason = p.provider === "web" ? (p.account?.label || "需在浏览器登录") : "CLI 未登录";
+      } else if (health.status === "cooldown") {
+        dispatchStatus = "cooldown";
+        unavailableReason = health.shortReason || "限额冷却中";
+      } else if (health.status === "unavailable") {
+        dispatchStatus = "unavailable";
+        unavailableReason = health.shortReason || health.detail || "暂不可用";
+      } else if (quota?.available === false || remPct === 0) {
+        dispatchStatus = "exhausted";
+        unavailableReason = quota?.summaryText || "额度已耗尽";
+      }
+
+      const available = dispatchStatus === "available";
+      const shouldFetchModels = Boolean(p.installed && !health.disabled);
+      const models = shouldFetchModels ? await fetchModelsForProfile(p) : [];
+      const defaultModel = models.find((m) => m.isDefault)?.id || models[0]?.id || "";
+
+      const note = String(health.note || "").trim();
+      const defaultInfo = [
+        health.alias || p.label || p.id,
+        p.account?.email || p.account?.label || "",
+        quota?.planLabel || "",
+        p.endpointLabel || "",
+      ].filter(Boolean).join(" · ");
+
+      const homeDir = String(p.cliConfigDir || p.home || "").trim();
+      const quotedHome = homeDir ? `'${homeDir.replace(/'/g, "'\\''")}'` : "";
+      const defaultClaudeHome = resolve(resolveUserHome(this.#env), ".claude");
+      const isDefaultClaudeHome = Boolean(homeDir && resolve(homeDir) === defaultClaudeHome);
+      const requiresManagedEnv = p.provider === "codex" && Boolean(p.hasEnvOverrides);
+      let cliCommand = "";
+      if (p.provider === "codex" && !requiresManagedEnv) {
+        const envKeys = p.isolated === true
+          ? [...new Set(["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME", ...readCodexConnectionConfig(homeDir).envKeys])].filter((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
+          : [];
+        const prefix = envKeys.length ? `env ${envKeys.map((name) => `-u ${name}`).join(" ")} ` : "";
+        cliCommand = `${prefix}${quotedHome ? `CODEX_HOME=${quotedHome} ` : ""}codex exec`;
+      } else if (p.provider === "claude") {
+        cliCommand = isDefaultClaudeHome
+          ? "env -u CLAUDE_CONFIG_DIR claude -p"
+          : (quotedHome ? `CLAUDE_CONFIG_DIR=${quotedHome} claude -p` : "claude -p");
+      } else if (p.provider === "gemini") {
+        cliCommand = "gemini";
+      }
+
+      return {
+        key: p.key || `${p.provider}:${p.id}`,
+        provider: p.provider,
+        providerLabel: p.providerLabel || p.provider,
+        profileId: p.id,
+        label: p.label || p.id,
+        alias: String(health.alias || "").trim(),
+        note,
+        noteSource: note ? "custom" : "default",
+        defaultInfo,
+        account: p.account || null,
+        endpointLabel: String(p.endpointLabel || "").trim(),
+        endpointHost: String(p.endpointHost || "").trim(),
+        available,
+        dispatchStatus,
+        unavailableReason,
+        health: {
+          status: health.status || "unknown",
+          shortReason: String(health.shortReason || "").trim(),
+          detail: String(health.detail || "").trim(),
+          cooldownUntil: Number(health.cooldownUntil) || 0,
+          disabled: Boolean(health.disabled),
+          latencyMs: health.latencyMs ?? null,
+          codexExecMode: Boolean(health.codexExecMode),
+        },
+        quota: quota
+          ? {
+            available: quota.available !== false,
+            planLabel: String(quota.planLabel || "").trim(),
+            summaryText: String(quota.summaryText || "").trim(),
+            remainingPercent: remPct,
+            resetsAt: quota.primary?.resetsAt || null,
+          }
+          : null,
+        models,
+        defaultModel,
+        dispatchHint: {
+          home: homeDir,
+          cliCommand,
+          // Overrides are private: dispatch via RemoDeck instead of a bare CLI command.
+          requiresManagedEnv,
+        },
+      };
+    }));
+
+    const availableEntries = entries.filter((e) => e.available);
+    const recommended = [...availableEntries].sort((a, b) => {
+      const rankA = a.health.status === "healthy" ? 0 : 1;
+      const rankB = b.health.status === "healthy" ? 0 : 1;
+      if (rankA !== rankB) return rankA - rankB;
+      const pctA = a.quota?.remainingPercent ?? 50;
+      const pctB = b.quota?.remainingPercent ?? 50;
+      if (pctA !== pctB) return pctB - pctA;
+      const latA = Number.isFinite(a.health.latencyMs) ? a.health.latencyMs : Number.MAX_SAFE_INTEGER;
+      const latB = Number.isFinite(b.health.latencyMs) ? b.health.latencyMs : Number.MAX_SAFE_INTEGER;
+      return latA - latB;
+    });
+
+    const filtered = availableOnly ? availableEntries : entries;
+    return {
+      updatedAt: summary?.quotasUpdatedAt || Math.floor(Date.now() / 1000),
+      totalCount: entries.length,
+      availableCount: availableEntries.length,
+      profiles: filtered,
+      recommended: recommended.slice(0, 5).map((item) => ({
+        key: item.key,
+        provider: item.provider,
+        profileId: item.profileId,
+        defaultModel: item.defaultModel,
+        requiresManagedEnv: item.dispatchHint.requiresManagedEnv,
+        note: item.note || item.defaultInfo,
+        remainingPercent: item.quota?.remainingPercent ?? null,
+        summaryText: item.quota?.summaryText || "",
+      })),
+    };
   }
 
   async #readNativeQueuedTurns(threadId) {
@@ -3043,6 +3322,10 @@ export class ProviderHub {
     };
   }
 
+  async setProjectMeta(cwd, patch) {
+    return this.#metaStore.setProjectMeta(cwd, patch);
+  }
+
   listProjectsMeta() {
     return this.#metaStore.listProjects();
   }
@@ -3325,14 +3608,20 @@ export class ProviderHub {
     });
   }
 
-  async resolveThreadOutputFile(compositeId, rawPath, { allowDirectory = false } = {}) {
+  async resolveThreadOutputFile(compositeId, rawPath, {
+    allowDirectory = false,
+    maxBytes = MAX_PREVIEW_OUTPUT_FILE_BYTES,
+  } = {}) {
     const cleanRef = String(rawPath || "").trim();
     const { cleanPath } = splitFilePathAndAnchor(cleanRef);
     const ext = extname(cleanPath).toLowerCase();
     const isRaster = Boolean(ALLOWED_PREVIEW_IMAGE_MIMES[ext]);
+    const effectiveMaxBytes = isRaster
+      ? MAX_PREVIEW_IMAGE_BYTES
+      : (Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : MAX_PREVIEW_OUTPUT_FILE_BYTES);
     return this.#resolveScopedThreadFile(compositeId, rawPath, {
       imagesOnly: isRaster,
-      maxBytes: isRaster ? MAX_PREVIEW_IMAGE_BYTES : MAX_PREVIEW_OUTPUT_FILE_BYTES,
+      maxBytes: effectiveMaxBytes,
       allowEmpty: !isRaster,
       allowDirectory: Boolean(allowDirectory) && !isRaster,
     });
@@ -3700,6 +3989,41 @@ export class ProviderHub {
     return this.#taskStore;
   }
 
+  async #openVaultForWeb() {
+    if (this.#metaStore.getSettings().sharedMemoryEnabled === false) return null;
+    let root = await resolveVaultPath({ env: this.#env, dataDir: this.#dataDir });
+    if (!root) {
+      const candidate = defaultVaultPath(this.#dataDir);
+      if (!candidate || !existsSync(candidate)) return null;
+      root = candidate;
+    }
+    return new MemoryVault(root);
+  }
+
+  async #readMemoryBriefForWeb(cwd = "") {
+    try {
+      const vault = await this.#openVaultForWeb();
+      if (!vault) return "";
+      const scope = await vault.resolveTopic({ cwd: String(cwd || "").trim() });
+      if (!scope) return "";
+      return await vault.brief({ scope, maxChars: 1200 });
+    } catch {
+      return "";
+    }
+  }
+
+  async #searchMemoryForWeb(query = "", cwd = "") {
+    try {
+      const vault = await this.#openVaultForWeb();
+      if (!vault) return [];
+      const scope = await vault.resolveTopic({ cwd: String(cwd || "").trim() }).catch(() => "");
+      if (!scope) return [];
+      return await vault.search(query, { scope, limit: 6 });
+    } catch {
+      return [];
+    }
+  }
+
   // One-line shared-memory pointer for new sessions in a known project (explicit topic wins over cwd match); skipped for slash commands or when disabled/empty.
   async #memoryPointer({ cwd, text, topic }) {
     const cleanCwd = String(cwd || "").trim();
@@ -3876,7 +4200,7 @@ export class ProviderHub {
 
     let res;
     try {
-      const brief = memoryBrief ? await this.#memoryPointer({ cwd, text, topic: memoryTopic }) : "";
+      const brief = (memoryBrief && provider !== "web") ? await this.#memoryPointer({ cwd, text, topic: memoryTopic }) : "";
       const taskLine = (preparedTask?.task && !isSlash)
         ? await this.#buildTaskPromptLine(preparedTask.task, {
             currentCwd: cwd,
@@ -4088,7 +4412,7 @@ export class ProviderHub {
       }
       profileLabel = profile.label || "";
     }
-    const forkName = `${baseName} (${targetProvider ? `${PROVIDER_LABELS[providerId]} 接续` : "分叉"})`;
+    const forkName = `${baseName} (${targetProvider ? `${getProviderLabel(providerId)} 接续` : "分叉"})`;
 
     if (
       parsed.provider === "codex"
@@ -4139,6 +4463,7 @@ export class ProviderHub {
       permissionMode: origThread.permissionMode || "workspace",
       forkedFrom: {
         threadId: cleanThreadId,
+        provider: parsed.provider,
         turnIndex: cutIndex,
         turnId: lastTurnId,
       },
@@ -4161,7 +4486,85 @@ export class ProviderHub {
     return { ok: true, thread: enriched, native: false };
   }
 
-  async sendTurn({
+  async buildTaskHandoff(taskId, { budgetTokens = HANDOFF_TOKEN_BUDGET } = {}) {
+    const cleanTaskId = String(taskId || "").trim();
+    if (!cleanTaskId) {
+      throw Object.assign(new Error("缺少任务 ID"), { status: 400 });
+    }
+    if (!this.#taskStore) {
+      throw Object.assign(new Error("任务存储未就绪"), { status: 500 });
+    }
+    const task = await this.#taskStore.get(cleanTaskId);
+    if (!task) {
+      throw Object.assign(new Error(`任务不存在：${cleanTaskId}`), { status: 404 });
+    }
+    const [ancestors, children, logs] = await Promise.all([
+      this.#taskStore.getAncestors(cleanTaskId).catch(() => []),
+      this.#taskStore.getChildren(cleanTaskId).catch(() => []),
+      this.#taskStore.readLogs(cleanTaskId, { limit: 12 }).catch(() => []),
+    ]);
+
+    const latestThreadId = Array.isArray(task.threadIds) && task.threadIds.length
+      ? task.threadIds[task.threadIds.length - 1]
+      : "";
+    let latestTurns = [];
+    let sourceAgent = "";
+    if (latestThreadId) {
+      const parsed = tryParseCompositeThreadId(latestThreadId);
+      if (parsed) sourceAgent = getProviderLabel(parsed.provider);
+      try {
+        const read = await this.readThread(latestThreadId, { detail: "full", limit: 20 });
+        latestTurns = Array.isArray(read?.thread?.turns) ? read.thread.turns : [];
+      } catch {}
+    }
+
+    let handoff;
+    if (latestTurns.length > 0) {
+      handoff = extractStructuredHandoffFromTurns(latestTurns, {
+        title: task.title,
+        cwd: task.cwd || "",
+        sourceAgent,
+        task,
+        taskLogs: logs,
+        budget: budgetTokens,
+      });
+    } else {
+      const parentLine = ancestors.length ? `父任务链路：${ancestors.map((a) => a.title).join(" › ")}` : "";
+      const childLine = children.length ? `子任务：${children.map((c) => `${c.title}[${c.status}]`).join("、")}` : "";
+      handoff = compactHandoff({
+        title: task.title,
+        cwd: task.cwd || "",
+        sourceAgent,
+        summary: [task.goal ? `目标：${task.goal}` : "", parentLine, childLine].filter(Boolean).join("；") || task.title,
+        keyDecisions: Array.isArray(task.criteria) ? task.criteria.map((c) => `验收：${c}`) : [],
+        activeFiles: [],
+        pendingTasks: logs.slice(-6).map((l) => String(l?.text || "").trim()).filter(Boolean),
+        latestExcerpt: task.planRef?.excerpt || "",
+      }, budgetTokens);
+    }
+
+    const handle = `rd-${createHash("sha256").update(`${cleanTaskId}:${Date.now()}`).digest("hex").slice(0, 8)}`;
+    const markdown = formatStructuredHandoffMarkdown(handoff);
+    return {
+      handle,
+      taskId: cleanTaskId,
+      handoff,
+      markdown,
+      tokenEstimate: handoff.tokenEstimate,
+    };
+  }
+
+  async sendTurn(options = {}) {
+    try { return await this.#sendTurn(options); }
+    catch (error) {
+      let parsed = {};
+      try { parsed = parseCompositeThreadId(options.threadId); } catch {}
+      error.errorMeta ||= codexErrorMeta(error, { provider: parsed.provider || "", profileId: parsed.profileId || "", turnCreated: true });
+      throw error;
+    }
+  }
+
+  async #sendTurn({
     threadId,
     cwd = "",
     text = "",
@@ -4207,7 +4610,23 @@ export class ProviderHub {
       };
     }
     if (forkDraft && !forkDraft.materializedThreadId) {
-      const promptWithContext = buildForkContextPrompt(await this.#forkStore.getPrefixTurns(forkDraft.id), text);
+      const prefixTurns = await this.#forkStore.getPrefixTurns(forkDraft.id);
+      const sourceThreadId = forkDraft.forkedFrom?.threadId || "";
+      const sourceProvider = forkDraft.forkedFrom?.provider || tryParseCompositeThreadId(sourceThreadId)?.provider || "";
+      const linkedTask = (this.#taskStore && sourceThreadId)
+        ? await this.#taskStore.findByThreadId(sourceThreadId).catch(() => null)
+        : null;
+      const linkedLogs = (this.#taskStore && linkedTask?.id)
+        ? await this.#taskStore.readLogs(linkedTask.id, { limit: 6 }).catch(() => [])
+        : [];
+      const promptWithContext = buildForkContextPrompt(prefixTurns, text, {
+        crossProvider: Boolean(sourceProvider && sourceProvider !== forkDraft.provider),
+        title: forkDraft.title || forkDraft.name || "",
+        cwd: cwd || forkDraft.cwd || "",
+        sourceAgent: sourceProvider ? getProviderLabel(sourceProvider) : "",
+        task: linkedTask,
+        taskLogs: linkedLogs,
+      });
       const started = await this.startThread({
         provider: forkDraft.provider,
         profileId: forkDraft.profileId,
@@ -4329,6 +4748,7 @@ export class ProviderHub {
         if (hadPrevUserText) this.#lastTurnUserText.set(threadId, prevUserText);
         else this.#lastTurnUserText.delete(threadId);
       }
+      error.errorMeta ||= codexErrorMeta(error, { provider: parsed.provider, profileId: parsed.profileId, turnCreated: true });
       void this.#recordProfileFailure(parsed.provider, parsed.profileId, error);
       throw error;
     }
@@ -4802,6 +5222,15 @@ export class ProviderHub {
     return this.#metaStore.getSettings();
   }
 
+  #acpMcpServers(clientId = "") {
+    const settings = this.#metaStore.getSettings?.() || {};
+    return resolveComputerUseAcpMcpServers({
+      enabled: Boolean(settings.computerUseAcpMcp),
+      client: clientId,
+      env: this.#env,
+    });
+  }
+
   #agyAutoCompactOptions() {
     const settings = this.#metaStore.getSettings?.() || {};
     return {
@@ -4958,13 +5387,13 @@ export class ProviderHub {
       clearTimeout(timer);
     }
     this.#drainTimers.clear();
+    await Promise.all(this.providerList().map((p) => p.close?.().catch(() => {})));
     await Promise.all([
       this.#queue.flush(),
       this.#inflightStore.flush(),
       this.#metaStore.flush(),
       this.#goalController.flush(),
       this.#searchIndex?.close().catch(() => {}),
-      ...this.providerList().map((p) => p.close?.().catch(() => {})),
     ]);
     await this.#executionStats.flush();
   }

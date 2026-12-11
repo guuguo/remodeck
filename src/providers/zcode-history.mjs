@@ -474,6 +474,7 @@ export function convertZCodeProtocolMessagesToTurns(messages = []) {
         items: [{
           id: `${msgId}:user`,
           type: "userMessage",
+          ...(createdSec ? { createdAt: createdSec } : {}),
           content,
         }],
       };
@@ -506,7 +507,13 @@ export function convertZCodeProtocolMessagesToTurns(messages = []) {
         if (part.type === "reasoning" && typeof part.text === "string" && part.text) {
           currentTurn.items.push({ id: pid, type: "reasoning", text: part.text });
         } else if (part.type === "text" && typeof part.text === "string" && part.text) {
-          currentTurn.items.push({ id: pid, type: "agentMessage", text: part.text });
+          const msgTs = completedSec || createdSec;
+          currentTurn.items.push({
+            id: pid,
+            type: "agentMessage",
+            text: part.text,
+            ...(msgTs ? { createdAt: createdSec || msgTs, completedAt: msgTs } : {}),
+          });
         } else if (part.type === "tool") {
           currentTurn.items.push(buildToolItem(part));
         } else if (part.type === "step-finish" && part.tokens) {

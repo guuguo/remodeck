@@ -246,7 +246,16 @@ async function runTurnBehavior(thread, turn, text) {
     return;
   }
 
-  if (text.includes("[SLOW]")) {
+  if (text.includes("[MODEL_CAPACITY]")) {
+    send({ method: "error", params: {
+      threadId: thread.id,
+      turnId: turn.id,
+      willRetry: true,
+      error: { message: "Reconnecting... 1/5", additionalDetails: "Selected model is at capacity. Please try a different model." },
+    } });
+  }
+
+  if (text.includes("[SLOW]") || text.includes("[MODEL_CAPACITY]")) {
     await new Promise((resolve) => {
       const timer = setTimeout(() => {
         if (!slowTurns.has(turn.id)) return;

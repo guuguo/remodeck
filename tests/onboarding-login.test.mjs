@@ -82,8 +82,9 @@ if (args[0] === "login" && args.includes("--with-api-key")) {
     "https://auth.openai.com/codex/device",
   );
 
-  // 2. API key login writes to stdin only and never echoes secret in response
+  // 2. API key login writes auth.json directly and never echoes secret in response
   const secret = "sk-test-secret-do-not-leak";
+  await writeFile(resolve(codexHome, "config.toml"), 'approval_policy = "on-request"\n', "utf8");
   const keyRes = await provider.startProfileLogin("default", {
     mode: "apikey",
     apiKey: secret,
@@ -91,8 +92,75 @@ if (args[0] === "login" && args.includes("--with-api-key")) {
   assert.equal(keyRes.ok, true);
   assert.equal(keyRes.mode, "apikey");
   assert.equal(keyRes.signedIn, true);
+  assert.equal(keyRes.endpointLabel, "OpenAI API");
   assert.equal(JSON.stringify(keyRes).includes(secret), false);
-  assert.equal(await readFile(capturedStdinFile, "utf8"), secret);
+  const authSaved = JSON.parse(await readFile(resolve(codexHome, "auth.json"), "utf8"));
+  assert.equal(authSaved.auth_mode, "apikey");
+  assert.equal(authSaved.OPENAI_API_KEY, secret);
+  const cfgOfficial = await readFile(resolve(codexHome, "config.toml"), "utf8");
+  assert.match(cfgOfficial, /approval_policy = "on-request"/);
+
+  // 3. Third-party OpenAI-compatible API validation & config.toml generation
+  await assert.rejects(
+    () => provider.startProfileLogin("default", { mode: "apikey", apiKey: "sk-x", baseUrl: "ftp://bad.example.com" }),
+    (err) => err?.status === 400,
+  );
+  await assert.rejects(
+    () => provider.startProfileLogin("default", { mode: "apikey", apiKey: "sk-x", baseUrl: "https://openrouter.ai/api/v1", wireApi: "invalid" }),
+    (err) => err?.status === 400,
+  );
+
+  const thirdSecret = "sk-or-secret-never-echo";
+  const orRes = await provider.startProfileLogin("default", {
+    mode: "apikey",
+    apiKey: thirdSecret,
+    baseUrl: "https://openrouter.ai/api/v1/",
+    model: "openai/gpt-5.3-codex",
+    wireApi: "chat",
+  });
+  assert.equal(orRes.ok, true);
+  assert.equal(orRes.baseUrl, "https://openrouter.ai/api/v1");
+  assert.equal(orRes.model, "openai/gpt-5.3-codex");
+  assert.equal(orRes.wireApi, "chat");
+  assert.equal(orRes.endpointLabel, "OpenRouter");
+  assert.equal(JSON.stringify(orRes).includes(thirdSecret), false);
+
+  const cfgThird = await readFile(resolve(codexHome, "config.toml"), "utf8");
+  assert.match(cfgThird, /model_provider = "custom_api"/);
+  assert.match(cfgThird, /model = "openai\/gpt-5\.3-codex"/);
+  assert.match(cfgThird, /\[model_providers\.custom_api\]/);
+  assert.match(cfgThird, /base_url = "https:\/\/openrouter\.ai\/api\/v1"/);
+  assert.match(cfgThird, /wire_api = "chat"/);
+  assert.match(cfgThird, /requires_openai_auth = true/);
+  assert.match(cfgThird, /approval_policy = "on-request"/);
+
+  // 4. Updating baseUrl/model with blank apiKey preserves existing secret & listProfiles exposes apiConfig safely
+  const dsRes = await provider.startProfileLogin("default", {
+    mode: "apikey",
+    apiKey: "",
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+    wireApi: "chat",
+  });
+  assert.equal(dsRes.endpointLabel, "DeepSeek");
+  const authAfterPreserve = JSON.parse(await readFile(resolve(codexHome, "auth.json"), "utf8"));
+  assert.equal(authAfterPreserve.OPENAI_API_KEY, thirdSecret);
+
+  const profiles = await provider.listProfiles();
+  assert.equal(profiles[0].endpointLabel, "DeepSeek");
+  assert.equal(profiles[0].apiConfig?.configured, true);
+  assert.equal(profiles[0].apiConfig?.hasApiKey, true);
+  assert.equal(profiles[0].apiConfig?.wireApi, "chat");
+  assert.equal(profiles[0].apiConfig?.model, "deepseek-chat");
+  assert.equal(JSON.stringify(profiles).includes(thirdSecret), false);
+
+  // 5. clear-apikey removes API key and custom_api section while preserving user config
+  const clearRes = await provider.startProfileLogin("default", { mode: "clear-apikey" });
+  assert.equal(clearRes.ok, true);
+  assert.equal(clearRes.cleared, true);
+  const cfgCleared = await readFile(resolve(codexHome, "config.toml"), "utf8");
+  assert.doesNotMatch(cfgCleared, /custom_api/);
+  assert.match(cfgCleared, /approval_policy = "on-request"/);
 });
 
 test("ClaudeProvider and AntigravityProvider startProfileLogin launch inside embedded terminal and capture OAuth URLs", async (t) => {

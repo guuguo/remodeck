@@ -1244,7 +1244,7 @@ test("compact mobile visual helpers and index.html preserve all existing IDs and
   assert.match(turboMeta.icon, /<svg[^>]*ac-icon-bolt/);
   assert.equal(turboMeta.shortLabel, "Turbo");
   assert.equal(turboMeta.tone, "turbo");
-  assert.equal(turboMeta.label, "Turbo（自动批准）");
+  assert.equal(turboMeta.label, "Turbo · 全自动·不询问");
 
   assert.equal(permissionVisualMeta("plan").tone, "plan");
   assert.equal(providerVisualMeta("antigravity").glyph, "");
@@ -1336,8 +1336,14 @@ test("compact mobile visual helpers and index.html preserve all existing IDs and
     "relayAdvancedSection",
     "sidebarFooterBar",
     "sidebarUpdateBtn",
+    "sidebarSettingsBtn",
+    "openSettingsModalBtn",
     "openUpdateModalBtn",
     "updateModal",
+    "updateGoToSettingsBtn",
+    "settingsModal",
+    "settingsLocalUsageTrackingToggle",
+    "localeSelect",
     "updateStatePill",
     "updateTabNotesBadge",
     "updateTabSettingsBadge",
@@ -1353,6 +1359,10 @@ test("compact mobile visual helpers and index.html preserve all existing IDs and
     "agyAutoCompactToggle",
     "agyAutoCompactTokensSelect",
     "agyAutoRetryAuth401Toggle",
+    "sharedMemoryToggle",
+    "computerUseToggle",
+    "memoryVaultPathInput",
+    "mcpBridgeModalBody",
     "cliUpdateCard",
     "checkCliUpdatesBtn",
     "cliVersionsList",
@@ -1364,6 +1374,31 @@ test("compact mobile visual helpers and index.html preserve all existing IDs and
     "applyUpdateBtn",
   ]) {
     assert.match(html, new RegExp(`id="${requiredId}"`), `missing required DOM id: ${requiredId}`);
+  }
+  assert.doesNotMatch(html, /id="mcpBridgeModal"/, "standalone mcpBridgeModal should be merged into settingsModal");
+  const updateModalMatch = html.match(/<dialog id="updateModal"[\s\S]*?<\/dialog>/);
+  assert.ok(updateModalMatch, "updateModal dialog must exist");
+  for (const id of ["autoCheckUpdateToggle", "autoUpdateToggle", "autoUpdateDesktopToggle", "autoUpdateCliToggle"]) {
+    assert.match(updateModalMatch[0], new RegExp(`id="${id}"`), `updateModal must retain ${id}`);
+  }
+  for (const id of ["agentAutoTitleToggle", "agyAutoCompactToggle", "agyAutoRetryAuth401Toggle", "sharedMemoryToggle", "computerUseToggle", "memoryVaultPathInput"]) {
+    assert.doesNotMatch(updateModalMatch[0], new RegExp(`id="${id}"`), `updateModal must not contain ${id}`);
+  }
+  const settingsModalMatch = html.match(/<dialog id="settingsModal"[\s\S]*?<\/dialog>/);
+  assert.ok(settingsModalMatch, "settingsModal dialog must exist");
+  for (const id of [
+    "localeSelect",
+    "agentAutoTitleToggle",
+    "settingsLocalUsageTrackingToggle",
+    "agyAutoCompactToggle",
+    "agyAutoCompactTokensSelect",
+    "agyAutoRetryAuth401Toggle",
+    "sharedMemoryToggle",
+    "memoryVaultPathInput",
+    "computerUseToggle",
+    "mcpBridgeModalBody",
+  ]) {
+    assert.match(settingsModalMatch[0], new RegExp(`id="${id}"`), `settingsModal must contain ${id}`);
   }
   assert.doesNotMatch(
     html,
@@ -1761,7 +1796,8 @@ test("profile health classification, sorting, failover, and visual pills handle 
     probingKeys: new Set(["codex:slow"]),
     activeLocked: true,
   });
-  assert.match(html, /data-probe-profile="fast"/);
+  assert.match(html, /data-open-instance-modal="codex"[^>]*>智能体与账号<\/button>/);
+  assert.doesNotMatch(html, /data-probe-profile/);
   assert.match(html, /data-relay-profile="fast"/);
   assert.match(html, /测通中…/);
   assert.doesNotMatch(html, /<script>bad<\/script>/);
@@ -1796,7 +1832,7 @@ test("multi-instance public endpoint extraction, manual /api/profile/probe, and 
     resolve(claudeBad, "settings.json"),
     JSON.stringify({
       env: {
-        ANTHROPIC_BASE_URL: "https://claude-mirror.example.com/api",
+        ANTHROPIC_BASE_URL: "https://claude-user:claude-pass@claude-mirror.example.com/api?token=secret-claude-param#frag",
         ANTHROPIC_AUTH_TOKEN: "secret-should-never-leak",
       },
     }),
@@ -1835,6 +1871,8 @@ test("multi-instance public endpoint extraction, manual /api/profile/probe, and 
   assert.doesNotMatch(initialDump, /secret-should-never-leak/);
   assert.doesNotMatch(initialDump, /sk-must-not-leak/);
   assert.doesNotMatch(initialDump, /secret-url-param/);
+  assert.doesNotMatch(initialDump, /secret-claude-param/);
+  assert.doesNotMatch(initialDump, /claude-pass/);
 
   const cBadInit = initialProv.profiles.find((p) => p.key === "codex:default");
   const clBadInit = initialProv.profiles.find((p) => p.key === "claude:default");
@@ -1905,10 +1943,13 @@ test("hot-extension proxy routes (/api/voice/tts, /api/profile/probe, /api/threa
     mkdir(codexHome, { recursive: true }),
     mkdir(claudeHome, { recursive: true }),
   ]);
+  await writeFile(resolve(agyCli, "antigravity-oauth-token"), "mock-oauth-marker", "utf8");
   t.after(() => rm(root, { recursive: true, force: true }));
 
   const env = {
     ...process.env,
+    HOME: root,
+    USERPROFILE: root,
     CODEX_BIN: MOCK_CODEX_BIN,
     CLAUDE_BIN: MOCK_CLAUDE_BIN,
     AGY_BIN: MOCK_AGY_BIN,
@@ -4748,7 +4789,8 @@ test("renderTurnHtml renders per-turn model badges, inline interrupted resume bu
       health: { status: "available" },
     },
   ]);
-  assert.match(pillsHtml, /data-copy-login-cmd="CLAUDE_CONFIG_DIR=~\/\.claude-claude-hotmail claude auth login --email bob@hotmail\.com"[^>]*>复制登录<\/button>/);
+  assert.match(pillsHtml, /data-open-instance-modal="codex"[^>]*>智能体与账号<\/button>/);
+  assert.doesNotMatch(pillsHtml, /data-copy-login-cmd/);
 });
 
 test("multi-profile colliding handles auto-disambiguate to distinct short aliases with lightweight AI and fallback", async (t) => {
@@ -5706,7 +5748,7 @@ test("markThreadRead prevents reconcileThreadStatusTrackers and syncThreadSummar
   assert.equal(Boolean(ctx.threadReadState.unreadById[threadId]), false);
 });
 
-test("instance manager UI renders pending login, Codex client launch, Claude terminal login, and managed removal cleanly without emojis", () => {
+test("unified accounts UI renders one primary action, overflow operations and managed removal without emojis", () => {
   const needsLoginMeta = profileHealthVisualMeta({
     id: "work-alt",
     provider: "codex",
@@ -5757,20 +5799,21 @@ test("instance manager UI renders pending login, Codex client launch, Claude ter
 
   const codexMgrHtml = renderInstanceManagerListHtml(profiles, { provider: "codex" });
   assert.equal(/\p{Extended_Pictographic}/u.test(codexMgrHtml), false);
-  assert.match(codexMgrHtml, /data-login-profile="work-alt"[^>]*data-login-mode="oauth"[^>]*>浏览器登录<\/button>/);
-  assert.match(codexMgrHtml, /data-login-profile="work-alt"[^>]*data-login-mode="app"[^>]*>开客户端<\/button>/);
+  assert.match(codexMgrHtml, /<span data-account-primary><button[^>]*data-login-profile="work-alt"[^>]*data-login-mode="oauth"[^>]*>登录<\/button><\/span>/);
+  assert.match(codexMgrHtml, /<details class="account-more"><summary[^>]*>⋯<\/summary>/);
+  assert.doesNotMatch(codexMgrHtml, /data-login-mode="app"/);
   assert.match(codexMgrHtml, /data-delete-profile="work-alt"/);
   assert.match(codexMgrHtml, /data-import-codex-token="work-alt"/);
-  assert.match(codexMgrHtml, /data-refresh-codex-token="default"/);
+  assert.match(codexMgrHtml, /data-relogin-copy="default"/);
   assert.match(codexMgrHtml, /data-codex-auth-inbox="default"/);
   assert.doesNotMatch(codexMgrHtml, /data-delete-profile="default"/);
-  assert.match(codexMgrHtml, /托管多开/);
-  assert.match(codexMgrHtml, /本机发现/);
+  assert.match(codexMgrHtml, /<strong>Codex 默认<\/strong>/);
+  assert.match(codexMgrHtml, /<small>ChatGPT 登录<\/small>/);
 
   const claudeMgrHtml = renderInstanceManagerListHtml(profiles, { provider: "claude" });
   assert.equal(/\p{Extended_Pictographic}/u.test(claudeMgrHtml), false);
-  assert.match(claudeMgrHtml, /data-login-profile="claude-alt"[^>]*data-login-mode="terminal"[^>]*>终端登录<\/button>/);
-  assert.match(claudeMgrHtml, /data-copy-login-cmd="CLAUDE_CONFIG_DIR=\/data\/instances\/claude\/claude-alt claude auth login"/);
+  assert.match(claudeMgrHtml, /<span data-account-primary><button[^>]*data-login-profile="claude-alt"[^>]*data-login-mode="embedded"[^>]*>登录<\/button><\/span>/);
+  assert.match(claudeMgrHtml, /<details class="account-more">[\s\S]*data-config-claude-api="claude-alt"/);
   assert.match(claudeMgrHtml, /data-delete-profile="claude-alt"/);
   assert.doesNotMatch(claudeMgrHtml, /data-(?:import|refresh)-codex-token/);
   assert.doesNotMatch(claudeMgrHtml, /data-codex-auth-inbox/);
@@ -5780,16 +5823,18 @@ test("instance manager UI renders pending login, Codex client launch, Claude ter
     allowManageButton: true,
     provider: "codex",
   });
-  assert.match(pillsHtml, /data-login-profile="work-alt"[^>]*>去登录<\/button>/);
+  assert.match(pillsHtml, /data-open-instance-modal="codex"[^>]*>智能体与账号<\/button>/);
   assert.match(pillsHtml, /data-open-instance-modal="codex"/);
 });
 
-test("light theme mode defaults to system preference and toggles manually on top logo without pictographic emojis", async () => {
+test("light theme mode defaults to system preference and toggles manually in appearance settings without pictographic emojis", async () => {
   const html = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
   const css = await readFile(new URL("../public/app.css", import.meta.url), "utf8");
   const wsCss = await readFile(new URL("../public/project-workspace.css", import.meta.url), "utf8");
   const appSource = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
 
+  assert.match(html, /id="brandHomeBtn"/);
+  assert.match(html, /id="themeModeSelect"/);
   assert.match(html, /id="themeToggleBtn"/);
   assert.match(html, /id="sseStatusDot"/);
   assert.match(html, /id="themeToggleIcon"/);
@@ -6637,6 +6682,7 @@ test("apiGet retries transient 502 host_disconnected and 503 host_offline while 
   let postCalls = 0;
   globalThis.fetch = async (url, options = {}) => {
     const target = String(url);
+    if (!/\/api\/test-(?:retry-get|no-retry-post)-50[23](?:$|\?)/.test(target)) return origFetch(url, options);
     if (options.method === "POST") {
       postCalls += 1;
       const is503 = target.includes("503");
@@ -6792,7 +6838,77 @@ test("Claude UI labels advertise API support and Instance Manager exposes API co
       health: { status: "healthy", latencyMs: 320 },
     },
   ], { provider: "claude" });
-  assert.match(mgrHtml, /data-config-claude-api="ds-1"/);
+  assert.match(mgrHtml, /<details class="account-more">[\s\S]*data-config-claude-api="ds-1"/);
   assert.match(mgrHtml, /编辑 API/);
   assert.match(mgrHtml, /API · DeepSeek \(deepseek-chat\)/);
+
+  const codexMgrHtml = renderInstanceManagerListHtml([
+    {
+      id: "cx-api-1",
+      provider: "codex",
+      label: "Codex · OpenRouter",
+      installed: true,
+      managed: true,
+      endpointLabel: "OpenRouter",
+      apiConfig: {
+        configured: true,
+        hasApiKey: true,
+        baseUrl: "https://openrouter.ai/api/v1",
+        model: "openai/gpt-5.3-codex",
+        wireApi: "chat",
+        endpointLabel: "OpenRouter",
+      },
+      account: { signedIn: false, label: "未登录或无法识别" },
+      health: { status: "healthy", latencyMs: 240 },
+    },
+  ], { provider: "codex" });
+  assert.match(codexMgrHtml, /<details class="account-more">[\s\S]*data-config-codex-api="cx-api-1"/);
+  assert.match(codexMgrHtml, /编辑 API/);
+  assert.match(codexMgrHtml, /API · OpenRouter \(openai\/gpt-5\.3-codex\)/);
+});
+
+test("public ESM modules and index.html have zero ?v= cache-bust version mismatches", async () => {
+  const { readdir } = await import("node:fs/promises");
+  const publicDir = fileURLToPath(new URL("../public", import.meta.url));
+  const html = await readFile(resolve(publicDir, "index.html"), "utf8");
+  const verMatch = html.match(/name="ac-ui-version"\s+content="([^"]+)"/);
+  const uiVersion = verMatch?.[1] || "";
+  assert.ok(uiVersion, "index.html should declare ac-ui-version");
+
+  for (const coreAsset of ["./app.css", "./project-workspace.css", "./app.js", "./i18n.js"]) {
+    assert.ok(html.includes(`${coreAsset}?v=${uiVersion}`), `${coreAsset} must match ac-ui-version (${uiVersion})`);
+  }
+
+  const versionsByAsset = new Map();
+  const recordVersion = (asset, version, source) => {
+    const bucket = versionsByAsset.get(asset) || new Map();
+    const list = bucket.get(version) || [];
+    list.push(source);
+    bucket.set(version, list);
+    versionsByAsset.set(asset, bucket);
+  };
+
+  for (const m of html.matchAll(/(?:src|href)="(\.\/[^"?#]+)\?v=([^"#]+)"/g)) {
+    recordVersion(m[1], m[2], "index.html");
+  }
+
+  const entries = await readdir(publicDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isFile() || !/\.(?:m?js)$/.test(entry.name)) continue;
+    const code = await readFile(resolve(publicDir, entry.name), "utf8");
+    for (const m of code.matchAll(/from\s+["'](\.\/[^"']+)\?v=([^"']+)["']/g)) {
+      recordVersion(m[1], m[2], entry.name);
+    }
+  }
+
+  const mismatches = [];
+  for (const [asset, bucket] of versionsByAsset.entries()) {
+    if (bucket.size > 1) {
+      mismatches.push({
+        asset,
+        versions: [...bucket.entries()].map(([v, refs]) => `${v} (${refs.join(", ")})`),
+      });
+    }
+  }
+  assert.deepEqual(mismatches, []);
 });

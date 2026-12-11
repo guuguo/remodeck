@@ -199,11 +199,13 @@ export function mergeActiveTurnIntoHistory(turns = [], active = null, { liveItem
         && String(it.text || "").trim() === activeReply,
     );
     if (activeReply && !hasSameLiveReply && !isStaleEchoOfPrevTurn) {
+      const liveTs = active.updatedAt || active.startedAt || 0;
       nextItems.push({
         type: "agentMessage",
         id: `${active.turnId}:${liveItemSuffix}`,
         text: active.lastText,
         phase: "final_answer",
+        ...(liveTs ? { createdAt: liveTs, completedAt: liveTs } : {}),
       });
     }
     list[list.length - 1] = {
@@ -247,15 +249,18 @@ export function mergeActiveTurnIntoHistory(turns = [], active = null, { liveItem
     liveItems.push({
       type: "userMessage",
       id: `user-${active.turnId}`,
+      ...(active.startedAt ? { createdAt: active.startedAt } : {}),
       content: [{ type: "text", text: active.userText }],
     });
   }
   if (active.lastText && !isEchoOfLastCompletedTurn) {
+    const liveTs = active.updatedAt || active.startedAt || 0;
     liveItems.push({
       type: "agentMessage",
       id: `${active.turnId}:${liveItemSuffix}`,
       text: active.lastText,
       phase: "final_answer",
+      ...(liveTs ? { createdAt: liveTs, completedAt: liveTs } : {}),
     });
   }
   list.push({

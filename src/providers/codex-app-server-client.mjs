@@ -1,3 +1,4 @@
+import { buildCodexChildEnv } from "./codex-env.mjs";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import os from "node:os";
@@ -26,12 +27,8 @@ export function appServerWorkingDirectory(env = process.env, platform = process.
   return configured ? resolve(configured) : resolveUserHome(env, platform, os.homedir());
 }
 
-export function appServerEnvironment(env = process.env, codexHome = "") {
-  const out = { ...env };
-  delete out.CLAUDECODE;
-  delete out.CLAUDE_CODE_ENTRYPOINT;
-  if (codexHome) out.CODEX_HOME = codexHome;
-  return out;
+export function appServerEnvironment(env = process.env, codexHome = "", profile = {}, dataDir = "") {
+  return buildCodexChildEnv({ ...profile, home: codexHome || profile.home }, env, { dataDir }).env;
 }
 
 export function normalizeServerRequest(message) {
@@ -137,6 +134,8 @@ export function createServerRequestResponse(request, input = {}) {
 
 export class CodexAppServerClient extends EventEmitter {
   #codexHome;
+  #profile;
+  #dataDir;
   #env;
   #platform;
   #spawnImpl;
@@ -152,6 +151,8 @@ export class CodexAppServerClient extends EventEmitter {
 
   constructor({
     codexHome = "",
+    profile = {},
+    dataDir = "",
     env = process.env,
     platform = process.platform,
     spawnImpl = spawn,
@@ -160,6 +161,8 @@ export class CodexAppServerClient extends EventEmitter {
   } = {}) {
     super();
     this.#codexHome = codexHome;
+    this.#profile = profile;
+    this.#dataDir = dataDir;
     this.#env = env;
     this.#platform = platform;
     this.#spawnImpl = spawnImpl;
@@ -191,7 +194,7 @@ export class CodexAppServerClient extends EventEmitter {
       this.#args,
       {
         cwd: appServerWorkingDirectory(this.#env, this.#platform),
-        env: appServerEnvironment(this.#env, this.#codexHome),
+        env: buildCodexChildEnv({ ...this.#profile, home: this.#codexHome || this.#profile.home }, this.#env, { dataDir: this.#dataDir }).env,
         stdio: ["pipe", "pipe", "pipe"],
       },
       { platform: this.#platform },

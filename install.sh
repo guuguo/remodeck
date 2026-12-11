@@ -337,10 +337,13 @@ Agent Control 命令行工具
                          unpair              解除固定中继配对
                          stop                停止当前 Cloudflare 临时隧道
   update               从 GitHub 拉取最新版本并重启服务
-  task <子命令>        管理树状任务 (list / show / new / log / done)
+  task <子命令>        管理树状任务 (list / show / new / log / handoff / done)
   memory <子命令>      读写共享记忆库 (brief / search / get / fact / decide / note)
+  mcp [参数]           启动 stdio MCP 服务供外部客户端连接记忆与任务树
   usage <子命令>       查看或分析本机操作埋点 (summary / events / status / clear)
-  skill <子命令>       同步内置记忆与任务技能 (status / install / uninstall)
+  models <子命令>      查看模型与账号可用状态及备注 (list / recommend / note)
+  skill <子命令>       同步内置记忆与任务技能 (status / install / uninstall / doctor / connect-mcp)
+  verify <子命令>      运行端到端核验与真机自检
   uninstall            卸载 Agent Control
 HELP
 }
@@ -513,8 +516,17 @@ case "\$cmd" in
   usage)
     PORT="\$PORT" "\$NODE_BIN" "\$APP_DIR/scripts/ac-usage.mjs" "\$@"
     ;;
+  models)
+    PORT="\$PORT" "\$NODE_BIN" "\$APP_DIR/scripts/ac-models.mjs" "\$@"
+    ;;
   skill)
     "\$NODE_BIN" "\$APP_DIR/scripts/ac-skill.mjs" "\$@"
+    ;;
+  verify)
+    "\$NODE_BIN" "\$APP_DIR/scripts/ac-verify.mjs" "\$@"
+    ;;
+  mcp)
+    "\$NODE_BIN" "\$APP_DIR/scripts/ac-mcp.mjs" "\$@"
     ;;
   -h|--help|help)
     usage

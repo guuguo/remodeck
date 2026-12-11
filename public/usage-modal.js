@@ -1,9 +1,9 @@
-import { iconSvg } from "./icons.js";
-import { escapeHtml } from "./markdown.js";
+import { iconSvg } from "./icons.js?v=20261210wave2j";
+import { escapeHtml } from "./markdown.js?v=20261210wave2j";
 
 const VIEW_LABELS = Object.freeze({
   tycoon3d: "3D 梦工厂",
-  overview: "2D 产线概览",
+  overview: "2D 项目概览",
   folders: "列表视图",
   chat: "会话对话页",
   sprite_fullscreen: "小精灵全屏",

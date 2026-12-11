@@ -1,12 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
+import { redactDynamicSecrets } from "./secret-redactor.mjs";
 
 const FORK_CTX_START = "<!-- AC_FORK_CONTEXT_START -->";
 const FORK_CTX_END = "<!-- AC_FORK_CONTEXT_END -->";
 const MAX_FORK_CONTEXT_CHARS = 16000;
 const FORK_STORE_VERSION = 2;
 const MAX_PREFIX_TURNS_CACHE = 8;
+export const HANDOFF_TOKEN_BUDGET = 800;
+const DEFAULT_STRUCTURED_THRESHOLD_CHARS = 3200;
+const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g;
 
 function safeForkTurnsFileName(forkId) {
   return `${createHash("sha256").update(String(forkId || "")).digest("hex").slice(0, 24)}.json`;
@@ -70,10 +74,283 @@ export function stripForkContextPrefix(text = "") {
   return `${raw.slice(0, startIdx)}${raw.slice(endIdx + FORK_CTX_END.length)}`.replace(/^\s+/, "");
 }
 
-export function buildForkContextPrompt(turns = [], userText = "") {
+export function estimateTokens(text = "") {
+  const s = String(text ?? "");
+  if (!s) return 0;
+  const cjk = (s.match(CJK_CHAR_RE) || []).length;
+  return Math.ceil(cjk + (s.length - cjk) / 4);
+}
+
+export function truncateToTokens(text = "", maxTokens = 100) {
+  const s = String(text ?? "").trim();
+  const limit = Math.max(1, Math.floor(Number(maxTokens) || 1));
+  if (!s || estimateTokens(s) <= limit) return s;
+  const marker = " …[已压缩]";
+  const markerTokens = estimateTokens(marker);
+  if (limit <= markerTokens + 2) {
+    let lo = 0;
+    let hi = s.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (estimateTokens(s.slice(0, mid)) <= limit) lo = mid;
+      else hi = mid - 1;
+    }
+    return s.slice(0, lo).trimEnd();
+  }
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (estimateTokens(s.slice(0, mid)) + markerTokens <= limit) lo = mid;
+    else hi = mid - 1;
+  }
+  return `${s.slice(0, lo).trimEnd()}${marker}`;
+}
+
+function handoffPartsTokens(p) {
+  return (
+    estimateTokens(p.title)
+    + estimateTokens(p.cwd)
+    + estimateTokens(p.sourceAgent)
+    + estimateTokens(p.summary)
+    + p.keyDecisions.reduce((n, x) => n + estimateTokens(x) + 2, 0)
+    + p.activeFiles.reduce((n, x) => n + estimateTokens(x) + 2, 0)
+    + p.pendingTasks.reduce((n, x) => n + estimateTokens(x) + 2, 0)
+    + estimateTokens(p.latestExcerpt)
+    + 24
+  );
+}
+
+function cleanSanitizedList(items = [], maxItems = 8, eachTokens = 60) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(items) ? items : []) {
+    const text = redactDynamicSecrets(String(raw ?? "").replace(/\s+/g, " ").trim(), { redactPasswords: true }).sanitized;
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(truncateToTokens(text, eachTokens));
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+export function compactHandoff(input = {}, budget = HANDOFF_TOKEN_BUDGET) {
+  const safeBudget = Math.max(120, Math.floor(Number(budget) || HANDOFF_TOKEN_BUDGET));
+  const cleanStr = (val, maxT) => truncateToTokens(
+    redactDynamicSecrets(String(val ?? "").replace(/\s+/g, " ").trim(), { redactPasswords: true }).sanitized,
+    maxT,
+  );
+  const p = {
+    title: cleanStr(input.title || "", 40),
+    cwd: cleanStr(input.cwd || "", 40),
+    sourceAgent: cleanStr(input.sourceAgent || "", 20),
+    summary: redactDynamicSecrets(String(input.summary ?? "").replace(/\s+/g, " ").trim(), { redactPasswords: true }).sanitized,
+    keyDecisions: cleanSanitizedList(input.keyDecisions, 8, 55),
+    activeFiles: cleanSanitizedList(input.activeFiles, 12, 30),
+    pendingTasks: cleanSanitizedList(input.pendingTasks, 8, 55),
+    latestExcerpt: redactDynamicSecrets(String(input.latestExcerpt ?? "").trim(), { redactPasswords: true }).sanitized,
+  };
+
+  if (handoffPartsTokens(p) <= safeBudget) {
+    return { ...p, tokenEstimate: handoffPartsTokens(p) };
+  }
+
+  // 1. Sacrifice raw latestExcerpt first
+  if (p.latestExcerpt) {
+    const withoutExcerpt = handoffPartsTokens({ ...p, latestExcerpt: "" });
+    const room = safeBudget - withoutExcerpt;
+    p.latestExcerpt = room > 50 ? truncateToTokens(p.latestExcerpt, room) : "";
+    if (handoffPartsTokens(p) <= safeBudget) {
+      return { ...p, tokenEstimate: handoffPartsTokens(p) };
+    }
+  }
+
+  // 2. Shrink list items then pop tail items to protect summary budget
+  const nonSummaryBudget = Math.floor(safeBudget * 0.62);
+  const tokensWithoutSummary = () => handoffPartsTokens({ ...p, summary: "" });
+  for (const each of [35, 22, 14]) {
+    if (tokensWithoutSummary() <= nonSummaryBudget) break;
+    p.keyDecisions = p.keyDecisions.map((x) => truncateToTokens(x, each));
+    p.pendingTasks = p.pendingTasks.map((x) => truncateToTokens(x, each));
+  }
+  while (tokensWithoutSummary() > nonSummaryBudget) {
+    if (p.keyDecisions.length > 3) p.keyDecisions.pop();
+    else if (p.pendingTasks.length > 3) p.pendingTasks.pop();
+    else if (p.activeFiles.length > 4) p.activeFiles.pop();
+    else break;
+  }
+
+  // 3. Fit summary into remaining budget
+  const summaryRoom = Math.max(24, safeBudget - tokensWithoutSummary());
+  p.summary = truncateToTokens(p.summary, summaryRoom);
+
+  // 4. Hard guarantee <= safeBudget
+  while (handoffPartsTokens(p) > safeBudget) {
+    if (p.latestExcerpt) {
+      p.latestExcerpt = "";
+    } else if (p.activeFiles.length > 0) {
+      p.activeFiles.pop();
+    } else if (p.pendingTasks.length > 0) {
+      p.pendingTasks.pop();
+    } else if (p.keyDecisions.length > 0) {
+      p.keyDecisions.pop();
+    } else if (p.summary) {
+      const room = Math.max(0, safeBudget - tokensWithoutSummary());
+      p.summary = room > 0 ? truncateToTokens(p.summary, room) : "";
+      if (!p.summary && handoffPartsTokens(p) > safeBudget) {
+        if (p.cwd.length > 10) p.cwd = truncateToTokens(p.cwd, Math.floor(safeBudget * 0.25));
+        else if (p.title.length > 10) p.title = truncateToTokens(p.title, Math.floor(safeBudget * 0.35));
+        else break;
+      } else {
+        break;
+      }
+    } else if (p.cwd.length > 10) {
+      p.cwd = truncateToTokens(p.cwd, Math.floor(safeBudget * 0.25));
+    } else if (p.title.length > 10) {
+      p.title = truncateToTokens(p.title, Math.floor(safeBudget * 0.35));
+    } else {
+      break;
+    }
+  }
+
+  return { ...p, tokenEstimate: handoffPartsTokens(p) };
+}
+
+function collectTurnArtifacts(turns = []) {
+  const activeFiles = [];
+  const decisions = [];
+  const pending = [];
+  const filePathRe = /(?:file:\/\/)?((?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:mjs|js|ts|tsx|jsx|json|md|py|rs|go|css|html|yml|yaml|sh|sql))/g;
+
+  for (const turn of Array.isArray(turns) ? turns : []) {
+    for (const item of turn?.items || []) {
+      if (!item || typeof item !== "object") continue;
+      if (item.type === "fileChange") {
+        if (item.path) activeFiles.push(String(item.path));
+        for (const ch of item.changes || []) {
+          if (ch?.path) activeFiles.push(String(ch.path));
+        }
+      } else if (item.type === "mcpToolCall" && item.arguments && typeof item.arguments === "object") {
+        if (typeof item.arguments.path === "string") activeFiles.push(item.arguments.path);
+      } else if (item.type === "agentMessage" && typeof item.text === "string") {
+        for (const match of item.text.matchAll(filePathRe)) {
+          if (match[1] && !match[1].startsWith("http")) activeFiles.push(match[1]);
+        }
+        for (const rawLine of item.text.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          if (/^-\s*\[\s\]\s+/.test(line) || /^(?:TODO|下一步|待办|后续)[:：]/i.test(line)) {
+            pending.push(line.replace(/^-\s*\[\s\]\s+/, ""));
+          } else if (/^(?:[-*]|\d+\.)\s+/.test(line) || /^(?:结论|决定|方案|已修改|已修复|已完成)[:：]/.test(line)) {
+            decisions.push(line.replace(/^(?:[-*]|\d+\.)\s+/, ""));
+          }
+        }
+      }
+    }
+  }
+  return { activeFiles, decisions, pending };
+}
+
+export function extractStructuredHandoffFromTurns(
+  turns = [],
+  { title = "", cwd = "", sourceAgent = "", task = null, taskLogs = [], budget = HANDOFF_TOKEN_BUDGET } = {},
+) {
+  const list = Array.isArray(turns) ? turns : [];
+  const roleTurns = list.map((t) => extractTurnRoleTexts(t)).filter((x) => x.userText || x.agentText);
+  const firstUser = roleTurns[0]?.userText || "";
+  const lastTurn = roleTurns[roleTurns.length - 1] || { userText: "", agentText: "" };
+  const { activeFiles, decisions, pending } = collectTurnArtifacts(list);
+
+  const summaryParts = [];
+  if (task?.goal) summaryParts.push(`任务目标：${task.goal}`);
+  if (firstUser) summaryParts.push(`初始需求：${firstUser.slice(0, 320)}`);
+  if (lastTurn.agentText) summaryParts.push(`最新进展：${lastTurn.agentText.slice(0, 420)}`);
+  else if (roleTurns.length > 1 && lastTurn.userText) summaryParts.push(`最近指令：${lastTurn.userText.slice(0, 260)}`);
+
+  const keyDecisions = [
+    ...(Array.isArray(task?.criteria) ? task.criteria.map((c) => `验收：${c}`) : []),
+    ...decisions.slice(-6),
+  ];
+  const pendingTasks = [
+    ...pending.slice(-5),
+    ...(Array.isArray(taskLogs) ? taskLogs.slice(-4).map((l) => String(l?.text || "").trim()).filter(Boolean) : []),
+  ];
+
+  const excerptParts = [];
+  if (lastTurn.userText) excerptParts.push(`用户：${lastTurn.userText}`);
+  if (lastTurn.agentText) excerptParts.push(`助手：${lastTurn.agentText}`);
+
+  return compactHandoff({
+    title: task?.title || title || firstUser.slice(0, 60) || "跨会话交接",
+    cwd: task?.cwd || cwd || "",
+    sourceAgent,
+    summary: summaryParts.join("；") || "延续已有任务推进。",
+    keyDecisions,
+    activeFiles,
+    pendingTasks,
+    latestExcerpt: excerptParts.join("\n"),
+  }, budget);
+}
+
+export function formatStructuredHandoffMarkdown(pkg = {}) {
+  const lines = ["[跨 Agent 结构化交接摘要（已压缩）]"];
+  if (pkg.title) lines.push(`- 任务：${pkg.title}`);
+  if (pkg.sourceAgent) lines.push(`- 来源：${pkg.sourceAgent}`);
+  if (pkg.cwd) lines.push(`- 目录：${pkg.cwd}`);
+  if (pkg.summary) lines.push(`- 摘要：${pkg.summary}`);
+  if (Array.isArray(pkg.keyDecisions) && pkg.keyDecisions.length) {
+    lines.push("- 关键决定与进展：");
+    for (const d of pkg.keyDecisions) lines.push(`  - ${d}`);
+  }
+  if (Array.isArray(pkg.activeFiles) && pkg.activeFiles.length) {
+    lines.push(`- 相关文件：${pkg.activeFiles.join("、")}`);
+  }
+  if (Array.isArray(pkg.pendingTasks) && pkg.pendingTasks.length) {
+    lines.push("- 待继续事项：");
+    for (const item of pkg.pendingTasks) lines.push(`  - ${item}`);
+  }
+  if (pkg.latestExcerpt) {
+    lines.push(`- 最近一轮摘录：\n${pkg.latestExcerpt}`);
+  }
+  return lines.join("\n");
+}
+
+export function buildForkContextPrompt(turns = [], userText = "", options = {}) {
+  const list = Array.isArray(turns) ? turns : [];
+  const cleanUserText = String(userText || "").trim();
+  const mode = String(options?.mode || "").trim();
+  const crossProvider = Boolean(options?.crossProvider);
+  const threshold = Number(options?.compactThresholdChars) || DEFAULT_STRUCTURED_THRESHOLD_CHARS;
+
+  let totalRawChars = 0;
+  for (const t of list) {
+    const { userText: u, agentText: a } = extractTurnRoleTexts(t);
+    totalRawChars += u.length + a.length;
+  }
+
+  const useStructured = mode === "structured"
+    || (mode !== "raw" && (crossProvider || totalRawChars > threshold));
+
+  if (useStructured && list.length > 0) {
+    const pkg = extractStructuredHandoffFromTurns(list, {
+      title: options?.title || "",
+      cwd: options?.cwd || "",
+      sourceAgent: options?.sourceAgent || "",
+      task: options?.task || null,
+      taskLogs: options?.taskLogs || [],
+      budget: options?.budgetTokens || HANDOFF_TOKEN_BUDGET,
+    });
+    const body = formatStructuredHandoffMarkdown(pkg);
+    return [
+      FORK_CTX_START,
+      body,
+      FORK_CTX_END,
+      cleanUserText,
+    ].filter(Boolean).join("\n");
+  }
+
   const blocks = [];
   let usedChars = 0;
-  const list = Array.isArray(turns) ? turns : [];
   // Prefer keeping the most recent turns within the character budget.
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const { userText: u, agentText: a } = extractTurnRoleTexts(list[i]);
@@ -86,7 +363,6 @@ export function buildForkContextPrompt(turns = [], userText = "") {
     blocks.unshift(block.slice(-MAX_FORK_CONTEXT_CHARS));
     usedChars += block.length;
   }
-  const cleanUserText = String(userText || "").trim();
   if (!blocks.length) return cleanUserText;
   return [
     FORK_CTX_START,
@@ -111,6 +387,22 @@ function slimTurnForFork(turn, index) {
       } else {
         items.push(item);
       }
+    } else if (item.type === "fileChange") {
+      const changes = Array.isArray(item.changes)
+        ? item.changes.map((ch) => (ch?.path ? { path: String(ch.path) } : null)).filter(Boolean)
+        : [];
+      if (item.path || changes.length) {
+        items.push({
+          type: "fileChange",
+          ...(item.path ? { path: String(item.path) } : {}),
+          ...(changes.length ? { changes } : {}),
+        });
+      }
+    } else if (item.type === "mcpToolCall" && item.arguments && typeof item.arguments === "object" && typeof item.arguments.path === "string") {
+      items.push({
+        type: "mcpToolCall",
+        arguments: { path: item.arguments.path },
+      });
     }
   }
   return {

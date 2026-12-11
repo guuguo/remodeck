@@ -1256,7 +1256,7 @@ export class IqBenchService {
       args,
       {
         cwd: this.#workerCwd,
-        env: appServerEnvironment(this.#env, codexHome),
+        env: appServerEnvironment(this.#env, codexHome, profile, this.#dataDir),
         stdio: ["pipe", "pipe", "pipe"],
       },
       { platform: this.#platform },

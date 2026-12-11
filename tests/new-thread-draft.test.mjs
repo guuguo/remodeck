@@ -28,7 +28,9 @@ function harness() {
     resolveComposerSubmission, extractGoalDirective,
     normalizeUiPermissionMode: (s) => s, saveDefaultPermissionMode: (s) => s,
     formatActionError: (err, fallback) => err?.message || fallback,
-    usageTracker: { track() {}, syncView() {} },
+    usageTracker: { track() {}, syncView() {}, funnel() {} },
+    LAST_AGENT_KEY: "ac.lastAgent",
+    t: (text) => text,
     isCodexOfficialClientErrorText: () => false,
     findFailoverCandidateProfile: () => null,
     activeEditingQueueItem: () => null, isActiveThreadRunning: () => false,
@@ -68,7 +70,7 @@ test("project new opens an empty composer and first send preserves project after
   el("permissionSelect").value = "turbo";
   await ctx.handleSend();
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].path, "api/thread/new");
+  assert.equal(requests[0].path, "./api/thread/new");
   assert.equal(requests[0].payload.cwd, "/project with spaces/客户问题解决");
   assert.equal(requests[0].payload.provider, "antigravity");
   assert.equal(requests[0].payload.model, "gemini-4-hydrogen");

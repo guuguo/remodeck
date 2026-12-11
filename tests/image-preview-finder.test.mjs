@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, open, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -288,4 +288,133 @@ test("POST /api/thread/reveal and GET /api/thread/file support workspace and exp
   // 7. GET /api/thread/file?mode=raw on a directory returns 400 rather than 404
   const dirRawRes = await fetch(`${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: externalSharedDir, mode: "raw" })}`);
   assert.equal(dirRawRes.status, 400);
+});
+
+async function createSparseMarkedFile(filePath, totalBytes, headBytes, tailBytes) {
+  const fh = await open(filePath, "w");
+  try {
+    if (headBytes?.length) {
+      await fh.write(headBytes, 0, headBytes.length, 0);
+    }
+    if (tailBytes?.length) {
+      await fh.write(tailBytes, 0, tailBytes.length, totalBytes - tailBytes.length);
+    }
+  } finally {
+    await fh.close();
+  }
+}
+
+test("GET /api/thread/file allows >80MB non-raster files on direct local/LAN requests while preserving remote 80MB and raster 32MB limits", async (t) => {
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-lan-large-preview-"));
+  const home = resolve(root, "codex");
+  const workspace = resolve(root, "project");
+  const dataDir = resolve(root, "data");
+  await Promise.all([home, workspace, dataDir].map((dir) => mkdir(dir, { recursive: true })));
+
+  const largeVideoBytes = 85 * 1024 * 1024;
+  const largeHead = Buffer.from("0123456789abcdef");
+  const largeTail = Buffer.from("TAIL");
+  await createSparseMarkedFile(resolve(workspace, "sample-large.mp4"), largeVideoBytes, largeHead, largeTail);
+  await writeFile(resolve(workspace, "sample-small.mp4"), Buffer.alloc(32, 0x41));
+  await createSparseMarkedFile(
+    resolve(workspace, "huge-raster.png"),
+    33 * 1024 * 1024,
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.from([0x00]),
+  );
+
+  const rolloutPath = resolve(home, "rollout.jsonl");
+  await writeFile(rolloutPath, [
+    { timestamp: "2026-12-06T01:00:00Z", type: "event_msg", payload: { type: "task_started", turn_id: "t1" } },
+    { timestamp: "2026-12-06T01:00:01Z", type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] } },
+    { timestamp: "2026-12-06T01:00:02Z", type: "event_msg", payload: { type: "task_complete", turn_id: "t1" } },
+  ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+  const db = new DatabaseSync(resolve(home, "state_5.sqlite"));
+  db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, created_at INTEGER, updated_at INTEGER, source TEXT, model_provider TEXT, cwd TEXT, title TEXT, archived INTEGER, first_user_message TEXT, model TEXT, reasoning_effort TEXT, thread_source TEXT, preview TEXT, name TEXT, git_sha TEXT, git_branch TEXT, git_origin_url TEXT)`);
+  db.prepare("INSERT INTO threads (id,rollout_path,created_at,updated_at,source,model_provider,cwd,title,archived,first_user_message,model,reasoning_effort,thread_source,preview,name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run("lan-large-thread", rolloutPath, 1700000000, 1700000001, "vscode", "openai", workspace, "大视频预览测试", 0, "hi", "gpt-6.1-sol", "medium", "user", "hi", "");
+  db.close();
+
+  const provider = new CodexProvider({
+    env: {
+      ...process.env,
+      HOME: root,
+      USERPROFILE: root,
+      CODEX_BIN: fileURLToPath(new URL("./helpers/mock-codex-cli.mjs", import.meta.url)),
+      AGENT_CONTROL_CODEX_HOMES: JSON.stringify([{ id: "default", home }]),
+    },
+  });
+  const server = await createAgentControlServer({
+    port: 0,
+    dataDir,
+    providers: [provider],
+    disableRelay: true,
+    disableTunnel: true,
+    disableUpdateCheck: true,
+    env: { ...process.env, HOME: root, AGENT_CONTROL_DISABLE_AUTOMATIONS: "1" },
+  });
+  t.after(async () => { await server.close(); await rm(root, { recursive: true, force: true }); });
+  await server.start();
+
+  const threadId = "codex:default:lan-large-thread";
+  const largeMetaUrl = `${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: "sample-large.mp4" })}`;
+  const largeRawUrl = `${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: "sample-large.mp4", mode: "raw" })}`;
+  const smallMetaUrl = `${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: "sample-small.mp4" })}`;
+  const hugePngUrl = `${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: "huge-raster.png" })}`;
+
+  // 1. Direct local/LAN meta for >80MB video succeeds
+  const metaRes = await fetch(largeMetaUrl);
+  assert.equal(metaRes.status, 200);
+  const metaBody = await metaRes.json();
+  assert.equal(metaBody.kind, "video");
+  assert.equal(metaBody.size, largeVideoBytes);
+
+  // 2. Direct local/LAN Range head request returns exact 16-byte marker
+  const headRangeRes = await fetch(largeRawUrl, { headers: { Range: "bytes=0-15" } });
+  assert.equal(headRangeRes.status, 206);
+  assert.equal(headRangeRes.headers.get("content-range"), `bytes 0-15/${largeVideoBytes}`);
+  assert.deepEqual(Buffer.from(await headRangeRes.arrayBuffer()), largeHead);
+
+  // 3. Direct local/LAN Range tail request returns exact TAIL marker
+  const tailStart = largeVideoBytes - 4;
+  const tailEnd = largeVideoBytes - 1;
+  const tailRangeRes = await fetch(largeRawUrl, { headers: { Range: `bytes=${tailStart}-${tailEnd}` } });
+  assert.equal(tailRangeRes.status, 206);
+  assert.equal(tailRangeRes.headers.get("content-range"), `bytes ${tailStart}-${tailEnd}/${largeVideoBytes}`);
+  assert.deepEqual(Buffer.from(await tailRangeRes.arrayBuffer()), largeTail);
+
+  // 4. Raster image cap remains 32MB even on direct local/LAN requests
+  const hugePngRes = await fetch(hugePngUrl);
+  assert.equal(hugePngRes.status, 403);
+
+  // 5. Obtain a valid tunnel session cookie
+  assert.ok(server.tunnelAuth.browserToken);
+  const connectRes = await fetch(`${server.url}/connect/${encodeURIComponent(server.tunnelAuth.browserToken)}`, {
+    redirect: "manual",
+  });
+  assert.equal(connectRes.status, 302);
+  const sessionCookie = String(connectRes.headers.get("set-cookie") || "").split(";")[0];
+  assert.match(sessionCookie, /^ac_tunnel_/);
+
+  // 6. Proxied request keeps 80MB limit for both meta and raw
+  const proxiedHeaders = { Cookie: sessionCookie, "X-Forwarded-For": "203.0.113.10" };
+  const proxiedMetaRes = await fetch(largeMetaUrl, { headers: proxiedHeaders });
+  assert.equal(proxiedMetaRes.status, 403);
+  assert.match((await proxiedMetaRes.json())?.error?.message || "", /文件大小超出预览限制/);
+
+  const proxiedRawRes = await fetch(largeRawUrl, { headers: { ...proxiedHeaders, Range: "bytes=0-15" } });
+  assert.equal(proxiedRawRes.status, 403);
+  assert.match((await proxiedRawRes.json())?.error?.message || "", /文件大小超出预览限制/);
+
+  // 7. Relay-header request keeps 80MB limit
+  const relayRes = await fetch(largeMetaUrl, { headers: { Cookie: sessionCookie, "X-Ac-Via-Relay": "1" } });
+  assert.equal(relayRes.status, 403);
+  assert.match((await relayRes.json())?.error?.message || "", /文件大小超出预览限制/);
+
+  // 8. Proxied request succeeds for small video (confirming 403 above is size limit, not auth)
+  const proxiedSmallRes = await fetch(smallMetaUrl, { headers: proxiedHeaders });
+  assert.equal(proxiedSmallRes.status, 200);
+  const proxiedSmallBody = await proxiedSmallRes.json();
+  assert.equal(proxiedSmallBody.kind, "video");
 });

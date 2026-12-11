@@ -112,11 +112,15 @@ export function formatCodexAsyncQuestionReply(questions = [], answers = {}) {
 
 function parseTurnRolloutMeta(chunk) {
   const times = new Map();
+  const completedTimes = new Map();
+  const itemTimes = new Map();
   const contexts = new Map();
   for (const line of chunk.split("\n")) {
     const hasStarted = line.includes('"task_started"');
+    const hasComplete = line.includes('"task_complete"');
+    const hasItemCompleted = line.includes('"item_completed"');
     const hasContext = line.includes('"turn_context"');
-    if (!hasStarted && !hasContext) continue;
+    if (!hasStarted && !hasComplete && !hasItemCompleted && !hasContext) continue;
     try {
       const record = JSON.parse(line);
       const payload = record?.payload;
@@ -124,6 +128,12 @@ function parseTurnRolloutMeta(chunk) {
       if (hasStarted && record?.type === "event_msg" && payload.type === "task_started" && payload.turn_id) {
         const startedAt = Number(payload.started_at) || Math.floor(Date.parse(record.timestamp || "") / 1000);
         if (Number.isFinite(startedAt) && startedAt > 0) times.set(payload.turn_id, startedAt);
+      } else if (hasComplete && record?.type === "event_msg" && payload.type === "task_complete" && payload.turn_id) {
+        const completedAt = Number(payload.completed_at) || Math.floor(Date.parse(record.timestamp || "") / 1000);
+        if (Number.isFinite(completedAt) && completedAt > 0) completedTimes.set(payload.turn_id, completedAt);
+      } else if (hasItemCompleted && record?.type === "event_msg" && payload.type === "item_completed" && payload.item?.id) {
+        const itemTs = Math.floor(Date.parse(record.timestamp || "") / 1000);
+        if (Number.isFinite(itemTs) && itemTs > 0) itemTimes.set(String(payload.item.id), itemTs);
       } else if (hasContext && record?.type === "turn_context" && payload.turn_id) {
         const model = String(payload.model || "").trim();
         const effort = String(payload.effort || payload.reasoning_effort || "").trim().toLowerCase();
@@ -135,11 +145,11 @@ function parseTurnRolloutMeta(chunk) {
       // Ignore malformed trailing lines.
     }
   }
-  return { times, contexts };
+  return { times, completedTimes, itemTimes, contexts };
 }
 
 export async function readRecentRolloutTurnMeta(rolloutPath, maxBytes = ACTIVITY_SCAN_BYTES) {
-  if (!rolloutPath) return { times: new Map(), contexts: new Map() };
+  if (!rolloutPath) return { times: new Map(), completedTimes: new Map(), itemTimes: new Map(), contexts: new Map() };
   let file;
   try {
     file = await open(rolloutPath, "r");
@@ -149,7 +159,7 @@ export async function readRecentRolloutTurnMeta(rolloutPath, maxBytes = ACTIVITY
     if (buf.length) await file.read(buf, 0, buf.length, start);
     return parseTurnRolloutMeta(buf.toString("utf8"));
   } catch {
-    return { times: new Map(), contexts: new Map() };
+    return { times: new Map(), completedTimes: new Map(), itemTimes: new Map(), contexts: new Map() };
   } finally {
     await file?.close().catch(() => {});
   }
@@ -401,6 +411,18 @@ export async function loadCodexThreadHistory({
     for (const turn of thread.turns) {
       if (!turn.startedAt && meta.times.has(turn.id)) {
         turn.startedAt = meta.times.get(turn.id);
+      }
+      if (!turn.completedAt && meta.completedTimes?.has(turn.id)) {
+        turn.completedAt = meta.completedTimes.get(turn.id);
+      }
+      if (Array.isArray(turn.items) && meta.itemTimes?.size) {
+        for (const item of turn.items) {
+          if (!item?.id || (item.type !== "userMessage" && item.type !== "agentMessage")) continue;
+          const itemTs = meta.itemTimes.get(String(item.id));
+          if (!itemTs) continue;
+          if (!item.createdAt) item.createdAt = itemTs;
+          if (item.type === "agentMessage" && !item.completedAt) item.completedAt = itemTs;
+        }
       }
       const ctx = meta.contexts.get(turn.id);
       if (ctx) {

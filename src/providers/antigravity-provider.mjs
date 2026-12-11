@@ -31,7 +31,7 @@ import {
   readAntigravityThreadHistory,
   resolveAntigravityRootConversationId,
 } from "./antigravity-history.mjs";
-import { discoverAntigravityProfiles } from "./profile-discovery.mjs";
+import { discoverAntigravityProfiles, hasAntigravityAuth } from "./profile-discovery.mjs";
 
 export const DEFAULT_AGY_AUTO_COMPACT_TOKENS = 60_000;
 const AGY_AUTO_COMPACT_COOLDOWN_MS = 90_000;
@@ -113,15 +113,24 @@ export class AntigravityProvider {
   #autoRetriedAuth401At = new Map();
   #onEvent;
   #onServerRequest;
+  #resolveMcpServers;
 
   constructor({
     env = process.env,
     onEvent = () => {},
     onServerRequest = () => {},
+    resolveMcpServers = null,
   } = {}) {
     this.#env = env;
     this.#onEvent = onEvent;
     this.#onServerRequest = onServerRequest;
+    this.#resolveMcpServers = typeof resolveMcpServers === "function" ? resolveMcpServers : null;
+  }
+
+  #sessionMcpServers() {
+    if (typeof this.#resolveMcpServers !== "function") return [];
+    const list = this.#resolveMcpServers("antigravity");
+    return Array.isArray(list) ? list : [];
   }
 
   setCallbacks({ onEvent, onServerRequest } = {}) {
@@ -130,14 +139,25 @@ export class AntigravityProvider {
   }
 
   async refreshProfiles() {
-    const discovered = await discoverAntigravityProfiles({ env: this.#env });
-    this.#profiles = discovered.map((profile) => ({
-      ...profile,
-      account: {
-        signedIn: Boolean(profile.exists),
-        label: profile.profileType === "cli" ? "本地 CLI 配置" : "桌面应用配置",
-      },
-      installed: Boolean(profile.exists || agyExecutable(this.#env)),
+    const homeDir = resolveUserHome(this.#env);
+    const discovered = await discoverAntigravityProfiles({ env: this.#env, home: homeDir });
+    const hasCliBinary = Boolean(resolveRealCliExecutable("antigravity", { env: this.#env, home: homeDir }));
+    const hasExplicitOverride = Boolean(String(this.#env?.AGENT_CONTROL_AGY_APP_DATA_DIRS || "").trim());
+    this.#profiles = await Promise.all(discovered.map(async (profile) => {
+      let signedIn = await hasAntigravityAuth(profile.home);
+      if (!signedIn && !hasExplicitOverride && profile.id === "desktop") {
+        signedIn = await hasAntigravityAuth(resolve(homeDir, ".gemini", "antigravity-cli"));
+      }
+      return {
+        ...profile,
+        account: {
+          signedIn,
+          label: signedIn
+            ? (profile.profileType === "cli" ? "本地 CLI 配置" : "桌面应用配置")
+            : "未登录",
+        },
+        installed: Boolean(signedIn || hasCliBinary),
+      };
     }));
     return this.#profiles;
   }
@@ -670,7 +690,7 @@ export class AntigravityProvider {
       createdAt: Number(rawThread.createdAt) || 0,
       updatedAt: Number(rawThread.updatedAt) || 0,
       model: resolvedModel,
-      reasoningEffort: rawThread.reasoningEffort || known?.reasoningEffort || "high",
+      reasoningEffort: rawThread.reasoningEffort ?? known?.reasoningEffort ?? "high",
       ...(permMode ? { permissionMode: permMode } : {}),
       threadSource: rawThread.threadSource || "user",
       turns: rawThread.turns,
@@ -894,7 +914,7 @@ export class AntigravityProvider {
     const clientKey = this.#clientKey(profile.id, skipPermissions);
     const client = await this.#getClient(profile.id, { skipPermissions });
     const targetCwd = cwd && existsSync(cwd) ? cwd : os.homedir();
-    const created = await client.newSession({ cwd: targetCwd });
+    const created = await client.newSession({ cwd: targetCwd, mcpServers: this.#sessionMcpServers() });
     const rawId = String(created.sessionId || randomUUID());
     const now = Math.floor(Date.now() / 1000);
     const effectiveModel = model || DEFAULT_AGY_MODEL;
@@ -925,6 +945,7 @@ export class AntigravityProvider {
         permissionMode: cleanPerm,
         autoRetryAuth401,
       });
+      thread.reasoningEffort = draft.reasoningEffort;
       return { thread, turn: sent.turn };
     }
     return { thread, turn: null };
@@ -982,17 +1003,19 @@ export class AntigravityProvider {
     const candidateCwd = cwd || indexed?.cwd || os.homedir();
     const resolvedCwd = candidateCwd && existsSync(candidateCwd) ? candidateCwd : os.homedir();
     const effectiveModel = model || knownSession?.model || indexed?.model || DEFAULT_AGY_MODEL;
+    let reasoningEffort = "";
 
     const prepKey = `${resolvedProfileId}:${rawId}`;
     this.#preparingSessions.add(prepKey);
     try {
-      await client.ensureSessionLoaded(rawId, { cwd: resolvedCwd });
+      await client.ensureSessionLoaded(rawId, { cwd: resolvedCwd, mcpServers: this.#sessionMcpServers() });
       this.#sessionPermissionModes.set(`${resolvedProfileId}:${rawId}`, cleanPerm);
-      await client.configureSession(rawId, { model: effectiveModel, effort, permissionMode: cleanPerm });
+      const configured = await client.configureSession(rawId, { model: effectiveModel, effort, permissionMode: cleanPerm });
+      reasoningEffort = configured.reasoningEffort ?? knownSession?.reasoningEffort ?? "";
       if (knownSession) {
         knownSession.model = effectiveModel;
         knownSession.permissionMode = cleanPerm;
-        if (effort) knownSession.reasoningEffort = effort;
+        knownSession.reasoningEffort = reasoningEffort;
       } else {
         this.#knownSessions.set(`${resolvedProfileId}:${rawId}`, {
           id: rawId,
@@ -1000,7 +1023,7 @@ export class AntigravityProvider {
           updatedAt: Math.floor(Date.now() / 1000),
           model: effectiveModel,
           permissionMode: cleanPerm,
-          ...(effort ? { reasoningEffort: effort } : {}),
+          reasoningEffort,
         });
       }
     } finally {
@@ -1038,7 +1061,7 @@ export class AntigravityProvider {
       rawId,
       threadId: compositeId,
       model: effectiveModel,
-      effort: effort || knownSession?.reasoningEffort || "",
+      effort: reasoningEffort,
       turn: {
         id: turnId,
         status: "inProgress",

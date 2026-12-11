@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { appendFile, copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { redactDynamicSecrets } from "./secret-redactor.mjs";
 
 const ROOT_MUTATION_QUEUES = new Map();
 const CONFIG_WRITE_QUEUES = new Map();
@@ -644,12 +645,18 @@ export class MemoryVault {
 
   // ----- facts: keyed, conflict-aware -----
   #applyFactToCardState(card, scope, key, value, { source = "agent", ttl, expires, force = false } = {}) {
-    const cleanKey = String(key || "").trim();
-    const cleanValue = String(value ?? "").trim();
+    const keySanitized = redactDynamicSecrets(String(key || "").trim(), { redactPasswords: false });
+    const valueSanitized = redactDynamicSecrets(String(value ?? "").trim(), { redactPasswords: false });
+    const cleanKey = keySanitized.sanitized;
+    const cleanValue = valueSanitized.sanitized;
+    const redactedCount = keySanitized.redactedCount + valueSanitized.redactedCount;
     if (!cleanKey || !cleanValue) throw new Error("fact 需要键和值");
     const src = SOURCE_RANK[source] ? source : "agent";
     const date = today(this.now());
     const warnings = [];
+    if (redactedCount > 0) {
+      warnings.push(`已自动脱敏 ${redactedCount} 处动态凭据`);
+    }
     if (cleanValue.length > FACT_VALUE_WARN_CHARS) {
       warnings.push(`事实「${cleanKey}」值长度 ${cleanValue.length} 字（建议 ≤${FACT_VALUE_WARN_CHARS} 字，长文拆至 note 或台账）`);
     }
@@ -701,7 +708,14 @@ export class MemoryVault {
         rows[idx] = { 键: cleanKey, 值: cleanValue, 确认: date, 来源: src, 有效至: resolvedExp };
       } else {
         return {
-          result: { action: "conflict", key: cleanKey, current: old["值"], incoming: cleanValue, file: CONFLICTS_FILE },
+          result: {
+            action: "conflict",
+            key: cleanKey,
+            current: old["值"],
+            incoming: cleanValue,
+            file: CONFLICTS_FILE,
+            ...(redactedCount > 0 ? { redacted: true, redactedCount } : {}),
+          },
           updatedCard: null,
           historyRecord: null,
           conflict: { scope, key: cleanKey, current: `${old["值"]}（${old["来源"]}）`, incoming: `${cleanValue}（${src}）` },
@@ -721,6 +735,7 @@ export class MemoryVault {
         ...(appliedExp ? { expires: appliedExp } : {}),
         file: card.rel,
         ...(warnings.length ? { warnings } : {}),
+        ...(redactedCount > 0 ? { redacted: true, redactedCount } : {}),
       },
       updatedCard: { rel: card.rel, meta: { ...card.meta, updated: date }, body },
       historyRecord,
@@ -824,17 +839,22 @@ export class MemoryVault {
   }
 
   async addDecision(scope, text, { source = "agent" } = {}) {
-    const clean = String(text || "").replace(/\s+/g, " ").trim();
-    if (!clean) throw new Error("decide 需要内容");
+    const rawClean = String(text || "").replace(/\s+/g, " ").trim();
+    if (!rawClean) throw new Error("decide 需要内容");
+    const sanitized = redactDynamicSecrets(rawClean, { redactPasswords: false });
+    const clean = sanitized.sanitized;
+    const redactionMeta = sanitized.redactedCount > 0
+      ? { redacted: true, redactedCount: sanitized.redactedCount }
+      : {};
     return this.#serialize(async () => {
       const card = await this.#ensureCardUnlocked(scope);
       const existing = getSection(card.body, "决策");
-      if (existing.includes(clean)) return { action: "exists", file: card.rel };
+      if (existing.includes(clean)) return { action: "exists", file: card.rel, ...redactionMeta };
       const date = today(this.now());
       const line = `- ${date} ${clean}（${source}）`;
       const body = setSection(card.body, "决策", [existing, line].filter(Boolean).join("\n"));
       await this.#writeUnlocked(card.rel, { ...card.meta, updated: date }, body);
-      return { action: "added", file: card.rel };
+      return { action: "added", file: card.rel, ...redactionMeta };
     });
   }
 
@@ -846,6 +866,17 @@ export class MemoryVault {
   }
 
   async upsertLedger(scope, name, row = {}, { keys = [] } = {}) {
+    let redactedCount = 0;
+    const cleanRow = {};
+    for (const [k, v] of Object.entries(row || {})) {
+      if (v === undefined || v === null) {
+        cleanRow[k] = v;
+        continue;
+      }
+      const res = redactDynamicSecrets(String(v), { redactPasswords: false });
+      redactedCount += res.redactedCount;
+      cleanRow[k] = res.sanitized;
+    }
     return this.#serialize(async () => {
       const rel = this.ledgerPath(scope, name);
       const note = await this.tryRead(rel);
@@ -854,19 +885,24 @@ export class MemoryVault {
       const body = note?.body || `# 台账：${name}\n\n`;
       const table = parseTable(getSection(body, "记录"));
       const headers = [...table.headers];
-      for (const h of Object.keys(row)) if (!headers.includes(h)) headers.push(h);
+      for (const h of Object.keys(cleanRow)) if (!headers.includes(h)) headers.push(h);
       if (!pk.length) throw new Error("新台账需要 --key 指定主键列（例如 --key 平台,链接）");
-      const match = table.rows.findIndex((r) => pk.every((k) => String(r[k] ?? "") === String(row[k] ?? "")));
+      const match = table.rows.findIndex((r) => pk.every((k) => String(r[k] ?? "") === String(cleanRow[k] ?? "")));
       let action = "inserted";
       if (match >= 0) {
-        table.rows[match] = { ...table.rows[match], ...row };
+        table.rows[match] = { ...table.rows[match], ...cleanRow };
         action = "updated";
       } else {
-        table.rows.push(row);
+        table.rows.push(cleanRow);
       }
       const date = today(this.now());
       await this.#writeUnlocked(rel, { ...meta, key: pk, updated: date }, setSection(body, "记录", renderTable(headers, table.rows)));
-      return { action, file: rel, rows: table.rows.length };
+      return {
+        action,
+        file: rel,
+        rows: table.rows.length,
+        ...(redactedCount > 0 ? { redacted: true, redactedCount } : {}),
+      };
     });
   }
 
@@ -883,28 +919,41 @@ export class MemoryVault {
       const note = await this.tryRead(rel);
       const date = today(this.now());
       const stamp = this.now().toISOString().slice(0, 16).replace("T", " ");
-      const meta = note?.meta?.kind ? { ...note.meta } : { kind: "wip", task: slugify(slug), scope, title: patch.title || slug, status: "active", sessions: [] };
-      let body = note?.body || `# ${patch.title || slug}\n\n${WIP_SECTIONS.map((s) => `## ${s}\n`).join("\n")}`;
-      if (patch.title) meta.title = patch.title;
+      let redactedCount = 0;
+      const cleanField = (val) => {
+        const res = redactDynamicSecrets(String(val ?? ""), { redactPasswords: false });
+        redactedCount += res.redactedCount;
+        return res.sanitized;
+      };
+      const initialTitle = cleanField(patch.title || slug);
+      const meta = note?.meta?.kind ? { ...note.meta } : { kind: "wip", task: slugify(slug), scope, title: initialTitle, status: "active", sessions: [] };
+      let body = note?.body || `# ${initialTitle}\n\n${WIP_SECTIONS.map((s) => `## ${s}\n`).join("\n")}`;
+      if (patch.title) meta.title = cleanField(patch.title);
       if (patch.status) meta.status = patch.status;
       if (patch.session) meta.sessions = [...new Set([...[].concat(meta.sessions || []), patch.session])];
-      if (patch.goal) body = setSection(body, "目标", patch.goal);
-      if (patch.state) body = setSection(body, "当前状态", patch.state);
-      if (patch.next) body = setSection(body, "下一步", patch.next);
-      if (patch.tentative) body = setSection(body, "暂定（未定稿，勿当事实）", patch.tentative);
+      if (patch.goal) body = setSection(body, "目标", cleanField(patch.goal));
+      if (patch.state) body = setSection(body, "当前状态", cleanField(patch.state));
+      if (patch.next) body = setSection(body, "下一步", cleanField(patch.next));
+      if (patch.tentative) body = setSection(body, "暂定（未定稿，勿当事实）", cleanField(patch.tentative));
       if (patch.artifact) {
+        const cleanArtifact = cleanField(patch.artifact);
         const lines = getSection(body, "中间产物").split("\n").filter(Boolean);
-        const [path] = String(patch.artifact).split(/\s+[—-]\s+/);
+        const [path] = cleanArtifact.split(/\s+[—-]\s+/);
         const kept = lines.filter((l) => !l.startsWith(`- ${path} `) && l !== `- ${path}`);
-        body = setSection(body, "中间产物", [...kept, `- ${patch.artifact}`].join("\n"));
+        body = setSection(body, "中间产物", [...kept, `- ${cleanArtifact}`].join("\n"));
       }
       if (patch.log) {
+        const cleanLog = cleanField(String(patch.log).replace(/\s+/g, " ").trim());
         const log = getSection(body, "日志");
-        body = setSection(body, "日志", [log, `- ${stamp} ${String(patch.log).replace(/\s+/g, " ").trim()}`].filter(Boolean).join("\n"));
+        body = setSection(body, "日志", [log, `- ${stamp} ${cleanLog}`].filter(Boolean).join("\n"));
       }
       meta.updated = date;
       await this.#writeUnlocked(rel, meta, body);
-      return { file: rel, status: meta.status };
+      return {
+        file: rel,
+        status: meta.status,
+        ...(redactedCount > 0 ? { redacted: true, redactedCount } : {}),
+      };
     });
   }
 
@@ -921,36 +970,38 @@ export class MemoryVault {
       const date = isValidDateStr(rawUpd)
         ? rawUpd
         : (Number.isFinite(parsedUpdMs) ? today(new Date(parsedUpdMs)) : today(this.now()));
+      const cleanText = (val) => redactDynamicSecrets(String(val ?? ""), { redactPasswords: false }).sanitized;
+      const cleanTitle = cleanText(task.title || task.id);
       const meta = {
         kind: "task",
         taskId: task.id,
         ...(task.parentId ? { parentId: task.parentId } : {}),
         ...(scope ? { scope } : {}),
-        title: task.title || task.id,
+        title: cleanTitle,
         status: task.status || "open",
         sessions: [].concat(task.threadIds || []),
         updated: date,
       };
       const criteriaLines = (task.criteria || []).length
-        ? task.criteria.map((c, i) => `${i + 1}. ${c}`).join("\n")
+        ? task.criteria.map((c, i) => `${i + 1}. ${cleanText(c)}`).join("\n")
         : "（暂无）";
       const planLine = task.planRef?.threadId
-        ? `- 会话：\`${task.planRef.threadId}\`${task.planRef.turnId ? `（轮次 ${task.planRef.turnId}）` : ""}${task.planRef.excerpt ? `\n- 摘要：${task.planRef.excerpt}` : ""}`
+        ? `- 会话：\`${task.planRef.threadId}\`${task.planRef.turnId ? `（轮次 ${task.planRef.turnId}）` : ""}${task.planRef.excerpt ? `\n- 摘要：${cleanText(task.planRef.excerpt)}` : ""}`
         : "（暂无）";
-      const childLines = childTitles.length ? childTitles.map((t) => `- ${t}`).join("\n") : "（暂无）";
+      const childLines = childTitles.length ? childTitles.map((t) => `- ${cleanText(t)}`).join("\n") : "（暂无）";
       const sessionLines = (task.threadIds || []).length ? task.threadIds.map((id) => `- \`${id}\``).join("\n") : "（暂无）";
       const logLines = (logs || []).length
-        ? logs.slice(-20).map((l) => `- ${String(l.ts || "").slice(0, 16).replace("T", " ")} [${l.kind || "log"}] ${l.text || ""}`).join("\n")
+        ? logs.slice(-20).map((l) => `- ${String(l.ts || "").slice(0, 16).replace("T", " ")} [${l.kind || "log"}] ${cleanText(l.text || "")}`).join("\n")
         : "（暂无）";
-      const parentHeader = task.parentId ? `\n> 所属父任务：${parentTitle || task.parentId}（\`${task.parentId}\`）\n` : "";
+      const parentHeader = task.parentId ? `\n> 所属父任务：${cleanText(parentTitle || task.parentId)}（\`${task.parentId}\`）\n` : "";
       const body = [
-        `# ${task.title || task.id}`,
+        `# ${cleanTitle}`,
         parentHeader.trimEnd(),
         "<!-- 只读投影：真源由 RemoDeck tasks.json 维护，请使用 remodeck task 命令或界面操作 -->",
         "",
         "## 目标",
         "",
-        task.goal || "（未写目标）",
+        cleanText(task.goal) || "（未写目标）",
         "",
         "## 验收标准",
         "",
@@ -1009,7 +1060,11 @@ export class MemoryVault {
       const existing = await this.tryRead(rel);
       if (existing) throw new Error(`已存在同名笔记：${rel}（用 get 查看后再决定合并）`);
       const date = today(this.now());
-      const cleanWhen = String(whenToRead || "").replace(/\s+/g, " ").trim();
+      const titleSanitized = redactDynamicSecrets(String(title ?? ""), { redactPasswords: false });
+      const bodySanitized = redactDynamicSecrets(String(body ?? ""), { redactPasswords: false });
+      const whenSanitized = redactDynamicSecrets(String(whenToRead || "").replace(/\s+/g, " ").trim(), { redactPasswords: false });
+      const cleanWhen = whenSanitized.sanitized;
+      const redactedCount = titleSanitized.redactedCount + bodySanitized.redactedCount + whenSanitized.redactedCount;
       const meta = {
         kind,
         scope: scope || "inbox",
@@ -1018,8 +1073,12 @@ export class MemoryVault {
         created: date,
         verified_at: date,
       };
-      await this.#writeUnlocked(rel, meta, `# ${title}\n\n${body}`);
-      return { file: rel, ...(cleanWhen ? { whenToRead: cleanWhen } : {}) };
+      await this.#writeUnlocked(rel, meta, `# ${titleSanitized.sanitized}\n\n${bodySanitized.sanitized}`);
+      return {
+        file: rel,
+        ...(cleanWhen ? { whenToRead: cleanWhen } : {}),
+        ...(redactedCount > 0 ? { redacted: true, redactedCount } : {}),
+      };
     });
   }
 
@@ -1027,7 +1086,7 @@ export class MemoryVault {
     if (!String(rel || "").trim()) throw Object.assign(new Error("需要笔记相对路径"), { status: 400 });
     return this.#serialize(async () => {
       const note = await this.read(rel);
-      const cleanWhen = String(whenToRead || "").replace(/\s+/g, " ").trim();
+      const cleanWhen = redactDynamicSecrets(String(whenToRead || "").replace(/\s+/g, " ").trim(), { redactPasswords: false }).sanitized;
       const nextMeta = { ...note.meta };
       if (cleanWhen) nextMeta.when_to_read = cleanWhen;
       else delete nextMeta.when_to_read;
