@@ -1,10 +1,11 @@
-import { bindCommandPalette } from "./command-palette.js?v=20261210wave2j";
-import { accountTypeLabel, credentialSourceLabel, apiTemplate, authorizeProfileWrite, createAccount, createAuthStatusPoller, humanizeApiError, isRemoteHost, normalizeApiInput } from "./account-setup.js?v=20261210wave2j";
-import { bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261210wave2j";
-import { LAST_AGENT_KEY, migrateWave1Preferences, renderHomeLaunchHtml, renderHistoryProjectSeedHtml, renderDirectoryBrowserHtml, selectDefaultAgent } from "./wave1-ux.js?v=20261210wave2j";
-import { t } from "./i18n.js?v=20261210wave2j";
-import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261210wave2j";
-import { createSharedEventSource } from "./shared-events.js?v=20261210wave2j";
+import { renderMcpPermissions, collectMcpSelections, applyMcpSelectionAction, filterMcpSelections, updateMcpSelectionCounts } from "./mcp-permissions.js?v=20261211sidebarc";
+import { bindCommandPalette } from "./command-palette.js?v=20261211sidebarc";
+import { accountTypeLabel, credentialSourceLabel, apiTemplate, authorizeProfileWrite, createAccount, createAuthStatusPoller, humanizeApiError, isRemoteHost, normalizeApiInput } from "./account-setup.js?v=20261211sidebarc";
+import { bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261211sidebarc";
+import { LAST_AGENT_KEY, migrateWave1Preferences, renderHomeLaunchHtml, renderHistoryProjectSeedHtml, renderDirectoryBrowserHtml, selectDefaultAgent } from "./wave1-ux.js?v=20261211sidebarc";
+import { t } from "./i18n.js?v=20261211sidebarc";
+import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261211sidebarc";
+import { createSharedEventSource } from "./shared-events.js?v=20261211sidebarc";
 import {
   findTaskForThread,
   getTaskAncestors,
@@ -12,13 +13,13 @@ import {
   renderTaskStripHtml,
   renderTaskTreeModalHtml,
   shouldShowTaskStrip,
-} from "./task-tree.js?v=20261210wave2j";
-import { initHumanVerifyOverlay } from "./human-verify.js?v=20261210wave2j";
+} from "./task-tree.js?v=20261211sidebarc";
+import { initHumanVerifyOverlay } from "./human-verify.js?v=20261211sidebarc";
 import {
   autoPreviewThreadImages,
   isLocalOrLanHostname,
   isLoopbackHostname,
-} from "./image-preview-policy.js?v=20261210wave2j";
+} from "./image-preview-policy.js?v=20261211sidebarc";
 import {
   computeDefaultHiddenProviderTabs,
   filterComposerProviders,
@@ -29,20 +30,20 @@ import {
   renderProviderTabsHtml,
   renderProviderTabsSettingsHtml,
   visibleProviderFilter,
-} from "./provider-tabs.js?v=20261210wave2j";
+} from "./provider-tabs.js?v=20261211sidebarc";
 import {
   getNextExecutionSort,
   renderExecutionStatsHtml,
   resolveActiveTrendSeriesKeys,
   updateExecutionTrendHover,
-} from "./execution-stats.js?v=20261210wave2j";
-import { hydrateMermaidBlocks, prepareMermaidSvgForPreview } from "./mermaid-renderer.js?v=20261210wave2j";
+} from "./execution-stats.js?v=20261211sidebarc";
+import { hydrateMermaidBlocks, prepareMermaidSvgForPreview } from "./mermaid-renderer.js?v=20261211sidebarc";
 import {
   buildReleaseVersionTabs,
   renderReleaseHeadline,
   renderReleaseNotesCardHtml,
   resolveReleaseNotesBucket,
-} from "./release-notes.js?v=20261210wave2j";
+} from "./release-notes.js?v=20261211sidebarc";
 import {
   extractGoalDirective,
   renderQueuedTurnsPanelHtml,
@@ -50,13 +51,13 @@ import {
   shouldAllowSendButtonClick,
   shouldSubmitPromptOnEnter,
   submitComposerRequest,
-} from "./composer-mode.js?v=20261210wave2j";
+} from "./composer-mode.js?v=20261211sidebarc";
 import {
   closeCustomSelectMenu,
   initComposerCustomSelects,
   syncAllCustomSelects,
-} from "./custom-select.js?v=20261210wave2j";
-import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261210wave2j";
+} from "./custom-select.js?v=20261211sidebarc";
+import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebarc";
 import {
   cleanClipboardTextForPastedImages,
   composePromptWithAttachedFiles,
@@ -69,7 +70,7 @@ import {
   stripAttachedImagePaths,
   stripCoveredFileNamesFromText,
   validateImageBatchBudget,
-} from "./image-attachment.js?v=20261210wave2j";
+} from "./image-attachment.js?v=20261211sidebarc";
 import {
   CLAUDE_API_PRESETS,
   CODEX_API_PRESETS,
@@ -109,8 +110,8 @@ import {
   sortProfilesByAvailability,
   summarizeTelemetryMobileBadge,
   syncDynamicProviderMeta,
-} from "./instance-switcher.js?v=20261210wave2j";
-import { bindFollowIntent, codexErrorActivity, humanizeLiveActivity, mergeLiveActivity, summarizeToolUseActivity } from "./live-state.js?v=20261210wave2j";
+} from "./instance-switcher.js?v=20261211sidebarc";
+import { bindFollowIntent, codexErrorActivity, humanizeLiveActivity, mergeLiveActivity, summarizeToolUseActivity } from "./live-state.js?v=20261211sidebarc";
 import {
   cleanStreamingAgentText,
   dedupeAdjacentTurns,
@@ -127,7 +128,7 @@ import {
   renderMessageCopyButton,
   renderTurnHtml,
   turnEndsWithProcessGroup,
-} from "./markdown.js?v=20261210wave2j";
+} from "./markdown.js?v=20261211sidebarc";
 import {
   SIDEBAR_MANUAL_HOLD_MS,
   THREAD_EXPAND_STEP,
@@ -146,34 +147,34 @@ import {
   renderSidebarThreadListHtml,
   resolveBatchDragRowId,
   resolveProjectGroupCollapsed,
-} from "./project-board.js?v=20261210wave2j";
+} from "./project-board.js?v=20261211sidebarc";
 import {
   collectNewThreadCwdOptions,
   formatCwdParts,
   looksLikeDirectoryPath,
   normalizeDraftCwdInput,
   renderNewThreadCwdListHtml,
-} from "./new-thread-cwd.js?v=20261210wave2j";
-import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261210wave2j";
-import { createTycoon3DWorld } from "./tycoon-3d.js?v=20261210wave2j";
+} from "./new-thread-cwd.js?v=20261211sidebarc";
+import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261211sidebarc";
+import { createTycoon3DWorld } from "./tycoon-3d.js?v=20261211sidebarc";
 import {
   createInitialSpriteState,
   createSpriteController,
   resolveTopicSignalNavigation,
-} from "./sprite-controller.js?v=20261210wave2j";
+} from "./sprite-controller.js?v=20261211sidebarc";
 import {
   captureSubtreeUiState,
   replaceHtmlPreservingUiState,
   restoreSubtreeUiState,
-} from "./dom-preserve.js?v=20261210wave2j";
-import { clearUserInputQuestion, collectUserInputAnswers, syncServerRequestCards, syncUserInputQuestion } from "./server-request-ui.js?v=20261210wave2j";
+} from "./dom-preserve.js?v=20261211sidebarc";
+import { clearUserInputQuestion, collectUserInputAnswers, syncServerRequestCards, syncUserInputQuestion } from "./server-request-ui.js?v=20261211sidebarc";
 import {
   applySlashCommandSelection,
   filterSlashCommands,
   parseSlashTrigger,
   prepareSlashCommandInput,
   renderSlashMenuHtml,
-} from "./slash-commands.js?v=20261210wave2j";
+} from "./slash-commands.js?v=20261211sidebarc";
 import {
   downsampleFloat32ToInt16,
   encodePcm16SamplesToWav,
@@ -185,12 +186,12 @@ import {
   saveChatReplyTtsPref,
   stripMarkdownForSpeech,
   uint8ArrayToBase64,
-} from "./voice-copilot.js?v=20261210wave2j";
-import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261210wave2j";
-import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261210wave2j";
-import { createIqBenchController } from "./iq-bench.js?v=20261210wave2j";
-import { createUsageTracker } from "./usage-tracker.js?v=20261210wave2j";
-import { buildUsageAgentPrompt, renderUsageModalHtml } from "./usage-modal.js?v=20261210wave2j";
+} from "./voice-copilot.js?v=20261211sidebarc";
+import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261211sidebarc";
+import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261211sidebarc";
+import { createIqBenchController } from "./iq-bench.js?v=20261211sidebarc";
+import { createUsageTracker } from "./usage-tracker.js?v=20261211sidebarc";
+import { buildUsageAgentPrompt, renderUsageModalHtml } from "./usage-modal.js?v=20261211sidebarc";
 
 const $ = (id) => document.getElementById(id);
 let terminalDrawerController = null;
@@ -9046,7 +9047,7 @@ function connectEvents() {
   }
   syncConnectionDots("connecting");
   if (isDemoMode()) {
-    import("./demo-fixtures.js?v=20261210wave2j").then(({ createDemoEventSource }) => {
+    import("./demo-fixtures.js?v=20261211sidebarc").then(({ createDemoEventSource }) => {
       const demoEs = createDemoEventSource();
       bindEventSourceListeners(demoEs);
     });
@@ -9194,7 +9195,7 @@ function bindEventSourceListeners(es) {
       clearStaleWebBridgeWarning(state.webBridgeStatus);
       void refreshProviders().catch(() => {});
       if (isSettingsBridgeOpen()) {
-        renderMcpBridgeModal();
+        renderMcpBridgeModal({ preservePermissions: true });
       }
     } catch {}
   });
@@ -11032,7 +11033,7 @@ function clearStaleWebBridgeWarning(wb) {
 
 function setWebBridgePairFeedback(tone, text) {
   state.webBridgePairFeedback = { tone, text };
-  renderMcpBridgeModal();
+  renderMcpBridgeModal({ preservePermissions: true });
 }
 
 function stopWebBridgePairing() {
@@ -11264,10 +11265,15 @@ async function openUsageModal() {
   await refreshUsageSummary({ days: state.usageDays });
 }
 
-function renderMcpBridgeModal() {
+function renderMcpBridgeModal({ preservePermissions = false } = {}) {
   const body = $("mcpBridgeModalBody");
   if (!body) return;
-  const mcp = state.mcpConfig;
+  const mcp = preservePermissions && body.querySelector?.("#mcpAllowCommandsCheck")
+    ? { ...state.mcpConfig, ...collectMcpSelections(body),
+      enabled: body.querySelector("#mcpEnabledCheck").checked,
+      allowMemoryWrite: body.querySelector("#mcpWriteMemoryCheck").checked,
+      allowWorkspaceRead: body.querySelector("#mcpReadWorkspaceCheck").checked }
+    : state.mcpConfig;
   const wb = state.webBridgeStatus;
   if (!mcp && !wb) {
     body.innerHTML = `<div class="empty-state">正在读取 MCP 与网页桥接配置…</div>`;
@@ -11283,7 +11289,6 @@ function renderMcpBridgeModal() {
   const mcpUrl = mcp?.remoteMcpUrl || mcp?.localMcpUrl || "";
   const mcpSnippet = mcp?.snippets?.mcpJson || "";
   const claudeCmd = mcp?.snippets?.claudeAdd || "";
-  const rootsText = Array.isArray(mcp?.allowedRoots) ? mcp.allowedRoots.join("\n") : "";
   const extConnected = isWebBridgeExtensionConnected(wb);
   const transportLabel = extConnected && wb?.userscriptCount > 0
     ? "扩展 + 油猴在线"
@@ -11296,7 +11301,7 @@ function renderMcpBridgeModal() {
   const feedback = state.webBridgePairFeedback;
 
   body.innerHTML = `
-    <div style="display:grid;gap:12px;">
+    <div style="display:grid;grid-template-columns:minmax(0,1fr);gap:12px;">
       <section class="tunnel-card settings-bridge-card">
         <div class="settings-bridge-card-head">
           <strong class="tunnel-card-title">网页 AI 额度桥接（Gemini / AI Studio / ChatGPT）</strong>
@@ -11341,9 +11346,9 @@ function renderMcpBridgeModal() {
         </details>
       </section>
 
-      <section class="tunnel-card settings-bridge-card">
+      <section class="tunnel-card settings-bridge-card mcp-permissions-card">
         <div class="settings-bridge-card-head">
-          <strong class="tunnel-card-title">RemoDeck 薄 MCP Server（记忆 · 任务树 · 交接 · 只读工作区）</strong>
+          <strong class="tunnel-card-title">RemoDeck MCP（记忆 · 项目 · Skill · 命令权限）</strong>
           <span class="host-pill">${mcp?.enabled !== false ? "已启用" : "已禁用"}</span>
         </div>
         <div style="display:grid;gap:6px;font-size:12px;">
@@ -11357,9 +11362,9 @@ function renderMcpBridgeModal() {
           </label>
           <label style="display:flex;align-items:center;gap:6px;">
             <input type="checkbox" id="mcpReadWorkspaceCheck" ${mcp?.allowWorkspaceRead ? "checked" : ""} />
-            <span>允许 MCP 只读访问以下授权工作区目录（每行一个绝对路径）</span>
+            <span>允许读取勾选项目的文件</span>
           </label>
-          <textarea id="mcpAllowedRootsInput" rows="3" placeholder="/Users/alice/demo-app" style="width:100%;box-sizing:border-box;">${escapeHtml(rootsText)}</textarea>
+          ${renderMcpPermissions(mcp || {})}
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn-primary btn-xs" data-mb-action="save-mcp">保存 MCP 设置</button>
             <button type="button" class="btn-secondary btn-xs" data-mb-action="rotate-mcp-token">重置 MCP Token</button>
@@ -11367,8 +11372,8 @@ function renderMcpBridgeModal() {
         </div>
         <div style="font-size:12px;display:grid;gap:6px;">
           <div>本地入口：<code>${escapeHtml(mcp?.localMcpUrl || "")}</code></div>
-          ${mcp?.remoteMcpUrl ? `<div>远程 HTTPS：<code>${escapeHtml(mcp.remoteMcpUrl)}</code></div>` : ""}
-          <div>Gemini 网页：在「关联应用 → 连接到 MCP 服务器」中填入远程 HTTPS 地址，完成配对并点击「允许只读访问」。支持读取记忆、任务与授权目录；重置 MCP Token 可撤销全部连接。</div>
+          ${mcp?.remoteMcpUrl ? `<div>Gemini 接入地址：<code>${escapeHtml(mcp.remoteMcpUrl)}</code></div>` : ""}
+          <div>保存后，将接入地址填入 Gemini「关联应用 → 连接到 MCP 服务器」，完成浏览器配对并确认所选权限。已有连接会跟随本机保存的权限设置；若 Gemini 未显示新工具，请刷新关联应用；重置 MCP Token 可撤销全部连接。</div>
           <div>Bearer Token：<code>${escapeHtml(mcp?.token || mcp?.maskedToken || "仅限本机控制台查看")}</code>
             <button type="button" class="btn-secondary btn-xs" data-mb-action="copy-mcp-token">复制</button>
             <button type="button" class="btn-secondary btn-xs" data-mb-action="copy-mcp-url">复制地址</button>
@@ -17729,7 +17734,7 @@ function bindEvents() {
     if (msg.type === "REMODECK_EXTENSION_READY") {
       state.webBridgeExtensionDetected = true;
       state.webBridgeExtensionVersion = String(msg.version || "");
-      if (isSettingsBridgeOpen()) renderMcpBridgeModal();
+      if (isSettingsBridgeOpen()) renderMcpBridgeModal({ preservePermissions: true });
     } else if (msg.type === "REMODECK_BRIDGE_PAIRED") {
       state.webBridgeExtensionDetected = true;
       if (msg.version) state.webBridgeExtensionVersion = String(msg.version);
@@ -17749,6 +17754,13 @@ function bindEvents() {
   $("settingsModal")?.addEventListener("close", () => {
     stopComputerUsePermPolling();
     stopWebBridgePairing();
+  });
+  $("settingsModal")?.addEventListener("input", (event) => {
+    const kind = event.target?.dataset?.mcpFilter;
+    if (["projects", "skills"].includes(kind)) filterMcpSelections($("mcpBridgeModalBody"), kind, event.target.value);
+  });
+  $("settingsModal")?.addEventListener("change", (event) => {
+    if (event.target?.matches?.("[data-mcp-projects], [data-mcp-skills]")) updateMcpSelectionCounts($("mcpBridgeModalBody"));
   });
   $("settingsModal")?.addEventListener("click", async (e) => {
     if (e.target === $("settingsModal")) {
@@ -17784,6 +17796,7 @@ function bindEvents() {
     const actBtn = e.target?.closest?.("[data-mb-action]");
     if (!actBtn) return;
     const act = actBtn.getAttribute("data-mb-action");
+    if (applyMcpSelectionAction($("mcpBridgeModalBody"), act)) return;
     try {
       if (act === "install-userscript") {
         const u = state.webBridgeStatus?.userscriptUrl || "";
@@ -17841,11 +17854,8 @@ function bindEvents() {
         const enabled = Boolean($("mcpEnabledCheck")?.checked);
         const allowMemoryWrite = Boolean($("mcpWriteMemoryCheck")?.checked);
         const allowWorkspaceRead = Boolean($("mcpReadWorkspaceCheck")?.checked);
-        const allowedRoots = String($("mcpAllowedRootsInput")?.value || "")
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter(Boolean);
-        await apiPost("api/mcp/config", { enabled, allowMemoryWrite, allowWorkspaceRead, allowedRoots, reveal: true });
+        const permissions = collectMcpSelections($("mcpBridgeModalBody"));
+        await apiPost("api/mcp/config", { enabled, allowMemoryWrite, allowWorkspaceRead, ...permissions, reveal: true });
         await refreshMcpBridgeModal();
         showToastBanner("MCP 配置已保存");
       }

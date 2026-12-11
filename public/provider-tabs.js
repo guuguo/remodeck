@@ -4,7 +4,7 @@ import {
   getDynamicProviderIds,
   providerDisplayName,
   providerShortBadge,
-} from "./instance-switcher.js?v=20261210wave2j";
+} from "./instance-switcher.js?v=20261211sidebarc";
 
 export const PROVIDER_TABS_PREF_KEY = "agentControl.hiddenProviderTabs.v1";
 const coreProviders = Object.keys(PROVIDER_META).filter((id) => id !== "all");

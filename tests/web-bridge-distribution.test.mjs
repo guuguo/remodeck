@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import vm from "node:vm";
+import { renderMcpPermissions } from "../public/mcp-permissions.js";
 import { createAgentControlServer } from "../src/server.mjs";
 import { buildExtensionZipBuffer, buildUserscriptSource } from "../src/web-bridge-pack.mjs";
 
@@ -622,14 +623,14 @@ test("automatic local pairing removes its query, detects extension, and verifies
 
 test("bridge modal prioritizes service extension status and renders escaped inline feedback", async () => {
   const source = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
-  const render = source.slice(source.indexOf("function renderMcpBridgeModal()"), source.indexOf("async function refreshMcpBridgeModal()"));
+  const render = source.slice(source.indexOf("function renderMcpBridgeModal("), source.indexOf("async function refreshMcpBridgeModal()"));
   const body = { innerHTML: "" };
   const state = {
     webBridgeStatus: { extensionConnected: true, extensionVersion: "1.2.3" },
     webBridgeExtensionDetected: false,
     webBridgePairFeedback: { tone: "error", text: "<mock error>" },
   };
-  const ctx = { state, $: () => body, escapeHtml: (s = "") => String(s).replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+  const ctx = { state, renderMcpPermissions, $: () => body, escapeHtml: (s = "") => String(s).replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
     isWebBridgeExtensionConnected: (wb) => Boolean(wb?.extensionConnected ?? wb?.connected) };
   vm.runInNewContext(render + "\nrenderMcpBridgeModal();", ctx);
   assert.match(body.innerHTML, /扩展已连接 v1\.2\.3/);
@@ -643,6 +644,18 @@ test("bridge modal prioritizes service extension status and renders escaped inli
   vm.runInNewContext(render + "\nrenderMcpBridgeModal();", ctx);
   assert.match(body.innerHTML, /Chrome 扩展已连接/);
   assert.match(body.innerHTML, /扩展已连接/);
+  const inputs = {
+    "#mcpAllowCommandsCheck": { checked: true }, "#mcpEnabledCheck": { checked: true },
+    "#mcpWriteMemoryCheck": { checked: false }, "#mcpReadWorkspaceCheck": { checked: true },
+  };
+  body.querySelector = (selector) => inputs[selector];
+  state.mcpConfig = { projects: [{ path: "/demo", name: "demo" }], skills: [{ path: "/skill", name: "skill" }] };
+  ctx.collectMcpSelections = () => ({ allowedRoots: ["/demo"], allowedSkills: ["/skill"], allowCommandExecution: true });
+  vm.runInNewContext(render + "\nrenderMcpBridgeModal({ preservePermissions: true });", ctx);
+  assert.match(body.innerHTML, /id="mcpAllowCommandsCheck" checked/);
+  assert.match(body.innerHTML, /data-mcp-skills value="\/skill" checked/);
+  vm.runInNewContext(render + "\nrenderMcpBridgeModal();", ctx);
+  assert.doesNotMatch(body.innerHTML, /id="mcpAllowCommandsCheck" checked/);
   state.webBridgeStatus = { connected: true, extensionConnected: false, userscriptCount: 1 };
   vm.runInNewContext(render + "\nrenderMcpBridgeModal();", ctx);
   assert.match(body.innerHTML, /油猴脚本已连接/);

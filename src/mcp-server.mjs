@@ -6,6 +6,8 @@ import { HANDOFF_TOKEN_BUDGET, compactHandoff, formatStructuredHandoffMarkdown }
 import { isSensitiveRelativePath, listWorkspaceFiles, readWorkspaceFile, searchWorkspaceCode } from "./readonly-workspace.mjs";
 import { middleTruncate, redactDynamicSecretsText } from "./secret-redactor.mjs";
 import { buildTaskTree } from "./task-store.mjs";
+import { listAllowedMcpSkills, readMcpSkill } from "./mcp-permissions.mjs";
+import { runMcpCommand } from "./mcp-command.mjs";
 
 export const MCP_PROTOCOL_VERSIONS = Object.freeze(["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]);
 const MCP_CONFIG_FILE = "mcp-config.json";
@@ -68,6 +70,8 @@ function defaultMcpConfig() {
     allowMemoryWrite: true,
     allowWorkspaceRead: false,
     allowedRoots: [],
+    allowedSkills: [],
+    allowCommandExecution: false,
   };
 }
 
@@ -80,6 +84,8 @@ function normalizeMcpConfig(raw = {}) {
     allowMemoryWrite: raw.allowMemoryWrite !== false,
     allowWorkspaceRead: Boolean(raw.allowWorkspaceRead),
     allowedRoots: normalizeAllowedRoots(raw.allowedRoots),
+    allowedSkills: normalizeAllowedRoots(raw.allowedSkills),
+    allowCommandExecution: Boolean(raw.allowCommandExecution),
   };
 }
 
@@ -119,6 +125,8 @@ export async function saveMcpConfig(dataDir, patch = {}) {
       ...(typeof patch.allowMemoryWrite === "boolean" ? { allowMemoryWrite: patch.allowMemoryWrite } : {}),
       ...(typeof patch.allowWorkspaceRead === "boolean" ? { allowWorkspaceRead: patch.allowWorkspaceRead } : {}),
       ...(patch.allowedRoots !== undefined ? { allowedRoots: patch.allowedRoots } : {}),
+      ...(patch.allowedSkills !== undefined ? { allowedSkills: patch.allowedSkills } : {}),
+      ...(typeof patch.allowCommandExecution === "boolean" ? { allowCommandExecution: patch.allowCommandExecution } : {}),
       ...(patch.token ? { token: patch.token } : {}),
     });
     if (patch.rotateToken) {
@@ -299,6 +307,32 @@ const MCP_TOOLS = Object.freeze([
   },
 ]);
 
+const EXTENDED_MCP_TOOLS = Object.freeze([
+  {
+    name: "remodeck_skill_list",
+    description: "Find skills the host owner has authorized. Returns each skill's ID, name, and description; use its ID with remodeck_skill_read to load instructions.",
+    inputSchema: { type: "object", properties: { query: { type: "string", description: "Optional name or description filter" } }, additionalProperties: false },
+  },
+  {
+    name: "remodeck_skill_read",
+    description: "Read an authorized skill's SKILL.md or a reference file within the same skill. Use skillId from remodeck_skill_list. Reading instructions does not execute them.",
+    inputSchema: { type: "object", properties: {
+      skillId: { type: "string" }, path: { type: "string", description: "Relative path; defaults to SKILL.md" },
+      startLine: { type: "number" }, endLine: { type: "number" },
+    }, required: ["skillId"], additionalProperties: false },
+  },
+  {
+    name: "remodeck_command_execute",
+    description: "Run an executable with arguments in an authorized project's cwd. Requires the owner's command-execution switch; existing OAuth connections follow the host settings. Runs as the host user, can change files or use the network, and is not sandboxed. Use only for commands explicitly requested by the user.",
+    inputSchema: { type: "object", properties: {
+      cwd: { type: "string", description: "Authorized project directory from remodeck_workspace_roots" },
+      command: { type: "string", description: "Executable name or path; no implicit shell expansion" },
+      args: { type: "array", items: { type: "string" } },
+      timeoutMs: { type: "number", description: "100 to 30000 milliseconds; default 15000" },
+    }, required: ["cwd", "command"], additionalProperties: false },
+  },
+]);
+
 function toolOk(data) {
   const text = typeof data === "string" ? data : JSON.stringify(data, null, 2);
   return {
@@ -313,8 +347,8 @@ function toolErr(message) {
   };
 }
 
-async function assertAuthorizedWorkspaceRoot(cwd, config) {
-  if (!config?.allowWorkspaceRead) {
+async function assertAuthorizedWorkspaceRoot(cwd, config, { requireRead = true } = {}) {
+  if (requireRead && !config?.allowWorkspaceRead) {
     throw new Error("当前 MCP 未开启本地工作区只读访问。请在 RemoDeck「设置 → 扩展与桥接」中开启并添加授权目录。");
   }
   const cleanCwd = String(cwd || "").trim();
@@ -379,13 +413,28 @@ export function createMcpDispatcher({
   getHub = () => null,
   getConfig = async () => loadMcpConfig(dataDir),
   readOnly = false,
+  allowCommands = !readOnly,
+  commandEnv = process.env,
 } = {}) {
   async function handleToolCall(name, args = {}) {
     try {
       const config = await getConfig();
       switch (name) {
       case "remodeck_workspace_roots":
-        return toolOk({ roots: config?.allowWorkspaceRead ? config.allowedRoots || [] : [] });
+        return toolOk({ roots: config?.allowWorkspaceRead || (allowCommands && config.allowCommandExecution) ? config.allowedRoots || [] : [] });
+      case "remodeck_skill_list": {
+        const query = String(args.query || "").toLowerCase();
+        const skills = await listAllowedMcpSkills(config);
+        return toolOk({ skills: skills.filter((skill) => `${skill.name} ${skill.description}`.toLowerCase().includes(query)).map(({ path: _path, ...skill }) => skill) });
+      }
+      case "remodeck_skill_read":
+        return toolOk(await readMcpSkill(config, args));
+      case "remodeck_command_execute": {
+        if (!config.allowCommandExecution) return toolErr("本机未开启命令执行。请在 MCP 设置中明确勾选。");
+        if (!allowCommands) return toolErr("此客户端以只读模式运行，不能执行命令。");
+        const cwd = await assertAuthorizedWorkspaceRoot(args.cwd, config, { requireRead: false });
+        return toolOk(await runMcpCommand({ ...args, cwd }, { env: commandEnv }));
+      }
       case "remodeck_memory_brief": {
         const vault = await getVault();
         if (!vault) return toolErr("共享记忆库当前未启用或不可用");
@@ -622,7 +671,7 @@ export function createMcpDispatcher({
             protocolVersion,
             capabilities: { tools: {} },
             serverInfo: { name: "remodeck-mcp", version: "0.2.10" },
-            instructions: "RemoDeck provides shared memory, tasks, handoffs, and authorized workspace reading. To continue work: find the task with remodeck_task_list, read its handoff, retrieve relevant shared memory, then use remodeck_workspace_roots and workspace tools to check current files. Never guess file contents or claim code was changed through read-only tools.",
+            instructions: "RemoDeck provides shared memory, tasks, handoffs, and authorized workspace reading. To continue work: find the task with remodeck_task_list, read its handoff, retrieve relevant shared memory, then use remodeck_workspace_roots and workspace tools to check current files. Read authorized skill instructions with remodeck_skill_list/read. Commands require the host owner to enable execution in settings; existing connections follow those settings. Never claim changes without a successful tool result.",
           },
         };
       }
@@ -630,10 +679,13 @@ export function createMcpDispatcher({
         return { jsonrpc: "2.0", id, result: {} };
       }
       if (method === "tools/list") {
-        return { jsonrpc: "2.0", id, result: { tools: readOnly
-          ? MCP_TOOLS.filter((tool) => !["remodeck_memory_set", "remodeck_task_log"].includes(tool.name))
-            .map((tool) => ({ ...tool, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } }))
-          : MCP_TOOLS } };
+        const tools = [...MCP_TOOLS, ...EXTENDED_MCP_TOOLS];
+        return { jsonrpc: "2.0", id, result: { tools: (readOnly
+          ? tools.filter((tool) => !["remodeck_memory_set", "remodeck_task_log"].includes(tool.name)) : tools)
+          .map((tool) => {
+            const write = ["remodeck_command_execute", "remodeck_memory_set", "remodeck_task_log"].includes(tool.name);
+            return { ...tool, annotations: { readOnlyHint: !write, destructiveHint: write, openWorldHint: tool.name === "remodeck_command_execute" } };
+          }) } };
       }
       if (method === "tools/call") {
         const result = await handleToolCall(String(params.name || ""), params.arguments || {});
@@ -654,7 +706,7 @@ export function createMcpDispatcher({
   }
 
   return {
-    tools: MCP_TOOLS,
+    tools: [...MCP_TOOLS, ...EXTENDED_MCP_TOOLS],
     handleMessage,
   };
 }

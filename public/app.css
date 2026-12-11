@@ -22,6 +22,25 @@
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.mcp-permissions-card { min-width: 0; }
+.mcp-permissions-card > div { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.mcp-permissions-group { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; margin: 6px 0; min-width: 0; }
+.mcp-permissions-group legend { font-weight: 600; padding: 0 6px; }
+.mcp-permissions-group legend span { color: var(--text-muted); font-weight: 400; }
+.mcp-permissions-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.mcp-permissions-toolbar input { flex: 1; min-width: 120px; min-height: 44px; background: var(--bg-elevated); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px; }
+.mcp-permissions-toolbar button { min-height: 44px; }
+.mcp-permissions-list { max-height: 260px; overflow: auto; }
+.mcp-permissions-row, .mcp-command-option { display: flex; gap: 10px; align-items: flex-start; min-height: 44px; padding: 8px; border-radius: var(--radius-sm); cursor: pointer; }
+.mcp-permissions-row[hidden] { display: none; }
+.mcp-permissions-row:hover, .mcp-command-option:hover { background: var(--bg-hover); }
+.mcp-permissions-row:focus-within, .mcp-command-option:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mcp-permissions-row > span, .mcp-command-option > span { display: grid; gap: 3px; min-width: 0; }
+.mcp-permissions-row input, .mcp-command-option input { margin-top: 3px; flex: 0 0 auto; }
+.mcp-permissions-row strong { overflow-wrap: anywhere; }
+.mcp-permissions-row small, .mcp-command-option small, .mcp-permissions-note, .mcp-permissions-empty { color: var(--text-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.mcp-manual-roots textarea { width: 100%; box-sizing: border-box; margin-top: 8px; }
+
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #f4f6fa;

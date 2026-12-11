@@ -1,5 +1,5 @@
-import { apiGet, apiPost } from "./api-client.js?v=20261210wave2j";
-import { t as translate } from "./i18n.js?v=20261210wave2j";
+import { apiGet, apiPost } from "./api-client.js?v=20261211sidebarc";
+import { t as translate } from "./i18n.js?v=20261211sidebarc";
 
 const t = (key, vars) => translate(key, vars, typeof window === "undefined" ? "zh-CN" : undefined);
 

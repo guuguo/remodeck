@@ -89,7 +89,7 @@ function waitAbortable(ms, signal) {
 
 export async function apiRequest(path, { method = "GET", body = null, signal, timeoutMs, useEtagCache = true } = {}) {
   if (isDemoMode()) {
-    const { handleDemoApiRequest } = await import("./demo-fixtures.js?v=20261210wave2j");
+    const { handleDemoApiRequest } = await import("./demo-fixtures.js?v=20261211sidebarc");
     return handleDemoApiRequest(path, { method, body });
   }
   const methodUpper = String(method || "GET").toUpperCase();

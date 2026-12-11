@@ -1,6 +1,6 @@
-import { t as translate } from "./i18n.js?v=20261210wave2j";
-import { escapeHtml } from "./markdown.js?v=20261210wave2j";
-import { accountTypeLabel, credentialSourceLabel, isRemoteHost } from "./account-setup.js?v=20261210wave2j";
+import { t as translate } from "./i18n.js?v=20261211sidebarc";
+import { escapeHtml } from "./markdown.js?v=20261211sidebarc";
+import { accountTypeLabel, credentialSourceLabel, isRemoteHost } from "./account-setup.js?v=20261211sidebarc";
 
 const t = (key, vars) => translate(key, vars, typeof window === "undefined" ? "zh-CN" : undefined);
 

@@ -1,8 +1,8 @@
-import { t } from "./i18n.js?v=20261210wave2j";
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261210wave2j";
-import { escapeHtml } from "./markdown.js?v=20261210wave2j";
-import { formatCompactRelativeTime, projectBaseName } from "./project-board.js?v=20261210wave2j";
-import { LANDMARK_BADGE_LABELS, ROOM_BLUEPRINTS, computeStudioProgression, partitionRoomTopicsForSlots, readTycoonVisualPrefs } from "./tycoon-3d.js?v=20261210wave2j";
+import { t } from "./i18n.js?v=20261211sidebarc";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebarc";
+import { escapeHtml } from "./markdown.js?v=20261211sidebarc";
+import { formatCompactRelativeTime, projectBaseName } from "./project-board.js?v=20261211sidebarc";
+import { LANDMARK_BADGE_LABELS, ROOM_BLUEPRINTS, computeStudioProgression, partitionRoomTopicsForSlots, readTycoonVisualPrefs } from "./tycoon-3d.js?v=20261211sidebarc";
 
 const DEFAULT_STAGES = [
   { index: 1, label: "立项" },

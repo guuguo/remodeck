@@ -8,11 +8,19 @@ Summary: Adds Web AI browser bridge, thin MCP server, Computer Use Cua Driver se
 
 ### Added
 
+- **MCP projects, skills, and command permissions**: Select existing projects and search or select all skills. Enabling command execution also enables existing Gemini connections; turning it off blocks subsequent commands. Commands run as the host user and are disabled by default.
 - **Web AI Bridge**: Connect signed-in Gemini, AI Studio, and ChatGPT web tabs via the Chrome extension or userscript and manage web chats directly from the console.
 - **Thin MCP Server & Structured Handoff**: Added a lightweight read-only MCP server, structured cross-agent handoff, and built-in terminal presets for custom ACP CLIs. Gemini web can connect through the fixed relay using OAuth PKCE for read-only memory, task, and authorized project file access with token refresh.
 - **Desktop Computer Use Setup**: Added one-click Cua Driver installation and OS permission guidance in Settings so agents can safely inspect and operate native desktop windows.
 - **Model Availability & Account Notes**: Added the `remodeck models` CLI and API to inspect live model readiness, cooldown status, and persistent account notes.
 - **Codex Custom API Configuration**: Configure compatible third-party Codex API endpoints and keys per instance while preserving existing OAuth credentials.
+
+### Fixed
+
+- Fixed Gemini web MCP consent failing same-origin checks or appearing unresponsive on the first click and reporting "Consent expired" on the second click. Confirmation now returns to the client automatically with a manual return link as a fallback.
+- Show connection test progress, button states, and success or failure results directly in the multi-instance management dialog.
+- Show Codex retry errors, including model capacity limits, in the affected conversation instead of leaving it stuck at “Instruction received”.
+- Fix Agy remaining unavailable after a single prompt timeout, preventing account selection.
 
 ### Improved
 
@@ -21,13 +29,6 @@ Summary: Adds Web AI browser bridge, thin MCP server, Computer Use Cua Driver se
 - **Voice Call Latency & Barge-In**: Improved sentence chunking, streaming speech playback, and barge-in cancellation so phone-mode replies start faster and interrupt cleanly.
 - **Dynamic Secret Redaction**: Automatically masks API keys, passwords, cookies, and auth headers across shared memory writes, searches, and MCP exports.
 - **Updater Proxy Fallback & CLI Checks**: Falls back to system HTTP/HTTPS proxy settings when checking or applying updates, and limits CLI update checks to signed-in instances.
-
-### Fixed
-
-- Fixed Gemini web MCP consent failing same-origin checks or appearing unresponsive on the first click and reporting "Consent expired" on the second click. Confirmation now returns to the client automatically with a manual return link as a fallback.
-- Show connection test progress, button states, and success or failure results directly in the multi-instance management dialog.
-- Show Codex retry errors, including model capacity limits, in the affected conversation instead of leaving it stuck at “Instruction received”.
-- Fix Agy remaining unavailable after a single prompt timeout, preventing account selection.
 
 ## v0.2.10 (2026-12-07) — 10s Manual LAN Direct Switch Timeout
 

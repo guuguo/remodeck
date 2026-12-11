@@ -79,6 +79,7 @@ import {
 } from "./mcp-server.mjs";
 import { SpritePhoneArchive } from "./sprite-phone-archive.mjs";
 import { createMcpOAuth } from "./mcp-oauth.mjs";
+import { listMcpProjects, listMcpSkillCatalog } from "./mcp-permissions.mjs";
 
 function sendIqShareHtmlResponse(response, run, method = "GET") {
   const isHead = String(method || "GET").toUpperCase() === "HEAD";
@@ -526,11 +527,11 @@ export async function createAgentControlServer({
     getVault: getMcpVault,
     getTaskStore: async () => taskStore,
     getHub: () => hub,
-    getConfig: getMcpConfig,
+    getConfig: getMcpConfig, commandEnv: env,
   });
   const mcpReadOnlyDispatcher = createMcpDispatcher({
     dataDir, getVault: getMcpVault, getTaskStore: async () => taskStore,
-    getHub: () => hub, getConfig: getMcpConfig, readOnly: true,
+    getHub: () => hub, getConfig: getMcpConfig, readOnly: true, allowCommands: true, commandEnv: env,
   });
   const mcpOAuth = createMcpOAuth({ dataDir, getConfig: getMcpConfig, readRawBody });
 
@@ -1961,6 +1962,12 @@ export async function createAgentControlServer({
           ? `${relaySnap.relayUrl.replace(/\/+$/, "")}/i/${encodeURIComponent(relaySnap.instanceId)}`
           : resolveDirectTunnelPublicUrl();
         const remoteMcpUrl = remoteBase ? `${remoteBase.replace(/\/+$/, "")}/mcp` : "";
+        const [projects, skills] = canManageRemote ? await Promise.all([
+          hub.listThreads({ archived: "all", limit: 20000 }).then((history) => listMcpProjects({
+            registered: listRegisteredProjects(hub.listProjectsMeta()), threads: history.threads || [], allowedRoots: cfg.allowedRoots,
+          })),
+          listMcpSkillCatalog({ homeDir: resolvedHomeDir, env }),
+        ]) : [[], []];
         const tokenForSnippet = reveal ? cfg.token : "<YOUR_REMODECK_MCP_TOKEN>";
         sendJson(response, 200, {
           ok: true,
@@ -1968,6 +1975,10 @@ export async function createAgentControlServer({
           allowMemoryWrite: cfg.allowMemoryWrite,
           allowWorkspaceRead: cfg.allowWorkspaceRead,
           allowedRoots: cfg.allowedRoots,
+          allowedSkills: cfg.allowedSkills,
+          allowCommandExecution: cfg.allowCommandExecution,
+          projects,
+          skills,
           maskedToken: maskSecretToken(cfg.token),
           ...(reveal ? { token: cfg.token } : {}),
           localMcpUrl,
@@ -2004,6 +2015,16 @@ export async function createAgentControlServer({
         if (Object.hasOwn(body || {}, "enabled")) patch.enabled = Boolean(body.enabled);
         if (Object.hasOwn(body || {}, "allowMemoryWrite")) patch.allowMemoryWrite = Boolean(body.allowMemoryWrite);
         if (Object.hasOwn(body || {}, "allowWorkspaceRead")) patch.allowWorkspaceRead = Boolean(body.allowWorkspaceRead);
+        if (Object.hasOwn(body || {}, "allowCommandExecution")) patch.allowCommandExecution = Boolean(body.allowCommandExecution);
+        if (Array.isArray(body?.allowedSkills)) {
+          const catalog = await listMcpSkillCatalog({ homeDir: resolvedHomeDir, env });
+          const selected = new Set(body.allowedSkills.map((path) => String(path)));
+          patch.allowedSkills = catalog.filter((skill) => selected.has(skill.path)).map((skill) => skill.path);
+          if (patch.allowedSkills.length !== selected.size) {
+            sendJson(response, 400, { error: { code: "invalid_skill", message: "部分技能已移动或不可用，请刷新后重新选择。" } }, { requestId });
+            return;
+          }
+        }
         if (Array.isArray(body?.allowedRoots)) {
           patch.allowedRoots = body.allowedRoots
             .map((p) => String(p || "").trim())
@@ -2011,6 +2032,10 @@ export async function createAgentControlServer({
             .map((p) => normalizeWorkspacePath(expandHomePath(p, env)));
         }
         if (body?.rotateToken) patch.rotateToken = true;
+        if ((patch.allowCommandExecution ?? (await getMcpConfig()).allowCommandExecution) && !(patch.allowedRoots || (await getMcpConfig()).allowedRoots).length) {
+          sendJson(response, 400, { error: { code: "missing_workspace", message: "开启命令执行前，请至少选择一个项目。" } }, { requestId });
+          return;
+        }
         mcpConfigCache = await saveMcpConfig(dataDir, patch);
         const reveal = Boolean(body?.reveal || body?.rotateToken);
         sendJson(response, 200, {
@@ -2019,6 +2044,8 @@ export async function createAgentControlServer({
           allowMemoryWrite: mcpConfigCache.allowMemoryWrite,
           allowWorkspaceRead: mcpConfigCache.allowWorkspaceRead,
           allowedRoots: mcpConfigCache.allowedRoots,
+          allowedSkills: mcpConfigCache.allowedSkills,
+          allowCommandExecution: mcpConfigCache.allowCommandExecution,
           maskedToken: maskSecretToken(mcpConfigCache.token),
           ...(reveal ? { token: mcpConfigCache.token } : {}),
         }, { requestId });
