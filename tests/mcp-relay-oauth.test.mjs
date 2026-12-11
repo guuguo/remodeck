@@ -32,6 +32,16 @@ test("Gemini-style OAuth PKCE over the real relay preserves cookie isolation and
     return fetch(url, { method: "POST", redirect: "manual", headers: { "Content-Type": form ? "application/x-www-form-urlencoded" : "application/json", ...headers },
       body: form ? new URLSearchParams(value) : JSON.stringify(value) });
   }
+  async function callbackUrl(response) {
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type"), /text\/html/);
+    assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+    assert.match(response.headers.get("content-security-policy"), /form-action 'none'/);
+    const html = await response.text();
+    const href = html.match(/<a href="([^"]+)"/)[1];
+    assert.ok(html.includes(`http-equiv="refresh" content="0;url=${href}"`));
+    return new URL(href.replaceAll("&amp;", "&"));
+  }
   const invite = await (await post(`${relay.url}/admin/invites`, {}, { "X-Relay-Key": "fixture-relay-key" })).json();
   const paired = await (await post(`${server.url}/api/remote/pair`, { relayUrl: relay.url, inviteCode: invite.inviteCode })).json();
   for (let i = 0; i < 100; i++) {
@@ -70,17 +80,20 @@ test("Gemini-style OAuth PKCE over the real relay preserves cookie isolation and
   assert.equal(consent.status, 200);
   // no-referrer makes Chrome submit this form with Origin:null, even on the same origin.
   assert.equal(consent.headers.get("referrer-policy"), "same-origin");
-  // Chrome applies form-action to the POST's redirect too, not only to the form action.
+  // Keep the consent form same-origin; its completed document starts client navigation separately.
   const formAction = consent.headers.get("content-security-policy").split(";").find((part) => part.trim().startsWith("form-action"));
-  assert.equal(formAction.trim(), `form-action 'self' ${new URL(redirectUri).origin}`);
+  assert.equal(formAction.trim(), "form-action 'self'");
   const ticket = (await consent.text()).match(/name="ticket" value="([\w-]+)"/)[1];
   assert.equal((await post(metadata.authorization_endpoint, { ticket, decision: "allow" }, { Cookie: cookie, Origin: "null", "Sec-Fetch-Site": "same-origin" }, true)).status, 400);
   assert.equal((await post(metadata.authorization_endpoint, { ticket, decision: "allow" }, { Cookie: cookie, Origin: "https://evil.example" }, true)).status, 400);
   const approved = await post(metadata.authorization_endpoint, { ticket, decision: "allow" }, { Cookie: cookie, Origin: relay.url, "Sec-Fetch-Site": "same-origin" }, true);
-  assert.equal(approved.status, 302);
-  assert.equal(approved.headers.get("referrer-policy"), "no-referrer");
-  const callback = new URL(approved.headers.get("location"));
+  const callback = await callbackUrl(approved);
   assert.equal(callback.searchParams.get("state"), "fixture-state");
+  const denyPage = await fetch(authorizeUrl, { headers: { Cookie: cookie } });
+  const denyTicket = (await denyPage.text()).match(/name="ticket" value="([\w-]+)"/)[1];
+  const denied = await callbackUrl(await post(metadata.authorization_endpoint, { ticket: denyTicket, decision: "deny" }, { Cookie: cookie, Origin: relay.url }, true));
+  assert.equal(denied.searchParams.get("error"), "access_denied");
+  assert.equal(denied.searchParams.has("code"), false);
   const exchange = { grant_type: "authorization_code", client_id: client.client_id, redirect_uri: redirectUri, code: callback.searchParams.get("code"), code_verifier: verifier, resource: `${base}/mcp` };
   assert.equal((await post(metadata.token_endpoint, { ...exchange, code_verifier: "x".repeat(64) }, {}, true)).status, 400);
   const tokensRes = await post(metadata.token_endpoint, exchange, {}, true);
@@ -128,7 +141,7 @@ test("Gemini-style OAuth PKCE over the real relay preserves cookie isolation and
     const page = await fetch(authorizeUrl, { headers: { Cookie: cookie } });
     const nextTicket = (await page.text()).match(/name="ticket" value="([\w-]+)"/)[1];
     const nextConsent = await post(metadata.authorization_endpoint, { ticket: nextTicket, decision: "allow" }, { Cookie: cookie, Origin: relay.url }, true);
-    const code = new URL(nextConsent.headers.get("location")).searchParams.get("code");
+    const code = (await callbackUrl(nextConsent)).searchParams.get("code");
     return (await post(metadata.token_endpoint, { ...exchange, code }, {}, true)).json();
   }
   const accessGrant = await grantAgain();

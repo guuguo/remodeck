@@ -114,8 +114,7 @@ export function createMcpOAuth({ dataDir, getConfig, readRawBody }) {
           if ((args.resource && args.resource !== resource) || (args.scope && args.scope.split(" ").some((s) => s !== SCOPE))) throw oauthError("invalid_scope", "Only mcp:read is supported");
           const ticket = random();
           putTemporary(pending, ticket, { ...args, resource });
-          const redirectOrigin = new URL(args.redirect_uri).origin;
-          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${redirectOrigin}; frame-ancestors 'none'`, "Referrer-Policy": "same-origin" });
+          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'", "Referrer-Policy": "same-origin" });
           res.end(`<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>连接 RemoDeck</title><body style="font:16px system-ui;max-width:600px;margin:64px auto;padding:24px"><h1>连接 RemoDeck</h1><p>允许 <strong>${escape(client.client_name || "MCP 客户端")}</strong> 读取共享记忆、任务进度及已授权目录内的项目文件。</p><p>工作区访问以本机设置为准。本次连接仅授予读取权限。</p><p>回调地址：${escape(args.redirect_uri)}</p><form method="post" action="${escape(`${issuer}/oauth/authorize`)}"><input type="hidden" name="ticket" value="${ticket}"><button name="decision" value="allow">允许只读访问</button> <button name="decision" value="deny">取消</button></form></body></html>`);
           return true;
         }
@@ -132,8 +131,10 @@ export function createMcpOAuth({ dataDir, getConfig, readRawBody }) {
           putTemporary(codes, hash(code), request);
           redirect.searchParams.set("code", code);
         }
-        res.writeHead(302, { Location: redirect.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
-        res.end();
+        // A completed document ends Chrome's form-action checks before the client's redirect chain.
+        const target = escape(redirect.href);
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; form-action 'none'; frame-ancestors 'none'" });
+        res.end(`<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="refresh" content="0;url=${target}"><title>返回客户端</title><h1>确认已完成</h1><p>正在返回客户端…若未自动跳转，请点击下方链接。</p><a href="${target}" rel="noreferrer">返回客户端</a></html>`);
         return true;
       }
       if (req.method !== "POST") { json(res, 405, { error: "invalid_request" }); return true; }
