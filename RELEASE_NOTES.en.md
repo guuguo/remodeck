@@ -24,6 +24,7 @@ Summary: Adds Web AI browser bridge, thin MCP server, Computer Use Cua Driver se
 
 ### Fixed
 
+- Fixed Gemini web MCP authorization rejecting the consent form with a "Same-origin consent required" error.
 - Show connection test progress, button states, and success or failure results directly in the multi-instance management dialog.
 - Show Codex retry errors, including model capacity limits, in the affected conversation instead of leaving it stuck at “Instruction received”.
 - Fix Agy remaining unavailable after a single prompt timeout, preventing account selection.

@@ -68,10 +68,14 @@ test("Gemini-style OAuth PKCE over the real relay preserves cookie isolation and
   const cookie = pairBrowser.headers.get("set-cookie").split(";")[0];
   const consent = await fetch(authorizeUrl, { headers: { Cookie: cookie } });
   assert.equal(consent.status, 200);
+  // no-referrer makes Chrome submit this form with Origin:null, even on the same origin.
+  assert.equal(consent.headers.get("referrer-policy"), "same-origin");
   const ticket = (await consent.text()).match(/name="ticket" value="([\w-]+)"/)[1];
+  assert.equal((await post(metadata.authorization_endpoint, { ticket, decision: "allow" }, { Cookie: cookie, Origin: "null", "Sec-Fetch-Site": "same-origin" }, true)).status, 400);
   assert.equal((await post(metadata.authorization_endpoint, { ticket, decision: "allow" }, { Cookie: cookie, Origin: "https://evil.example" }, true)).status, 400);
-  const approved = await post(metadata.authorization_endpoint, { ticket, decision: "allow" }, { Cookie: cookie, Origin: relay.url }, true);
+  const approved = await post(metadata.authorization_endpoint, { ticket, decision: "allow" }, { Cookie: cookie, Origin: relay.url, "Sec-Fetch-Site": "same-origin" }, true);
   assert.equal(approved.status, 302);
+  assert.equal(approved.headers.get("referrer-policy"), "no-referrer");
   const callback = new URL(approved.headers.get("location"));
   assert.equal(callback.searchParams.get("state"), "fixture-state");
   const exchange = { grant_type: "authorization_code", client_id: client.client_id, redirect_uri: redirectUri, code: callback.searchParams.get("code"), code_verifier: verifier, resource: `${base}/mcp` };
