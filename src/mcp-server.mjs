@@ -7,7 +7,7 @@ import { isSensitiveRelativePath, listWorkspaceFiles, readWorkspaceFile, searchW
 import { middleTruncate, redactDynamicSecretsText } from "./secret-redactor.mjs";
 import { buildTaskTree } from "./task-store.mjs";
 
-export const MCP_PROTOCOL_VERSIONS = Object.freeze(["2024-11-05", "2025-03-26", "2025-06-18"]);
+export const MCP_PROTOCOL_VERSIONS = Object.freeze(["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]);
 const MCP_CONFIG_FILE = "mcp-config.json";
 const CONFIG_WRITE_QUEUES = new Map();
 
@@ -137,6 +137,11 @@ export async function rotateMcpToken(dataDir) {
 }
 
 const MCP_TOOLS = Object.freeze([
+  {
+    name: "remodeck_workspace_roots",
+    description: "List the local workspace roots explicitly authorized for MCP read access. Use a returned path as cwd for workspace tools.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
   {
     name: "remodeck_memory_brief",
     description: "Get a structured summary of RemoDeck's cross-engine shared memory vault (optionally filtered by project topic).",
@@ -379,6 +384,8 @@ export function createMcpDispatcher({
     try {
       const config = await getConfig();
       switch (name) {
+      case "remodeck_workspace_roots":
+        return toolOk({ roots: config?.allowWorkspaceRead ? config.allowedRoots || [] : [] });
       case "remodeck_memory_brief": {
         const vault = await getVault();
         if (!vault) return toolErr("共享记忆库当前未启用或不可用");
@@ -615,7 +622,7 @@ export function createMcpDispatcher({
             protocolVersion,
             capabilities: { tools: {} },
             serverInfo: { name: "remodeck-mcp", version: "0.2.10" },
-            instructions: "RemoDeck thin MCP server for shared cross-engine memory, hierarchical tasks, structured handoffs, and optional read-only workspace inspection.",
+            instructions: "RemoDeck provides shared memory, tasks, handoffs, and authorized workspace reading. To continue work: find the task with remodeck_task_list, read its handoff, retrieve relevant shared memory, then use remodeck_workspace_roots and workspace tools to check current files. Never guess file contents or claim code was changed through read-only tools.",
           },
         };
       }
@@ -623,7 +630,10 @@ export function createMcpDispatcher({
         return { jsonrpc: "2.0", id, result: {} };
       }
       if (method === "tools/list") {
-        return { jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } };
+        return { jsonrpc: "2.0", id, result: { tools: readOnly
+          ? MCP_TOOLS.filter((tool) => !["remodeck_memory_set", "remodeck_task_log"].includes(tool.name))
+            .map((tool) => ({ ...tool, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } }))
+          : MCP_TOOLS } };
       }
       if (method === "tools/call") {
         const result = await handleToolCall(String(params.name || ""), params.arguments || {});
@@ -654,6 +664,9 @@ export function createHttpMcpHandler({
   readRawBody,
   getConfig,
   isCrossSite,
+  verifyOAuth,
+  readOnlyDispatcher,
+  resourceMetadataUrl,
 } = {}) {
   return async (request, response) => {
     if (isCrossSite?.(request)) {
@@ -670,15 +683,20 @@ export function createHttpMcpHandler({
     }
 
     const hasBearer = verifyMcpBearerToken(request.headers?.authorization, config?.token);
-    if (!hasBearer) {
+    const hasOAuth = !hasBearer && await verifyOAuth?.(request.headers?.authorization);
+    if (!hasBearer && !hasOAuth) {
       response.writeHead(401, {
         "Content-Type": "application/json; charset=utf-8",
         "Cache-Control": "no-store",
-        "WWW-Authenticate": 'Bearer realm="RemoDeck MCP"',
+        "WWW-Authenticate": resourceMetadataUrl
+          ? `Bearer realm="RemoDeck MCP", resource_metadata="${resourceMetadataUrl}"`
+          : 'Bearer realm="RemoDeck MCP"',
       });
       response.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unauthorized MCP request: valid Bearer token required" } }));
       return;
     }
+
+    const activeDispatcher = hasOAuth ? readOnlyDispatcher : dispatcher;
 
     if (request.method === "GET") {
       response.writeHead(405, {
@@ -720,7 +738,7 @@ export function createHttpMcpHandler({
       }
       const replies = [];
       for (const item of payload) {
-        const res = await dispatcher.handleMessage(item);
+        const res = await activeDispatcher.handleMessage(item);
         if (res) replies.push(res);
       }
       if (!replies.length) {
@@ -733,7 +751,7 @@ export function createHttpMcpHandler({
       return;
     }
 
-    const reply = await dispatcher.handleMessage(payload);
+    const reply = await activeDispatcher.handleMessage(payload);
     if (!reply) {
       response.writeHead(202, { "Cache-Control": "no-store" });
       response.end();

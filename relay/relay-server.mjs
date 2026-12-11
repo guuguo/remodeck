@@ -556,7 +556,9 @@ export function createRelayServer({
     try {
       const origin = resolvedPublicOrigin(request);
       const url = new URL(request.url || "/", origin);
-      const pathname = url.pathname;
+      // RFC 8414/9728 discovery puts the well-known prefix before the issuer path.
+      const discovery = url.pathname.match(/^\/\.well-known\/(oauth-authorization-server|oauth-protected-resource)\/i\/([^/]+)\/mcp$/);
+      const pathname = discovery ? `/i/${discovery[2]}/.well-known/${discovery[1]}/mcp` : url.pathname;
 
       if (pathname === "/health" && request.method === "GET") {
         sendJson(response, 200, {
@@ -828,6 +830,9 @@ export function createRelayServer({
         }
         const forwardPath = `${subPath}${url.search}`;
         const hostRecord = state.hosts[instanceId];
+        const mcpPublicRoute = ["/mcp", "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
+          "/.well-known/oauth-authorization-server", "/.well-known/oauth-authorization-server/mcp", "/mcp/.well-known/oauth-authorization-server",
+          "/mcp/oauth/register", "/mcp/oauth/token", "/mcp/oauth/revoke"].includes(subPath);
         const cookies = parseCookies(request.headers.cookie);
         const sessionToken = cookies[sessionCookieName(instanceId)];
         const ownerAuthed = verifyOwnerSessionToken(hostRecord, instanceId, sessionToken, sessionSigningSecret);
@@ -840,7 +845,7 @@ export function createRelayServer({
             matchedAppShare = findVerifiedAppShare(hostRecord, instanceId, targetAppId, appToken, sessionSigningSecret);
           }
         }
-        const authed = ownerAuthed || Boolean(matchedAppShare);
+        const authed = ownerAuthed || Boolean(matchedAppShare) || (mcpPublicRoute && hostRecord && !hostRecord.revoked);
         const isAppRootPath = /^\/apps\/[a-z0-9-]+\/?$/.test(instanceMatch[2]);
         if (!authed) {
           const acceptsHtml = String(request.headers.accept || "").includes("text/html") && (instanceMatch[2] === "/" || isAppRootPath);
@@ -964,6 +969,8 @@ export function createRelayServer({
         delete forwardHeaders.host;
         delete forwardHeaders["x-ac-share-app"];
         delete forwardHeaders["x-ac-same-lan"];
+        delete forwardHeaders["x-ac-mcp-owner"];
+        if (ownerAuthed) forwardHeaders["x-ac-mcp-owner"] = "1";
         forwardHeaders["x-ac-via-relay"] = "1";
         const clientIp = extractRequestPublicIp(request);
         if (ws.hostPublicIp && clientIp && ws.hostPublicIp === clientIp) {

@@ -9,7 +9,7 @@ Summary: Adds Web AI browser bridge, thin MCP server, Computer Use Cua Driver se
 ### Added
 
 - **Web AI Bridge**: Connect signed-in Gemini, AI Studio, and ChatGPT web tabs via the Chrome extension or userscript and manage web chats directly from the console.
-- **Thin MCP Server & Structured Handoff**: Added a lightweight read-only MCP server, structured cross-agent handoff, and built-in terminal presets for custom ACP CLIs.
+- **Thin MCP Server & Structured Handoff**: Added a lightweight read-only MCP server, structured cross-agent handoff, and built-in terminal presets for custom ACP CLIs. Gemini web can connect through the fixed relay using OAuth PKCE for read-only memory, task, and authorized project file access with token refresh.
 - **Desktop Computer Use Setup**: Added one-click Cua Driver installation and OS permission guidance in Settings so agents can safely inspect and operate native desktop windows.
 - **Model Availability & Account Notes**: Added the `remodeck models` CLI and API to inspect live model readiness, cooldown status, and persistent account notes.
 - **Codex Custom API Configuration**: Configure compatible third-party Codex API endpoints and keys per instance while preserving existing OAuth credentials.

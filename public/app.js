@@ -11368,6 +11368,7 @@ function renderMcpBridgeModal() {
         <div style="font-size:12px;display:grid;gap:6px;">
           <div>本地入口：<code>${escapeHtml(mcp?.localMcpUrl || "")}</code></div>
           ${mcp?.remoteMcpUrl ? `<div>远程 HTTPS：<code>${escapeHtml(mcp.remoteMcpUrl)}</code></div>` : ""}
+          <div>Gemini 网页：在「关联应用 → 连接到 MCP 服务器」中填入远程 HTTPS 地址，完成配对并点击「允许只读访问」。支持读取记忆、任务与授权目录；重置 MCP Token 可撤销全部连接。</div>
           <div>Bearer Token：<code>${escapeHtml(mcp?.token || mcp?.maskedToken || "仅限本机控制台查看")}</code>
             <button type="button" class="btn-secondary btn-xs" data-mb-action="copy-mcp-token">复制</button>
             <button type="button" class="btn-secondary btn-xs" data-mb-action="copy-mcp-url">复制地址</button>

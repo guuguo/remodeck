@@ -78,6 +78,7 @@ import {
   saveMcpConfig,
 } from "./mcp-server.mjs";
 import { SpritePhoneArchive } from "./sprite-phone-archive.mjs";
+import { createMcpOAuth } from "./mcp-oauth.mjs";
 
 function sendIqShareHtmlResponse(response, run, method = "GET") {
   const isHead = String(method || "GET").toUpperCase() === "HEAD";
@@ -527,6 +528,11 @@ export async function createAgentControlServer({
     getHub: () => hub,
     getConfig: getMcpConfig,
   });
+  const mcpReadOnlyDispatcher = createMcpDispatcher({
+    dataDir, getVault: getMcpVault, getTaskStore: async () => taskStore,
+    getHub: () => hub, getConfig: getMcpConfig, readOnly: true,
+  });
+  const mcpOAuth = createMcpOAuth({ dataDir, getConfig: getMcpConfig, readRawBody });
 
   const spritePhoneArchive = new SpritePhoneArchive({ dataDir });
   spritePhoneArchive.startCleanupTimer();
@@ -1009,12 +1015,25 @@ export async function createAgentControlServer({
         return;
       }
 
+      const mcpRemote = bridge.statusSnapshot();
+      const mcpBaseUrl = viaRelay
+        ? `${mcpRemote.relayUrl.replace(/\/+$/, "")}/i/${encodeURIComponent(mcpRemote.instanceId)}`
+        : (resolveDirectTunnelPublicUrl().replace(/\/+$/, "") || origin);
+      if (await mcpOAuth.handle(request, response, {
+        pathname, baseUrl: mcpBaseUrl,
+        ownerAuthorized: canManageRemote || tunnelAuthed || (trustedBridge && request.headers["x-ac-mcp-owner"] === "1"),
+        crossSite: isCrossSiteBrowserRequest(request, { isViaRelay: viaRelay }),
+      })) return;
+
       if (pathname === "/mcp") {
         const httpMcpHandler = createHttpMcpHandler({
           dispatcher: mcpDispatcher,
           readRawBody,
           getConfig: getMcpConfig,
           isCrossSite: (req) => isCrossSiteBrowserRequest(req, { isViaRelay: viaRelay }),
+          verifyOAuth: (header) => mcpOAuth.verifyAuthorization(header, `${mcpBaseUrl}/mcp`),
+          readOnlyDispatcher: mcpReadOnlyDispatcher,
+          resourceMetadataUrl: `${mcpBaseUrl}/.well-known/oauth-protected-resource/mcp`,
         });
         await httpMcpHandler(request, response, { directLoopback, isAuthorized });
         return;
@@ -1937,8 +1956,10 @@ export async function createAgentControlServer({
         const reveal = url.searchParams.get("reveal") === "1" && canManageRemote;
         const loopbackHost = (host === "0.0.0.0" || host === "::" || host === "[::]") ? "127.0.0.1" : host;
         const localMcpUrl = `http://${loopbackHost}:${actualPort || port || 43310}/mcp`;
-        // Relay /i/<instanceId>/ requires browser cookie auth and rejects Bearer-only MCP clients with 401.
-        const remoteBase = resolveDirectTunnelPublicUrl();
+        const relaySnap = bridge.statusSnapshot();
+        const remoteBase = relaySnap.paired && relaySnap.relayUrl
+          ? `${relaySnap.relayUrl.replace(/\/+$/, "")}/i/${encodeURIComponent(relaySnap.instanceId)}`
+          : resolveDirectTunnelPublicUrl();
         const remoteMcpUrl = remoteBase ? `${remoteBase.replace(/\/+$/, "")}/mcp` : "";
         const tokenForSnippet = reveal ? cfg.token : "<YOUR_REMODECK_MCP_TOKEN>";
         sendJson(response, 200, {
