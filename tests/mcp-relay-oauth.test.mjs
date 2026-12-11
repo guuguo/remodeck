@@ -70,6 +70,9 @@ test("Gemini-style OAuth PKCE over the real relay preserves cookie isolation and
   assert.equal(consent.status, 200);
   // no-referrer makes Chrome submit this form with Origin:null, even on the same origin.
   assert.equal(consent.headers.get("referrer-policy"), "same-origin");
+  // Chrome applies form-action to the POST's redirect too, not only to the form action.
+  const formAction = consent.headers.get("content-security-policy").split(";").find((part) => part.trim().startsWith("form-action"));
+  assert.equal(formAction.trim(), `form-action 'self' ${new URL(redirectUri).origin}`);
   const ticket = (await consent.text()).match(/name="ticket" value="([\w-]+)"/)[1];
   assert.equal((await post(metadata.authorization_endpoint, { ticket, decision: "allow" }, { Cookie: cookie, Origin: "null", "Sec-Fetch-Site": "same-origin" }, true)).status, 400);
   assert.equal((await post(metadata.authorization_endpoint, { ticket, decision: "allow" }, { Cookie: cookie, Origin: "https://evil.example" }, true)).status, 400);
