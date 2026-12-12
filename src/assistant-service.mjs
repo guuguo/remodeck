@@ -133,8 +133,10 @@ export class AssistantService {
   #modelsCache = new Map();
   #notices;
   #proposals;
+  #usageCache = { at: 0, value: null };
+  #providersCache = { at: 0, value: null, pending: null };
   // `automations` ({ list, run }) is attached by the host once the scheduler exists.
-  constructor({ hub, getOverview, dataDir, env = process.env, now = () => Date.now(), vault = null, taskStore = null, llm = null, llmOptions = {}, evidenceBudgetMs = 1500, proposalTtlMs = 60_000, onJudged = null, onCacheInvalidate = null, automations = null, dispatchImpl = null } = {}) {
+  constructor({ hub, getOverview, dataDir, env = process.env, now = () => Date.now(), vault = null, taskStore = null, llm = null, llmOptions = {}, evidenceBudgetMs = 1500, proposalTtlMs = 60_000, onJudged = null, onCacheInvalidate = null, automations = null, dispatchImpl = null, getUsageSummary = null } = {}) {
     this.hub = hub;
     this.getOverview = getOverview;
     this.dataDir = dataDir;
@@ -147,6 +149,7 @@ export class AssistantService {
     this.onCacheInvalidate = typeof onCacheInvalidate === "function" ? onCacheInvalidate : null;
     this.automations = automations;
     this.dispatchImpl = typeof dispatchImpl === "function" ? dispatchImpl : null;
+    this.getUsageSummary = typeof getUsageSummary === "function" ? getUsageSummary : null;
     this.store = new AssistantStore(dataDir);
     this.llm = llm || new AssistantLLM({ dataDir, now, store: this.store, ...llmOptions });
     this.#notices = new AssistantNoticeTracker({
@@ -632,6 +635,95 @@ export class AssistantService {
     return { candidates: (matched.length ? matched.map((h) => h.topic) : topics).slice(0, 2) };
   }
 
+    async #readCachedProviderInfo() {
+    if (typeof this.hub?.listProvidersAndProfiles !== "function") return null;
+    const nowMs = this.now();
+    if (this.#providersCache.value && (nowMs - this.#providersCache.at) < 45_000) {
+      return this.#providersCache.value;
+    }
+    if (!this.#providersCache.pending) {
+      this.#providersCache.pending = Promise.resolve(this.hub.listProvidersAndProfiles())
+        .then((res) => {
+          if (res && typeof res === "object") {
+            this.#providersCache = { at: this.now(), value: res, pending: null };
+          } else {
+            this.#providersCache.pending = null;
+          }
+          return res;
+        })
+        .catch(() => {
+          this.#providersCache.pending = null;
+          return null;
+        });
+    }
+    let timer = null;
+    const raced = await Promise.race([
+      this.#providersCache.pending,
+      new Promise((r) => {
+        timer = setTimeout(() => r(undefined), 350);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (raced !== undefined) return raced;
+    if (this.#providersCache.value) return this.#providersCache.value;
+    if (typeof this.hub?.listProfiles === "function") {
+      try {
+        const profiles = ["antigravity", "codex", "claude", "grok", "qoder", "zcode"].flatMap((prov) =>
+          (this.hub.listProfiles(prov) || []).map((p) => ({ ...p, provider: p.provider || prov })),
+        );
+        if (profiles.length) return { profiles };
+      } catch {}
+    }
+    return this.#providersCache.pending;
+  }
+
+  async #readCompactUsageSummary() {
+    if (!this.getUsageSummary) return null;
+    const nowMs = this.now();
+    if (this.#usageCache.value && (nowMs - this.#usageCache.at) < 15_000) {
+      return this.#usageCache.value;
+    }
+    try {
+      const raw = await this.getUsageSummary({ days: 14 });
+      if (!raw || typeof raw !== "object") return null;
+      const mobile = Number(raw.deviceSplit?.mobile) || 0;
+      const desktop = Number(raw.deviceSplit?.desktop) || 0;
+      const devTotal = Math.max(1, mobile + desktop);
+      const compact = {
+        windowDays: raw.windowDays || 14,
+        activeDays: Number(raw.activeDays) || 0,
+        totalEvents: Number(raw.totalEvents) || 0,
+        totalActionEvents: Number(raw.totalActionEvents) || 0,
+        totalEventsAllTime: Number(raw.totalEventsAllTime) || 0,
+        deviceSplit: {
+          mobile,
+          desktop,
+          mobilePct: Math.round((mobile / devTotal) * 1000) / 10,
+          desktopPct: Math.round((desktop / devTotal) * 1000) / 10,
+        },
+        byView: (Array.isArray(raw.byView) ? raw.byView : []).slice(0, 5).map((v) => ({
+          view: v.view,
+          label: v.label || v.view,
+          dwellSec: Math.round(Number(v.dwellSec || (v.dwellMs ? v.dwellMs / 1000 : 0)) || 0),
+          dwellSharePct: Number(v.dwellSharePct ?? v.sharePct ?? 0),
+          enters: Number(v.enters || v.count || 0),
+        })),
+        topActions: (Array.isArray(raw.topActions) ? raw.topActions : []).slice(0, 6).map((a) => ({
+          target: a.target,
+          label: a.label || a.target,
+          count: Number(a.count) || 0,
+        })),
+        dailyCounts: (Array.isArray(raw.dailyCounts) ? raw.dailyCounts : []).slice(-10),
+        autoInsights: (Array.isArray(raw.autoInsights) ? raw.autoInsights : []).slice(0, 4),
+      };
+      this.#usageCache = { at: nowMs, value: compact };
+      return compact;
+    } catch {
+      return null;
+    }
+  }
+
   #buildParkSnapshot(overview, {
     focusTopicId = "",
     pendingRequests = [],
@@ -639,6 +731,7 @@ export class AssistantService {
     mode = "chat",
     recentTracked = [],
     modelsByProvider = null,
+    usageSummary = null,
   } = {}) {
     const topics = topicsOf(overview);
     const topicByThread = new Map();
@@ -745,6 +838,7 @@ export class AssistantService {
       failedAutomations,
       ...(recentThreads.length ? { recentThreads } : {}),
       ...(agents.length ? { agents } : {}),
+      ...(usageSummary ? { usageSummary } : {}),
     };
   }
 
@@ -985,9 +1079,7 @@ export class AssistantService {
     const [overview, pendingRequests, providerInfo, recentTracked] = await Promise.all([
       this.getOverview(mode === "phone" ? { allowCached: true, maxCacheAgeMs: 20_000 } : { allowCached: true, maxCacheAgeMs: 5_000 }),
       Promise.resolve(this.hub?.allPendingRequests?.() || []),
-      typeof this.hub?.listProvidersAndProfiles === "function"
-        ? Promise.resolve(this.hub.listProvidersAndProfiles()).catch(() => null)
-        : Promise.resolve(null),
+      this.#readCachedProviderInfo(),
       this.#notices.listRecentTrackedThreads({ sessionId, limit: 5 }).catch(() => []),
     ]);
     const availableProfiles = (Array.isArray(providerInfo?.profiles) ? providerInfo.profiles : []).filter((p) => (
@@ -1158,6 +1250,18 @@ export class AssistantService {
         };
       });
       const conversation = (input.history || []).slice(-8).map((h) => ({ role: h.role, text: shortText(h.text, 400) })).filter((h) => h.text);
+      const asksUsage = /大盘|埋点|使用情况|使用习惯|统计|点击|停留|占比|活跃|指标|telemetry|usage/i.test(text);
+      const usageSummary = (asksUsage || this.#usageCache.value)
+        ? await this.#readCompactUsageSummary()
+        : null;
+      if (asksUsage && usageSummary) {
+        evidenceSources.unshift({
+          id: `S${evidenceSources.length + 1}`,
+          kind: "usage",
+          label: `本机数据大盘（最近 ${usageSummary.windowDays} 天）`,
+          text: `累计事件 ${usageSummary.totalEvents} 条（有效操作 ${usageSummary.totalActionEvents} 次，活跃 ${usageSummary.activeDays} 天）；移动端 ${usageSummary.deviceSplit.mobile} (${usageSummary.deviceSplit.mobilePct}%) vs 桌面端 ${usageSummary.deviceSplit.desktop} (${usageSummary.deviceSplit.desktopPct}%)；热门动作：${usageSummary.topActions.map((a) => `${a.label} ${a.count}次`).join("、")}。`,
+        });
+      }
       const park = this.#buildParkSnapshot(overview, {
         focusTopicId: topic?.id || contextTopic?.id || "",
         pendingRequests,
@@ -1165,6 +1269,7 @@ export class AssistantService {
         mode,
         recentTracked,
         modelsByProvider,
+        usageSummary,
       });
       chatRes = typeof this.llm.chat === "function"
         ? await this.llm.chat({

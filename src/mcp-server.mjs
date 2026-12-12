@@ -813,7 +813,7 @@ export function createMcpDispatcher({
           result: {
             protocolVersion,
             capabilities: { tools: {} },
-            serverInfo: { name: "remodeck-mcp", version: "0.2.10" },
+            serverInfo: { name: "remodeck-mcp", title: "RemoDeck", version: "0.2.11", icons: buildMcpServerIcons(callContext?.publicBaseUrl) },
             instructions: "RemoDeck provides shared memory, tasks, handoffs, and authorized workspace collaboration. To continue work: find the task with remodeck_task_list, read its handoff, retrieve relevant shared memory, then use remodeck_workspace_roots and workspace tools to inspect or edit files. Read authorized skill instructions with remodeck_skill_list/read. File edits and commands follow the host owner's switches in settings. When finishing a workspace review, analysis, or code change, call remodeck_session_summary with cwd, concise title, Markdown summary, and key relative file paths so the user's RemoDeck console and mobile app receive the synced virtual conversation turn and clickable file previews. Never claim changes without a successful tool result.",
           },
         };
@@ -855,6 +855,21 @@ export function createMcpDispatcher({
   };
 }
 
+const REMODECK_INLINE_ICON_DATA_URI = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjQyIDQyIDk0MCA5NDAiIGZpbGw9Im5vbmUiPgogIDxkZWZzPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJyZC1iZyIgeDE9IjUxMiIgeTE9IjEwMCIgeDI9IjUxMiIgeTI9IjkyNCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMxNjFmMmUiIC8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzBhMGUxNiIgLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8cmFkaWFsR3JhZGllbnQgaWQ9InJkLWdsb3ciIGN4PSI1MTIiIGN5PSI0OTYiIHI9IjM2MCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM0YzhkZmYiIHN0b3Atb3BhY2l0eT0iMC4yNCIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjNGM4ZGZmIiBzdG9wLW9wYWNpdHk9IjAiIC8+CiAgICA8L3JhZGlhbEdyYWRpZW50PgogICAgPGZpbHRlciBpZD0icmQtY2FyZC1zaGFkb3ciIHg9IjAiIHk9IjAiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxmZURyb3BTaGFkb3cgZHg9IjAiIGR5PSIxOCIgc3RkRGV2aWF0aW9uPSIxOCIgZmxvb2QtY29sb3I9IiMwMDAwMDAiIGZsb29kLW9wYWNpdHk9IjAuNDgiIC8+CiAgICA8L2ZpbHRlcj4KICAgIDxmaWx0ZXIgaWQ9InJkLWJsdWUtZ2xvdyIgeD0iMzgwIiB5PSIzODAiIHdpZHRoPSIyNjQiIGhlaWdodD0iMjY0IiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8ZmVEcm9wU2hhZG93IGR4PSIwIiBkeT0iNiIgc3RkRGV2aWF0aW9uPSIxNCIgZmxvb2QtY29sb3I9IiM0YzhkZmYiIGZsb29kLW9wYWNpdHk9IjAuNiIgLz4KICAgIDwvZmlsdGVyPgogIDwvZGVmcz4KICA8ZyBmaWx0ZXI9InVybCgjcmQtY2FyZC1zaGFkb3cpIj4KICAgIDxyZWN0IHg9IjEwMCIgeT0iMTAwIiB3aWR0aD0iODI0IiBoZWlnaHQ9IjgyNCIgcng9IjE4NiIgZmlsbD0idXJsKCNyZC1iZykiIC8+CiAgPC9nPgogIDxyZWN0IHg9IjEwMCIgeT0iMTAwIiB3aWR0aD0iODI0IiBoZWlnaHQ9IjgyNCIgcng9IjE4NiIgZmlsbD0idXJsKCNyZC1nbG93KSIgLz4KICA8cmVjdCB4PSIxMDAiIHk9IjEwMCIgd2lkdGg9IjgyNCIgaGVpZ2h0PSI4MjQiIHJ4PSIxODYiIHN0cm9rZT0iIzdjOWVkYiIgc3Ryb2tlLW9wYWNpdHk9IjAuMzQiIHN0cm9rZS13aWR0aD0iNiIgLz4KICA8Y2lyY2xlIGN4PSI1MTIiIGN5PSI1MTIiIHI9IjIxOCIgc3Ryb2tlPSIjOTNhMWI1IiBzdHJva2Utb3BhY2l0eT0iMC4yMCIgc3Ryb2tlLXdpZHRoPSIxMCIgLz4KICA8ZyBzdHJva2U9IiM3YzllZGIiIHN0cm9rZS1vcGFjaXR5PSIwLjUyIiBzdHJva2Utd2lkdGg9IjIwIiBzdHJva2UtbGluZWNhcD0icm91bmQiPgogICAgPGxpbmUgeDE9IjUxMiIgeTE9IjUxMiIgeDI9IjUxMiIgeTI9IjMwOCIgLz4KICAgIDxsaW5lIHgxPSI1MTIiIHkxPSI1MTIiIHgyPSIzMzIiIHkyPSI2MzIiIC8+CiAgICA8bGluZSB4MT0iNTEyIiB5MT0iNTEyIiB4Mj0iNjkyIiB5Mj0iNjMyIiAvPgogIDwvZz4KICA8Zz4KICAgIDxjaXJjbGUgY3g9IjUxMiIgY3k9IjMwOCIgcj0iNTIiIGZpbGw9IiMxMzFhMjUiIHN0cm9rZT0iIzRjOGRmZiIgc3Ryb2tlLXdpZHRoPSIxMiIgLz4KICAgIDxjaXJjbGUgY3g9IjUxMiIgY3k9IjMwOCIgcj0iMjAiIGZpbGw9IiM0YzhkZmYiIC8+CiAgICA8Y2lyY2xlIGN4PSIzMzIiIGN5PSI2MzIiIHI9IjUyIiBmaWxsPSIjMTMxYTI1IiBzdHJva2U9IiMzNGQzOTkiIHN0cm9rZS13aWR0aD0iMTIiIC8+CiAgICA8Y2lyY2xlIGN4PSIzMzIiIGN5PSI2MzIiIHI9IjIwIiBmaWxsPSIjMzRkMzk5IiAvPgogICAgPGNpcmNsZSBjeD0iNjkyIiBjeT0iNjMyIiByPSI1MiIgZmlsbD0iIzEzMWEyNSIgc3Ryb2tlPSIjYTc4YmZhIiBzdHJva2Utd2lkdGg9IjEyIiAvPgogICAgPGNpcmNsZSBjeD0iNjkyIiBjeT0iNjMyIiByPSIyMCIgZmlsbD0iI2E3OGJmYSIgLz4KICA8L2c+CiAgPGcgZmlsdGVyPSJ1cmwoI3JkLWJsdWUtZ2xvdykiPgogICAgPGNpcmNsZSBjeD0iNTEyIiBjeT0iNTEyIiByPSI4NiIgZmlsbD0iIzRjOGRmZiIgLz4KICA8L2c+CiAgPGNpcmNsZSBjeD0iNTEyIiBjeT0iNTEyIiByPSIzNCIgZmlsbD0iI2U4ZWVmNyIgLz4KPC9zdmc+";
+
+export function buildMcpServerIcons(publicBaseUrl = "") {
+  const base = String(publicBaseUrl || "").trim().replace(/\/+$/, "");
+  if (base && /^https?:\/\//i.test(base)) {
+    return [
+      { src: `${base}/icon-192.png`, mimeType: "image/png", sizes: ["192x192"] },
+      { src: `${base}/icon.svg`, mimeType: "image/svg+xml", sizes: ["any"] },
+    ];
+  }
+  return [
+    { src: REMODECK_INLINE_ICON_DATA_URI, mimeType: "image/svg+xml", sizes: ["any"] },
+  ];
+}
+
 export function createHttpMcpHandler({
   dispatcher,
   readRawBody,
@@ -864,6 +879,7 @@ export function createHttpMcpHandler({
   resolveOAuth,
   readOnlyDispatcher,
   resourceMetadataUrl,
+  publicBaseUrl = "",
 } = {}) {
   return async (request, response) => {
     if (isCrossSite?.(request)) {
@@ -904,6 +920,7 @@ export function createHttpMcpHandler({
       clientKey: oauthInfo?.grantId || (hasOAuth ? "oauth" : "bearer"),
       clientName: oauthInfo?.clientName || (hasOAuth ? "Gemini 网页版" : "MCP 客户端"),
       mcpSessionId: String(request.headers?.["mcp-session-id"] || "").trim(),
+      publicBaseUrl,
     };
 
     if (request.method === "GET") {

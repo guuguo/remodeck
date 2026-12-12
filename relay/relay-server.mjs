@@ -370,6 +370,40 @@ function shareUnauthorizedHtml() {
 </html>`;
 }
 
+import { readFile as readRelayBrandAsset } from "node:fs/promises";
+const RELAY_BRAND_ICON_SVG = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"42 42 940 940\" fill=\"none\">\n  <defs>\n    <linearGradient id=\"rd-bg\" x1=\"512\" y1=\"100\" x2=\"512\" y2=\"924\" gradientUnits=\"userSpaceOnUse\">\n      <stop offset=\"0\" stop-color=\"#161f2e\" />\n      <stop offset=\"1\" stop-color=\"#0a0e16\" />\n    </linearGradient>\n    <radialGradient id=\"rd-glow\" cx=\"512\" cy=\"496\" r=\"360\" gradientUnits=\"userSpaceOnUse\">\n      <stop offset=\"0\" stop-color=\"#4c8dff\" stop-opacity=\"0.24\" />\n      <stop offset=\"1\" stop-color=\"#4c8dff\" stop-opacity=\"0\" />\n    </radialGradient>\n    <filter id=\"rd-card-shadow\" x=\"0\" y=\"0\" width=\"1024\" height=\"1024\" filterUnits=\"userSpaceOnUse\">\n      <feDropShadow dx=\"0\" dy=\"18\" stdDeviation=\"18\" flood-color=\"#000000\" flood-opacity=\"0.48\" />\n    </filter>\n    <filter id=\"rd-blue-glow\" x=\"380\" y=\"380\" width=\"264\" height=\"264\" filterUnits=\"userSpaceOnUse\">\n      <feDropShadow dx=\"0\" dy=\"6\" stdDeviation=\"14\" flood-color=\"#4c8dff\" flood-opacity=\"0.6\" />\n    </filter>\n  </defs>\n  <g filter=\"url(#rd-card-shadow)\">\n    <rect x=\"100\" y=\"100\" width=\"824\" height=\"824\" rx=\"186\" fill=\"url(#rd-bg)\" />\n  </g>\n  <rect x=\"100\" y=\"100\" width=\"824\" height=\"824\" rx=\"186\" fill=\"url(#rd-glow)\" />\n  <rect x=\"100\" y=\"100\" width=\"824\" height=\"824\" rx=\"186\" stroke=\"#7c9edb\" stroke-opacity=\"0.34\" stroke-width=\"6\" />\n  <circle cx=\"512\" cy=\"512\" r=\"218\" stroke=\"#93a1b5\" stroke-opacity=\"0.20\" stroke-width=\"10\" />\n  <g stroke=\"#7c9edb\" stroke-opacity=\"0.52\" stroke-width=\"20\" stroke-linecap=\"round\">\n    <line x1=\"512\" y1=\"512\" x2=\"512\" y2=\"308\" />\n    <line x1=\"512\" y1=\"512\" x2=\"332\" y2=\"632\" />\n    <line x1=\"512\" y1=\"512\" x2=\"692\" y2=\"632\" />\n  </g>\n  <g>\n    <circle cx=\"512\" cy=\"308\" r=\"52\" fill=\"#131a25\" stroke=\"#4c8dff\" stroke-width=\"12\" />\n    <circle cx=\"512\" cy=\"308\" r=\"20\" fill=\"#4c8dff\" />\n    <circle cx=\"332\" cy=\"632\" r=\"52\" fill=\"#131a25\" stroke=\"#34d399\" stroke-width=\"12\" />\n    <circle cx=\"332\" cy=\"632\" r=\"20\" fill=\"#34d399\" />\n    <circle cx=\"692\" cy=\"632\" r=\"52\" fill=\"#131a25\" stroke=\"#a78bfa\" stroke-width=\"12\" />\n    <circle cx=\"692\" cy=\"632\" r=\"20\" fill=\"#a78bfa\" />\n  </g>\n  <g filter=\"url(#rd-blue-glow)\">\n    <circle cx=\"512\" cy=\"512\" r=\"86\" fill=\"#4c8dff\" />\n  </g>\n  <circle cx=\"512\" cy=\"512\" r=\"34\" fill=\"#e8eef7\" />\n</svg>";
+const RELAY_PUBLIC_DIR = new URL("../public/", import.meta.url);
+const RELAY_ICON_ROUTES = new Map([
+  ["/favicon.ico", { file: "favicon.ico", mime: "image/x-icon" }],
+  ["/icon.svg", { file: "icon.svg", mime: "image/svg+xml; charset=utf-8" }],
+  ["/icon-192.png", { file: "icon-192.png", mime: "image/png" }],
+  ["/apple-touch-icon.png", { file: "icon-192.png", mime: "image/png" }],
+]);
+
+async function tryServeRelayBrandIcon(request, response, subPath) {
+  if (!["GET", "HEAD"].includes(String(request.method || "GET").toUpperCase())) return false;
+  const spec = RELAY_ICON_ROUTES.get(subPath);
+  if (!spec) return false;
+  try {
+    const buf = await readRelayBrandAsset(new URL(spec.file, RELAY_PUBLIC_DIR));
+    response.writeHead(200, {
+      "Content-Type": spec.mime,
+      "Cache-Control": "public, max-age=86400",
+      "Access-Control-Allow-Origin": "*",
+    });
+    response.end(request.method === "HEAD" ? undefined : buf);
+    return true;
+  } catch {
+    response.writeHead(200, {
+      "Content-Type": "image/svg+xml; charset=utf-8",
+      "Cache-Control": "public, max-age=86400",
+      "Access-Control-Allow-Origin": "*",
+    });
+    response.end(request.method === "HEAD" ? undefined : RELAY_BRAND_ICON_SVG);
+    return true;
+  }
+}
+
 export function createRelayServer({
   port = DEFAULT_PORT,
   host = "0.0.0.0",
@@ -559,6 +593,14 @@ export function createRelayServer({
       // RFC 8414/9728 discovery puts the well-known prefix before the issuer path.
       const discovery = url.pathname.match(/^\/\.well-known\/(oauth-authorization-server|oauth-protected-resource)\/i\/([^/]+)\/mcp$/);
       const pathname = discovery ? `/i/${discovery[2]}/.well-known/${discovery[1]}/mcp` : url.pathname;
+
+      if (await tryServeRelayBrandIcon(request, response, pathname)) {
+        return;
+      }
+      const instanceIconMatch = pathname.match(/^\/i\/[^/]+(\/(?:favicon\.ico|icon\.svg|icon-192\.png|apple-touch-icon\.png))$/);
+      if (instanceIconMatch && await tryServeRelayBrandIcon(request, response, instanceIconMatch[1])) {
+        return;
+      }
 
       if (pathname === "/health" && request.method === "GET") {
         sendJson(response, 200, {

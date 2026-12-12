@@ -571,6 +571,7 @@ export class VoiceCallService {
   #initClientPromise = null;
   #modelsCache = null;
   #hubModelsCache = new Map();
+  #profilesCache = { at: 0, items: null, pending: null };
   #calls = new Map();
   #warmingCalls = new Map();
   #ttsCache = new Map();
@@ -695,7 +696,7 @@ export class VoiceCallService {
     return existsSync("/opt/homebrew/bin/python3.12") || existsSync("/usr/bin/python3");
   }
 
-  async #listModelsForProviderSafe(provider) {
+  async #listModelsForProviderSafe(provider, { fast = false } = {}) {
     const prov = String(provider || "").trim().toLowerCase();
     const cached = this.#hubModelsCache.get(prov);
     if (cached && Date.now() - cached.at < MODEL_CACHE_TTL_MS) {
@@ -703,6 +704,14 @@ export class VoiceCallService {
     }
     let items = [];
     if (prov === "antigravity") {
+      if (fast) {
+        void listAgyModelsFromCli({ env: this.#env, execFileImpl: this.#execFile })
+          .then((res) => {
+            if (Array.isArray(res) && res.length) this.#hubModelsCache.set(prov, { at: Date.now(), items: res });
+          })
+          .catch(() => {});
+        return [...FALLBACK_AGY_MODELS];
+      }
       try {
         items = await Promise.race([
           listAgyModelsFromCli({ env: this.#env, execFileImpl: this.#execFile }),
@@ -731,13 +740,49 @@ export class VoiceCallService {
     return items;
   }
 
-  async #getInstalledVoiceProfiles() {
+  async #getInstalledVoiceProfiles({ fast = false } = {}) {
+    const nowMs = Date.now();
+    if (this.#profilesCache.items && (nowMs - this.#profilesCache.at) < 45_000) {
+      return this.#profilesCache.items;
+    }
     if (typeof this.#hub?.listProvidersAndProfiles === "function") {
-      try {
-        const payload = await this.#hub.listProvidersAndProfiles();
-        const profiles = Array.isArray(payload?.profiles) ? payload.profiles : [];
-        return profiles.filter((p) => p?.installed !== false && !p?.health?.disabled && p?.health?.status !== "unavailable");
-      } catch {}
+      if (!this.#profilesCache.pending) {
+        this.#profilesCache.pending = Promise.resolve(this.#hub.listProvidersAndProfiles())
+          .then((payload) => {
+            const profiles = Array.isArray(payload?.profiles) ? payload.profiles : [];
+            const filtered = profiles.filter((p) => p?.installed !== false && !p?.health?.disabled && p?.health?.status !== "unavailable");
+            this.#profilesCache = { at: Date.now(), items: filtered, pending: null };
+            return filtered;
+          })
+          .catch(() => {
+            this.#profilesCache.pending = null;
+            return null;
+          });
+      }
+      if (fast) {
+        let timer = null;
+        const raced = await Promise.race([
+          this.#profilesCache.pending,
+          new Promise((r) => {
+            timer = setTimeout(() => r(null), 450);
+            timer.unref?.();
+          }),
+        ]);
+        if (timer) clearTimeout(timer);
+        if (Array.isArray(raced)) return raced;
+        // Fast path while full multi-CLI probe finishes in background: check synchronous hub profiles or local Antigravity profiles
+        if (typeof this.#hub?.listProfiles === "function") {
+          try {
+            const agySync = (this.#hub.listProfiles("antigravity") || []).filter(
+              (p) => p?.installed !== false && !p?.health?.disabled && p?.health?.status !== "unavailable",
+            );
+            if (agySync.length) return agySync.map((p) => ({ ...p, provider: "antigravity" }));
+          } catch {}
+        }
+      } else {
+        const awaited = await this.#profilesCache.pending;
+        if (Array.isArray(awaited)) return awaited;
+      }
     }
     const agyProfiles = await discoverAntigravityProfiles({ env: this.#env }).catch(() => []);
     return agyProfiles.filter((p) => p?.installed !== false && !p?.health?.disabled);
@@ -747,8 +792,9 @@ export class VoiceCallService {
     voiceProvider = "",
     voiceModel = "",
     voiceProfileId = "",
+    fast = false,
   } = {}) {
-    const installedProfiles = await this.#getInstalledVoiceProfiles();
+    const installedProfiles = await this.#getInstalledVoiceProfiles({ fast });
     const byProvider = new Map();
     for (const p of installedProfiles) {
       const prov = String(p?.provider || "").toLowerCase();
@@ -759,7 +805,7 @@ export class VoiceCallService {
 
     const availableProviders = VOICE_LIGHT_PROVIDER_PRIORITY.filter((prov) => byProvider.has(prov));
     const modelsEntries = await Promise.all(
-      availableProviders.map(async (prov) => [prov, await this.#listModelsForProviderSafe(prov)]),
+      availableProviders.map(async (prov) => [prov, await this.#listModelsForProviderSafe(prov, { fast })]),
     );
     const modelsByProvider = new Map(modelsEntries);
 
@@ -868,7 +914,7 @@ export class VoiceCallService {
     const rawModel = legacyLocal ? "" : requestedModel;
     const rawProfileId = String(voiceProfileId || "").trim();
 
-    const installedProfiles = _installedProfiles || await this.#getInstalledVoiceProfiles();
+    const installedProfiles = _installedProfiles || await this.#getInstalledVoiceProfiles({ fast: true });
     const hasProviderList = installedProfiles.length > 0;
 
     const pickProfileFor = (prov) => {
@@ -882,7 +928,7 @@ export class VoiceCallService {
 
     const getModelsFor = async (prov) => {
       if (_modelsByProvider?.has(prov)) return _modelsByProvider.get(prov);
-      return this.#listModelsForProviderSafe(prov);
+      return this.#listModelsForProviderSafe(prov, { fast: !_modelsByProvider });
     };
 
     if (rawProvider && rawProvider !== "auto") {
@@ -1417,7 +1463,7 @@ export class VoiceCallService {
     }
     const [catalog] = await Promise.all([
       Promise.race([
-        this.listVoiceModelOptions().catch(() => null),
+        this.listVoiceModelOptions({ fast: true }).catch(() => null),
         new Promise((r) => setTimeout(() => r(null), 2000)),
       ]),
       this.getAsrPromptHints().catch(() => ""),

@@ -84,6 +84,8 @@ export function createInitialSpriteState() {
     phoneMuted: false,
     phoneAutoExecute: prefs.phoneAutoExecute,
     speakerphoneEchoGate: "smart",
+    visualStageOpen: false,
+    activeVisualRaw: "",
     phoneKeyboardOpen: false,
     phoneStartedAt: 0,
     phoneElapsedSec: 0,
@@ -651,6 +653,23 @@ export function createSpriteController({
     } else if (sAct === "toggle-echo-lock") {
       state.sprite.speakerphoneEchoGate = state.sprite.speakerphoneEchoGate === "strict" ? "smart" : "strict";
       renderSpriteAssistantMount();
+    } else if (sAct === "toggle-visual-stage") {
+      state.sprite.visualStageOpen = !state.sprite.visualStageOpen;
+      renderSpriteAssistantMount();
+    } else if (sAct === "close-visual-stage") {
+      state.sprite.visualStageOpen = false;
+      renderSpriteAssistantMount();
+    } else if (sAct === "open-visual-spec") {
+      const encoded = spriteActionBtn?.dataset?.visualRaw || "";
+      if (encoded) {
+        try { state.sprite.activeVisualRaw = decodeURIComponent(encoded); } catch {}
+      }
+      state.sprite.visualStageOpen = true;
+      if (state.sprite.viewMode !== "fullscreen") {
+        phone.enterSpriteFullscreen();
+      } else {
+        renderSpriteAssistantMount();
+      }
     } else if (sAct === "minimize-phone") {
       phone.minimizeSpritePhoneCall();
     } else if (sAct === "hangup-phone") {
@@ -1463,7 +1482,10 @@ export function createSpriteController({
       pushSpriteMessage({ role: "sprite", tone: reply.tone, text: reply.text, spokenText: reply.spokenText, actions: reply.actions });
       return;
     }
-    if (parsed.intent === "dispatch_preview") {
+    if (
+      parsed.intent === "dispatch_preview"
+      && !((state.sprite.viewMode === "fullscreen" || state.sprite.viewMode === "phone") && state.sprite.phoneAutoExecute !== false)
+    ) {
       await requestSpriteDispatchProposal({
         instruction: parsed.instruction,
         topicId: parsed.topicId,

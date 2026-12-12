@@ -1,3 +1,4 @@
+import { isVisualCodeLang, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261211sidebard";
 import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebard";
 import { extractCodexGoalContext } from "./codex-goal-context.js?v=20261211sidebard";
 import { extractCodexSkillContexts } from "./codex-skill-context.js?v=20261211sidebard";
@@ -706,6 +707,10 @@ export function renderMarkdown(source, { depth = 0, threadId = "", deferImages =
         i += 1;
       }
       const codeText = codeLines.join("\n");
+      if (isVisualCodeLang(codeLang)) {
+        html.push(renderVisualCodeFenceHtml(codeText, { closed }));
+        continue;
+      }
       if (codeLang.toLowerCase() === "mermaid") {
         let diagramType = "";
         for (const rawMermaidLine of codeText.replace(/\r\n?/g, "\n").split("\n")) {

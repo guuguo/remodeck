@@ -1,6 +1,7 @@
 import { iconSvg } from "./icons.js?v=20261211sidebard";
 import { apiUrl, apiPost, isDemoMode } from "./api-client.js?v=20261211sidebard";
 import { t } from "./i18n.js?v=20261211sidebard";
+import { extractVisualEntriesFromState, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261211sidebard";
 
 export const SPRITE_PREFS_STORAGE_KEY = "agentControl.spritePrefs.v1";
 
@@ -1470,7 +1471,11 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
     phoneElapsedSec = 0,
     phonePhase = "idle",
     speakerphoneEchoGate = "smart",
+    visualStageOpen = false,
+    activeVisualRaw = "",
   } = spriteState;
+  const visualEntries = extractVisualEntriesFromState(messages, threads);
+  const selectedVisualRaw = activeVisualRaw || visualEntries[0]?.rawSpec || "";
 
   const hasPendingCard = Boolean(pendingArchive || pendingReorg || pendingProposal);
   const effectiveMood = hasPendingCard ? "coin" : mood;
@@ -1478,7 +1483,7 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
   const strictEchoLock = speakerphoneEchoGate === "strict";
   const starters = [
     "全局汇报：现在有哪些在跑和等我拍板的事项？",
-    "梳理当前所有任务树与最近完工的产出",
+    "查看最新数据大盘并用视觉展台展示核心指标",
     "帮我记一条长期规则到共享记忆库",
   ];
   const lanesHtml = renderButlerLiveLanesHtml(overview, threads);
@@ -1505,9 +1510,12 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
           >${phoneAutoExecute ? "明确直派" : "写前先确认"}</button>
           <button type="button" class="sprite-icon-btn ${prefsOpen ? "is-active" : ""}" data-sprite-action="toggle-dispatch-prefs" title="偏好与别名记忆">${iconSvg("settings", { size: 14 })}</button>
           <button type="button" class="sprite-icon-btn ${ttsEnabled ? "is-active" : ""}" data-sprite-action="toggle-tts" title="${ttsEnabled ? "关闭自动朗读" : "开启自动朗读"}">${iconSvg(ttsEnabled ? "speaker" : "speaker-off", { size: 14 })}</button>
+          <button type="button" class="mo-ctrl-btn butler-stage-toggle ${visualStageOpen ? "is-on" : ""}" data-sprite-action="toggle-visual-stage" title="统一视觉展台：集中查看数据大盘、图表、自定义画布与音视频产出">
+            <span>展台</span>${visualEntries.length ? `<em class="butler-stage-count">${visualEntries.length}</em>` : ""}
+          </button>
           <button type="button" class="mo-ctrl-btn" data-sprite-action="new-chat">${t("新对话")}</button>
           <button type="button" class="sprite-fs-phone-btn ${phoneCallActive ? "is-live" : ""}" data-sprite-action="toggle-speakerphone-inline" title="开启手机直接外放免提，边聊边看卡片流">
-            ${iconSvg("radio", { size: 14 })}<span>${phoneCallActive ? `外放中 ${formatVoiceElapsed(phoneElapsedSec)}` : "手机外放"}</span>
+            ${iconSvg("radio", { size: 14 })}<span>${phoneCallActive ? `外放中 <em id="butlerInlineCallTimer">${formatVoiceElapsed(phoneElapsedSec)}</em>` : "手机外放"}</span>
           </button>
           <button type="button" class="sprite-icon-btn" data-sprite-action="enter-phone" title="${phoneCallActive ? "切到大屏外放通话球" : "大屏外放通话模式"}">
             ${iconSvg("mic", { size: 14 })}
@@ -1546,6 +1554,8 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
 
       ${prefsOpen ? `<div class="sprite-fs-drawer-wrap">${renderSpriteDispatchPrefsDrawerHtml({ prefsOpen, agentOptions, excludedAgentKeys, busy })}<div class="sprite-memory"><strong>${t("总管别名记忆")}</strong><button data-sprite-action="load-memory">${t("查看别名")}</button><button data-sprite-action="clear-memory">${t("一键清空")}</button>${spriteState.profile ? `<ul>${Object.entries(spriteState.profile.aliases || {}).map(([alias, id]) => `<li>${escapeHtml(alias)} → ${escapeHtml(id)}</li>`).join("") || t("暂无别名")}</ul>` : ""}</div></div>` : ""}
 
+      <div class="butler-deck-main ${visualStageOpen ? "has-visual-stage" : ""}">
+      <div class="butler-chat-column">
       <div id="spriteFullscreenFeed" class="sprite-fs-feed">
         <div class="sprite-fs-feed-inner">
           ${messages.length ? messages.slice(-40).map((m) => renderSpriteMessageHtml(m, renderMarkdown)).join("") : `
@@ -1601,6 +1611,43 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
           </button>
         </div>
       </form>
+      </div>
+      ${visualStageOpen ? `
+        <aside class="butler-visual-stage" role="complementary" aria-label="统一视觉展台">
+          <div class="butler-vs-head">
+            <div class="butler-vs-title">
+              <strong>统一视觉展台</strong>
+              <span>${visualEntries.length ? `共 ${visualEntries.length} 项可视化与媒体产出` : "随时承接大盘、图表、画布与音视频"}</span>
+            </div>
+            <button type="button" class="sprite-icon-btn" data-sprite-action="close-visual-stage" title="关闭展台">
+              ${iconSvg("close", { size: 14 })}
+            </button>
+          </div>
+          ${visualEntries.length > 1 ? `
+            <div class="butler-vs-tabs">
+              ${visualEntries.map((ent) => `
+                <button
+                  type="button"
+                  class="butler-vs-tab ${ent.rawSpec === selectedVisualRaw ? "is-active" : ""}"
+                  data-sprite-action="open-visual-spec"
+                  data-visual-raw="${escapeHtml(encodeURIComponent(ent.rawSpec))}"
+                >${escapeHtml(ent.title)}</button>
+              `).join("")}
+            </div>
+          ` : ""}
+          <div class="butler-vs-body">
+            ${selectedVisualRaw
+              ? renderVisualCodeFenceHtml(selectedVisualRaw, { closed: true, showStageButton: false })
+              : `
+                <div class="butler-vs-empty">
+                  <p>让总管拉取最新数据大盘、绘制对比图表、生成自定义交互面板，或者预览项目产出的视频/音频时，都会自动汇总到这里。</p>
+                  <button type="button" class="mo-ctrl-btn" data-sprite-say="帮我看一下最新数据大盘情况，并用视觉展台展示核心指标与分布">一键生成本机数据大盘展台</button>
+                </div>
+              `}
+          </div>
+        </aside>
+      ` : ""}
+      </div>
     </section>
   `;
 }

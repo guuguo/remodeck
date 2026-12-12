@@ -8,6 +8,12 @@ const hash = (value) => createHash("sha256").update(String(value)).digest("base6
 const escape = (value) => String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const oauthError = (error, description) => Object.assign(new Error(description), { oauthError: error });
 
+export const MCP_PUBLIC_ICON_PATHS = Object.freeze(["/favicon.ico", "/icon.svg", "/icon-192.png", "/apple-touch-icon.png"]);
+
+export function isMcpPublicAssetPath(pathname) {
+  return MCP_PUBLIC_ICON_PATHS.includes(pathname);
+}
+
 export function isMcpPublicPath(pathname) {
   return ["/mcp", "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
     "/.well-known/oauth-authorization-server", "/.well-known/oauth-authorization-server/mcp", "/mcp/.well-known/oauth-authorization-server",
@@ -102,7 +108,8 @@ export function createMcpOAuth({ dataDir, getConfig, readRawBody }) {
     const authMeta = { issuer, authorization_endpoint: `${issuer}/oauth/authorize`, token_endpoint: `${issuer}/oauth/token`,
       registration_endpoint: `${issuer}/oauth/register`, revocation_endpoint: `${issuer}/oauth/revoke`,
       response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"],
-      code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: [SCOPE] };
+      code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: [SCOPE],
+      service_documentation: "https://github.com/guuguo/remodeck", logo_uri: `${base}/icon-192.png` };
     if (pathname === "/mcp" || (!isMcpPublicPath(pathname) && pathname !== "/mcp/oauth/authorize")) return false;
     try {
       const config = await getConfig();
@@ -110,7 +117,7 @@ export function createMcpOAuth({ dataDir, getConfig, readRawBody }) {
       if (pathname.includes(".well-known")) {
         if (req.method !== "GET") { json(res, 405, { error: "invalid_request" }); return true; }
         json(res, 200, pathname.includes("oauth-protected-resource")
-          ? { resource, resource_name: "RemoDeck", authorization_servers: [issuer], scopes_supported: [SCOPE], bearer_methods_supported: ["header"] }
+          ? { resource, resource_name: "RemoDeck", logo_uri: `${base}/icon-192.png`, authorization_servers: [issuer], scopes_supported: [SCOPE], bearer_methods_supported: ["header"] }
           : authMeta);
         return true;
       }
@@ -125,8 +132,8 @@ export function createMcpOAuth({ dataDir, getConfig, readRawBody }) {
           if ((args.resource && args.resource !== resource) || (args.scope && args.scope.split(" ").some((s) => s !== SCOPE))) throw oauthError("invalid_scope", "Only mcp:read is supported");
           const ticket = random();
           putTemporary(pending, ticket, { ...args, resource });
-          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'", "Referrer-Policy": "same-origin" });
-          res.end(`<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>连接 RemoDeck</title><body style="font:16px system-ui;max-width:600px;margin:64px auto;padding:24px"><h1>连接 RemoDeck</h1><p>允许 <strong>${escape(client.client_name || "MCP 客户端")}</strong> 访问共享记忆、任务进度、已授权目录内的项目文件及已勾选的 Skill。</p><p>访问范围由本机 MCP 设置控制；本机开启文件编辑或命令权限后，包括已有连接在内均可执行命令、修改项目文件和联网（按所选开关生效，以系统用户权限运行，项目目录不是沙箱）。</p><p>回调地址：${escape(args.redirect_uri)}</p><form method="post" action="${escape(`${issuer}/oauth/authorize`)}"><input type="hidden" name="ticket" value="${ticket}"><button name="decision" value="allow">${config.allowCommandExecution ? "允许命令执行及所选访问" : config.allowWorkspaceWrite ? "允许文件编辑及所选访问" : "允许所选访问"}</button> <button name="decision" value="deny">取消</button></form></body></html>`);
+          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'", "Referrer-Policy": "same-origin" });
+          res.end(`<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="icon" href="${escape(`${base}/icon.svg`)}" type="image/svg+xml"><link rel="apple-touch-icon" href="${escape(`${base}/icon-192.png`)}"><title>连接 RemoDeck</title><body style="font:16px system-ui;max-width:600px;margin:64px auto;padding:24px"><h1>连接 RemoDeck</h1><p>允许 <strong>${escape(client.client_name || "MCP 客户端")}</strong> 访问共享记忆、任务进度、已授权目录内的项目文件及已勾选的 Skill。</p><p>访问范围由本机 MCP 设置控制；本机开启文件编辑或命令权限后，包括已有连接在内均可执行命令、修改项目文件和联网（按所选开关生效，以系统用户权限运行，项目目录不是沙箱）。</p><p>回调地址：${escape(args.redirect_uri)}</p><form method="post" action="${escape(`${issuer}/oauth/authorize`)}"><input type="hidden" name="ticket" value="${ticket}"><button name="decision" value="allow">${config.allowCommandExecution ? "允许命令执行及所选访问" : config.allowWorkspaceWrite ? "允许文件编辑及所选访问" : "允许所选访问"}</button> <button name="decision" value="deny">取消</button></form></body></html>`);
           return true;
         }
         if (req.method !== "POST" || crossSite) throw oauthError("access_denied", "Same-origin consent required");

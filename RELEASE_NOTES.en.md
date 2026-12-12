@@ -9,7 +9,7 @@ Summary: Adds Web AI browser bridge, thin MCP server, Computer Use Cua Driver se
 ### Added
 
 - **MCP virtual conversation fusion, atomic file-edit, and command permissions**: Gemini Web MCP operations now automatically materialize a live virtual collaboration conversation under the target project and sync end-of-task Markdown summaries with clickable file, SVG, and video previews on desktop and mobile; you can also select projects and skills and toggle atomic workspace file editing (blocking `.env`, `.git`, and credential files) independently from host command execution.
-- **Chief-of-Staff Command Deck, recent tasks, and lazy-loaded 3D view**: Pinned a unified Chief-of-Staff workspace at the top of the sidebar (defaulting to low-latency Hydrogen with live in-flight lanes, shared memory read/write, confident low-risk auto-dispatch, and ASR homophone clarification), decoupled the 3D view into on-demand lazy loading, and added cross-project recent/completed task views.
+- **Chief-of-Staff Command Deck, recent tasks, and lazy-loaded 3D view**: Pinned a unified Chief-of-Staff workspace at the top of the sidebar (defaulting to low-latency Hydrogen with live in-flight lanes, shared memory read/write, live usage dashboard queries, confident low-risk auto-dispatch, ASR homophone clarification, and a unified `ac-view` Visual Stage for metrics, charts, media, and sandboxed HTML canvases), decoupled the 3D view into on-demand lazy loading, and added cross-project recent/completed task views.
 - **Web AI Bridge**: Connect signed-in Gemini, AI Studio, and ChatGPT web tabs via the Chrome extension or userscript and manage web chats directly from the console.
 - **Thin MCP Server & Structured Handoff**: Added a lightweight read-only MCP server, structured cross-agent handoff, and built-in terminal presets for custom ACP CLIs. Gemini web can connect through the fixed relay using OAuth PKCE for read-only memory, task, and authorized project file access with token refresh.
 - **Desktop Computer Use Setup**: Added one-click Cua Driver installation and OS permission guidance in Settings so agents can safely inspect and operate native desktop windows.
@@ -18,7 +18,7 @@ Summary: Adds Web AI browser bridge, thin MCP server, Computer Use Cua Driver se
 
 ### Fixed
 
-- Fixed Gemini web MCP consent failing same-origin checks or appearing unresponsive on the first click and reporting "Consent expired" on the second click. Confirmation now returns to the client automatically with a manual return link as a fallback.
+- Fixed Gemini web MCP consent failing same-origin checks or appearing unresponsive on the first click and reporting "Consent expired" on the second click. Confirmation now returns to the client automatically, and public relay/MCP metadata endpoints now serve RemoDeck brand icons for web connectors.
 - Show connection test progress, button states, and success or failure results directly in the multi-instance management dialog.
 - Show Codex retry errors, including model capacity limits, in the affected conversation instead of leaving it stuck at “Instruction received”.
 - Fix Agy remaining unavailable after a single prompt timeout, preventing account selection.

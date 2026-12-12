@@ -17248,6 +17248,10 @@ function bindEvents() {
   const handleMermaidInteraction = (e) => {
     const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
     if (!targetEl) return false;
+    const visualBtn = targetEl.closest('[data-sprite-action="open-visual-spec"], .acv-card [data-sprite-say], .acv-card [data-board-open-thread], .acv-card [data-sprite-focus-topic]');
+    if (visualBtn && handleSpriteDelegatedClick(e)) {
+      return true;
+    }
     const toggleBtn = targetEl.closest("[data-mermaid-toggle]");
     if (toggleBtn) {
       const block = toggleBtn.closest("[data-mermaid-block]");

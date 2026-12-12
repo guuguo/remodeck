@@ -88,7 +88,7 @@ import {
   saveMcpConfig,
 } from "./mcp-server.mjs";
 import { SpritePhoneArchive } from "./sprite-phone-archive.mjs";
-import { createMcpOAuth } from "./mcp-oauth.mjs";
+import { createMcpOAuth, isMcpPublicAssetPath } from "./mcp-oauth.mjs";
 import { listMcpProjects, listMcpSkillCatalog } from "./mcp-permissions.mjs";
 
 function sendIqShareHtmlResponse(response, run, method = "GET") {
@@ -408,7 +408,7 @@ export async function createAgentControlServer({
     env,
     dataDir,
     broadcast: (eventName, payload) => broadcastSse(eventName, payload),
-    assistantOptions: { taskStore },
+    assistantOptions: { taskStore, getUsageSummary: (opts) => usageAnalytics.getSummary(opts) },
   });
   overviewService.voiceService = voiceService;
   // Main tasks resolve their project with the shared placement rule so the
@@ -1034,6 +1034,12 @@ export async function createAgentControlServer({
         return;
       }
 
+      if (isMcpPublicAssetPath(pathname) && (request.method === "GET" || request.method === "HEAD")) {
+        const iconAssetPath = pathname === "/apple-touch-icon.png" ? "/icon-192.png" : pathname;
+        await serveStaticFile(response, iconAssetPath, publicDir, request);
+        return;
+      }
+
       const mcpRemote = bridge.statusSnapshot();
       const mcpBaseUrl = viaRelay
         ? `${mcpRemote.relayUrl.replace(/\/+$/, "")}/i/${encodeURIComponent(mcpRemote.instanceId)}`
@@ -1054,6 +1060,7 @@ export async function createAgentControlServer({
           resolveOAuth: (header) => mcpOAuth.resolveAuthorization(header, `${mcpBaseUrl}/mcp`),
           readOnlyDispatcher: mcpReadOnlyDispatcher,
           resourceMetadataUrl: `${mcpBaseUrl}/.well-known/oauth-protected-resource/mcp`,
+          publicBaseUrl: mcpBaseUrl,
         });
         await httpMcpHandler(request, response, { directLoopback, isAuthorized });
         return;

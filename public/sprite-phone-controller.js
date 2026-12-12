@@ -388,6 +388,23 @@ export function createSpritePhoneController({
     state.sprite.toastBubble = null;
     void loadSpriteModelOptions();
     void pullFullscreenNotices();
+    if (!isDemoMode() && (!state.sprite._lastWarmAt || Date.now() - state.sprite._lastWarmAt > 60_000)) {
+      state.sprite._lastWarmAt = Date.now();
+      const warmBody = {
+        sessionId: String(state.sprite.sessionId || "").trim(),
+        modelKey: String(state.sprite.modelKey || "auto").trim() || "auto",
+      };
+      const warmReq = deps.apiPostWithHotFallback
+        ? apiPostWithHotFallback("api/assistant/call/warm", warmBody)
+        : postAssistantJson("api/assistant/call/warm", warmBody);
+      void warmReq.then((warm) => {
+        if (Array.isArray(warm?.options) && warm.options.length) {
+          state.sprite.modelOptions = warm.options;
+          state.sprite.modelsLoadedAt = Date.now();
+          renderSpriteAssistantMount();
+        }
+      }).catch(() => {});
+    }
     if (!state.missionOverview && !state.missionOverviewLoading) {
       void loadMissionOverview({ trigger: "open" });
     }
@@ -441,7 +458,8 @@ export function createSpritePhoneController({
         if (badgeEl && !badgeEl.hidden) badgeEl.textContent = formatTimerText(elapsed);
         const sideCallEl = $("sidebarButlerCallBadge");
         if (sideCallEl && !sideCallEl.hidden) sideCallEl.textContent = formatTimerText(elapsed);
-        if (state.sprite.viewMode === "fullscreen") renderSpriteAssistantMount();
+        const inlineTimerEl = $("butlerInlineCallTimer");
+        if (inlineTimerEl) inlineTimerEl.textContent = formatTimerText(elapsed);
       }, 1000);
       state.sprite.phoneTimerId.unref?.();
       void requestVoiceWakeLock();

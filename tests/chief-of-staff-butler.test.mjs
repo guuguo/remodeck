@@ -1,3 +1,8 @@
+import { renderMarkdown } from "../public/markdown.js";
+import { parseVisualSpec, renderVisualCodeFenceHtml, extractVisualEntriesFromState } from "../public/visual-stage.js";
+import { createMcpDispatcher, buildMcpServerIcons } from "../src/mcp-server.mjs";
+import { createMcpOAuth, isMcpPublicAssetPath } from "../src/mcp-oauth.mjs";
+import { createRelayServer } from "../relay/relay-server.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -353,4 +358,166 @@ test("Chief of Staff executes save_memory into MemoryVault and confidence-gates 
   assert.equal(ambigDisp.executedAction, undefined, "疑似同音歧义低置信度时严禁盲目直派");
   assert.ok(ambigDisp.proposal?.id, "应生成待确认提案等待用户一句话确认");
   assert.equal(dispatches.length, 1);
+});
+
+test("Unified Visual Stage renders metrics, SVG charts, table, media, panel, and zero-origin sandboxed HTML without XSS", () => {
+  const compositeSpec = {
+    title: "本机数据大盘 <script>bad</script>",
+    subtitle: "最近 14 天",
+    blocks: [
+      {
+        type: "metrics",
+        items: [
+          { label: "总事件", value: "4,148", delta: "+18%", tone: "good", hint: "活跃 9 天" },
+          { label: "移动端占比", value: "51.4%", tone: "accent" },
+        ],
+      },
+      {
+        type: "chart",
+        chartType: "donut",
+        heading: "设备分布",
+        items: [
+          { label: "手机端", value: 2131 },
+          { label: "桌面端", value: 2017 },
+        ],
+      },
+      {
+        type: "chart",
+        chartType: "line",
+        heading: "每日趋势",
+        items: [
+          { label: "12-05", value: 320 },
+          { label: "12-08", value: 640 },
+          { label: "12-11", value: 890 },
+        ],
+      },
+      {
+        type: "chart",
+        chartType: "hbar",
+        heading: "视图停留",
+        items: [
+          { label: "对话主视图", value: 99.6, unit: "%" },
+          { label: "3D 视图", value: 0.2, unit: "%" },
+        ],
+      },
+      {
+        type: "table",
+        columns: ["模块", "点击"],
+        rows: [["会话列表", "1420"], ["总管 <img onerror=alert(1)>", "310"]],
+      },
+      {
+        type: "media",
+        items: [
+          { kind: "video", title: "成片预览", path: "out/ep03.mp4", cwd: "/workspace/demo" },
+          { kind: "audio", title: "配音试听", path: "out/dub.wav", cwd: "/workspace/demo" },
+        ],
+      },
+      {
+        type: "panel",
+        description: "快捷控制",
+        actions: [{ label: "深挖移动端漏斗", prompt: "帮我深挖移动端操作漏斗", primary: true }],
+      },
+      {
+        type: "html",
+        title: "自定义时间轴",
+        height: 200,
+        html: "<div id='custom-viz'>Custom Timeline</div>",
+      },
+    ],
+  };
+
+  const mdInput = "核心指标如下：\n\n```ac-view\n" + JSON.stringify(compositeSpec) + "\n```";
+  const html = renderMarkdown(mdInput);
+
+  assert.doesNotMatch(html, /<script>bad|<img onerror=alert/);
+  assert.match(html, /class="acv-card"/);
+  assert.match(html, /class="acv-metrics-grid"/);
+  assert.match(html, /class="acv-donut-svg"/);
+  assert.match(html, /class="acv-line-svg"/);
+  assert.match(html, /class="acv-hbar-list"/);
+  assert.match(html, /class="acv-table"/);
+  assert.match(html, /<video class="acv-video"/);
+  assert.match(html, /<audio class="acv-audio"/);
+  assert.match(html, /data-sprite-say="帮我深挖移动端操作漏斗"/);
+  // Sandbox iframe MUST use sandbox="allow-scripts" WITHOUT allow-same-origin!
+  assert.match(html, /sandbox="allow-scripts"/);
+  assert.doesNotMatch(html, /allow-same-origin/);
+
+  const extracted = extractVisualEntriesFromState(
+    [{ id: "m1", role: "sprite", text: mdInput }],
+    [{ id: "codex:default:t-vid", title: "短剧成片导出", cwd: "/workspace/drama", footprints: ["cuts/final.mp4", "audio/bgm.wav"] }],
+  );
+  assert.equal(extracted.length, 2);
+  assert.ok(parseVisualSpec(extracted[1].rawSpec));
+});
+
+test("MCP serverInfo, OAuth metadata, and Relay public routes expose RemoDeck brand icons without requiring session cookies", async (t) => {
+  const icons = buildMcpServerIcons("https://relay.example.com/i/inst1");
+  assert.equal(icons.length, 2);
+  assert.equal(icons[0].src, "https://relay.example.com/i/inst1/icon-192.png");
+  assert.equal(icons[1].src, "https://relay.example.com/i/inst1/icon.svg");
+  assert.equal(isMcpPublicAssetPath("/icon-192.png"), true);
+  assert.equal(isMcpPublicAssetPath("/favicon.ico"), true);
+  assert.equal(isMcpPublicAssetPath("/api/threads"), false);
+
+  const mcpSrv = createMcpDispatcher({ dataDir: os.tmpdir() });
+  const initRes = await mcpSrv.handleMessage(
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
+    { publicBaseUrl: "https://relay.example.com/i/inst1" },
+  );
+  assert.equal(initRes.result.serverInfo.title, "RemoDeck");
+  assert.equal(initRes.result.serverInfo.icons[0].src, "https://relay.example.com/i/inst1/icon-192.png");
+
+  const relayTmp = await mkdtemp(join(os.tmpdir(), "ac-relay-icon-"));
+  const relay = await createRelayServer({ port: 0, dataDir: relayTmp, adminKey: "test-admin-key" });
+  await relay.start();
+  t.after(async () => {
+    await relay.close();
+    await rm(relayTmp, { recursive: true, force: true });
+  });
+
+  for (const path of ["/favicon.ico", "/icon.svg", "/icon-192.png", "/i/any-instance/icon-192.png", "/i/any-instance/favicon.ico"]) {
+    const res = await fetch(`${relay.url}${path}`);
+    assert.equal(res.status, 200, path);
+    const buf = Buffer.from(await res.arrayBuffer());
+    assert.ok(buf.length > 100, `${path} should return non-empty icon bytes`);
+  }
+});
+
+test("AssistantService exposes live usageSummary in park snapshot when user asks about data dashboard", async (t) => {
+  const tmpDir = await mkdtemp(join(os.tmpdir(), "ac-butler-usage-"));
+  t.after(() => rm(tmpDir, { recursive: true, force: true }));
+
+  let capturedPark = null;
+  const assistant = new AssistantService({
+    dataDir: tmpDir,
+    hub: { allPendingRequests: () => [], listProvidersAndProfiles: () => ({ profiles: [] }) },
+    getOverview: async () => ({ domains: [] }),
+    getUsageSummary: async () => ({
+      windowDays: 14,
+      activeDays: 9,
+      totalEvents: 4148,
+      totalActionEvents: 2652,
+      deviceSplit: { mobile: 2131, desktop: 2017 },
+      byView: [{ view: "chat", label: "对话", dwellSec: 767921, dwellSharePct: 99.6 }],
+      topActions: [{ target: "thread.open", label: "切换会话", count: 980 }],
+      autoInsights: ["移动端操作占比过半"],
+    }),
+    llmOptions: {
+      completeImpl: async ({ prompt }) => {
+        capturedPark = JSON.parse(prompt).park;
+        return JSON.stringify({
+          spokenReply: "最近十四天一共四千一百四十八条操作，手机端占百分之五十一点四，大盘面板发你屏幕上了。",
+          reply: "核心大盘如下：\n```ac-view\n{\"type\":\"metrics\",\"items\":[{\"label\":\"总事件\",\"value\":\"4,148\"}]}\n```",
+          intent: "chat",
+        });
+      },
+    },
+  });
+
+  const ans = await assistant.ask({ text: "帮我看一下最新数据大盘情况", mode: "phone", sessionId: "u-test" });
+  assert.equal(capturedPark?.usageSummary?.totalEvents, 4148);
+  assert.equal(capturedPark?.usageSummary?.deviceSplit?.mobilePct, 51.4);
+  assert.match(ans.text, /ac-view/);
+  assert.doesNotMatch(ans.spokenReply, /ac-view/);
 });
