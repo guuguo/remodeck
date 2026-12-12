@@ -163,6 +163,7 @@ export class AssistantService {
       getHub: () => this.hub,
       getLlm: () => this.llm,
       getTaskStore: () => this.taskStore,
+      getMemoryVault: () => this.memoryVault(),
       getDispatchImpl: () => this.dispatchImpl,
       getOverview: () => this.getOverview(),
       cardAction: (id, opts) => this.cardAction(id, opts),
@@ -1226,11 +1227,41 @@ export class AssistantService {
           const validated = this.#proposals.validateAndBuildAction(chatRes, overview, pendingRequests, availableProfiles, modelsByProvider);
           if (validated.clientEffect) clientEffect = validated.clientEffect;
           if (validated.proposal) {
-            const shouldAutoExec = autoExecute && validated.proposal.risk === "toggle";
+            const isLowConfidence = chatRes.confidence === "low";
+            let dispatchEnriched = null;
+            let canAutoDispatch = false;
+            if (validated.proposal.intent === "dispatch") {
+              dispatchEnriched = await this.#proposals.enrichDispatchProposal(validated.proposal, {
+                preferFastSingleRoute: mode === "phone" || chatRes.confidence === "high",
+                rawText: text,
+              });
+              const routeCount = Array.isArray(validated.proposal.routesSummary) ? validated.proposal.routesSummary.length : 0;
+              if (
+                autoExecute
+                && !isLowConfidence
+                && chatRes.confidence === "high"
+                && Boolean(validated.proposal.payload?.topicId)
+                && !validated.proposal.payload?.interruptThreadId
+                && !dispatchEnriched?.chatOnly
+                && routeCount <= 1
+              ) {
+                canAutoDispatch = true;
+              }
+            }
+            const shouldAutoExec = autoExecute && !isLowConfidence && (
+              validated.proposal.risk === "toggle" || canAutoDispatch
+            );
             if (shouldAutoExec) {
               try {
                 executedAction = await this.executeProposedAction({ ...validated.proposal, sessionId });
-                if (executedAction?.ok && executedAction.queued && !/队列|排队/.test(answerText)) {
+                if (executedAction?.ok && validated.proposal.intent === "dispatch") {
+                  const disp = Array.isArray(executedAction.dispatched) ? executedAction.dispatched[0] : null;
+                  if (disp?.topicName && !answerText.includes(disp.topicName)) {
+                    const agentTag = disp.agentLabel || disp.provider || "智能体";
+                    answerText = `已派给「${disp.topicName}」（${agentTag}）处理：${shortText(validated.proposal.payload?.instruction || "", 48)}。跑完第一时间向你汇报。`;
+                    spokenReply = cleanForSpeech(`收到，已派给${disp.topicName}的${agentTag}处理，跑完告诉你。`, 240);
+                  }
+                } else if (executedAction?.ok && executedAction.queued && !/队列|排队/.test(answerText)) {
                   const qNote = "工位还在忙，已把这句挂进下一轮队列。";
                   answerText = `${answerText ? `${answerText} ` : ""}${qNote}`;
                   spokenReply = cleanForSpeech(answerText, 240);
@@ -1242,15 +1273,9 @@ export class AssistantService {
                 spokenReply = cleanForSpeech(`${spokenReply} ${failNote}`, 240);
               }
             } else {
-              if (validated.proposal.intent === "dispatch") {
-                const enriched = await this.#proposals.enrichDispatchProposal(validated.proposal, {
-                  preferFastSingleRoute: mode === "phone",
-                  rawText: text,
-                });
-                if (enriched?.confirmText && mode === "phone") {
-                  answerText = enriched.confirmText;
-                  spokenReply = cleanForSpeech(enriched.confirmText, 240);
-                }
+              if (validated.proposal.intent === "dispatch" && dispatchEnriched?.confirmText && mode === "phone") {
+                answerText = dispatchEnriched.confirmText;
+                spokenReply = cleanForSpeech(dispatchEnriched.confirmText, 240);
               }
               proposal = this.#proposals.registerProposal(validated.proposal, { callKey });
               if (proposal) clearedProposal = false;

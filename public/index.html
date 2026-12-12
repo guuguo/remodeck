@@ -69,6 +69,15 @@
             <span class="host-pill" id="hostBadge">本机</span>
           </div>
         </div>
+        <button type="button" id="sidebarButlerBtn" class="sidebar-butler-btn" title="总管指挥台：全局统筹会话、任务、记忆与手机外放免提" aria-pressed="false">
+          <span class="sidebar-butler-orb" aria-hidden="true"></span>
+          <span class="sidebar-butler-copy">
+            <strong>总管</strong>
+            <span id="sidebarButlerSub" class="sidebar-butler-sub">全局统筹 · 手机外放</span>
+          </span>
+          <span id="sidebarButlerCallBadge" class="voice-live-call-badge" hidden></span>
+          <span id="sidebarButlerBadge" class="menu-update-badge" hidden>0</span>
+        </button>
         <div class="sidebar-actions">
           <button type="button" id="newThreadBtn" class="btn-primary btn-sm sidebar-new-btn">+ 新会话</button>
           <button type="button" id="sidebarTasksBtn" class="btn-secondary btn-xs sidebar-view-btn" title="树状任务：查看父子任务、规划锚点与多会话联动">
@@ -224,9 +233,9 @@
             <span class="btn-icon-glyph" data-icon="terminal" data-icon-size="15" aria-hidden="true"></span>
             <span id="terminalCountBadge" class="terminal-count-badge" hidden>0</span>
           </button>
-          <button type="button" id="voiceModeBtn" class="btn-secondary btn-sm voice-launch-btn topbar-icon-action" title="打开小精灵 AI 助手（全屏对话 / 语音电话）">
+          <button type="button" id="voiceModeBtn" class="btn-secondary btn-sm voice-launch-btn topbar-icon-action" title="打开总管指挥台（全局统筹对话 / 手机外放免提）">
             <span class="btn-icon-glyph" data-icon="mic" data-icon-size="14" aria-hidden="true"></span>
-            <span class="btn-label-desktop">小精灵</span>
+            <span class="btn-label-desktop">总管</span>
             <span id="voiceLiveCallBadge" class="voice-live-call-badge" hidden></span>
           </button>
           <button type="button" id="interruptBtn" class="btn-danger btn-sm topbar-icon-action" hidden title="中断当前执行">

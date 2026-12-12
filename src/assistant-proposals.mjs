@@ -10,7 +10,7 @@ const error = (message, status = 400) => Object.assign(new Error(message), { sta
 
 export const ACTION_RISK_TIERS = Object.freeze({
   direct: Object.freeze(["focus_topic", "open_thread", "archive_preview", "reorg_preview"]),
-  toggle: Object.freeze(["continue_thread", "pin_ticket", "update_ticket", "approve_request:decline"]),
+  toggle: Object.freeze(["continue_thread", "pin_ticket", "update_ticket", "save_memory", "approve_request:decline"]),
   confirm: Object.freeze(["dispatch", "interrupt_thread", "approve_request:accept"]),
 });
 
@@ -513,6 +513,44 @@ export class AssistantProposalManager {
         },
       };
     }
+    if (parsed.intent === "save_memory") {
+      const rawScope = String(action.scope || action.topicId || parsed.focusTopicId || "me").trim();
+      let scope = "me";
+      let scopeLabel = "全局个人记忆";
+      if (topicIds.has(rawScope)) {
+        const tp = topics.find((t) => t.id === rawScope);
+        scope = tp?.memoryScope || rawScope;
+        scopeLabel = tp?.name || rawScope;
+      } else if (rawScope === "me") {
+        scope = "me";
+      } else if (/^area:[\w\u4e00-\u9fa5-]+$/i.test(rawScope)) {
+        scope = rawScope;
+        scopeLabel = rawScope.slice(5);
+      }
+      const key = shortText(action.key || "", 60);
+      const value = shortText(action.value || "", 240);
+      const text = shortText(action.text || (!key ? action.value : "") || "", 240);
+      const kind = (action.kind === "fact" || (key && value && !action.text)) ? "fact" : "decision";
+      if (kind === "fact" && (!key || !value)) return {};
+      if (kind === "decision" && !text) return {};
+      return {
+        proposal: {
+          id: `act_${randomUUID().slice(0, 8)}`,
+          intent: "save_memory",
+          risk: resolveActionRisk("save_memory", action),
+          summary: kind === "fact"
+            ? `记入「${shortText(scopeLabel, 18)}」记忆：${shortText(key, 18)} = ${shortText(value, 24)}`
+            : `记入「${shortText(scopeLabel, 18)}」决策：${shortText(text, 30)}`,
+          payload: {
+            intent: "save_memory",
+            scope,
+            scopeLabel,
+            kind,
+            ...(kind === "fact" ? { key, value } : { text }),
+          },
+        },
+      };
+    }
     if (parsed.intent === "dispatch") {
       const instruction = shortText(action.instruction || "", 600);
       if (!instruction) return {};
@@ -684,6 +722,34 @@ export class AssistantProposalManager {
         ...(data.status !== undefined ? { status: data.status } : {}),
       });
       return { ok: true, intent, summary: `已更新任务「${res.ticket.title}」`, ticket: res.ticket };
+    }
+
+    if (intent === "save_memory") {
+      const vault = await this.#ctx.getMemoryVault?.();
+      if (!vault) throw error("共享记忆库未启用或未配置路径", 409);
+      const scope = String(data.scope || "me").trim() || "me";
+      const scopeLabel = String(data.scopeLabel || (scope === "me" ? "全局个人记忆" : scope)).trim();
+      if (data.kind === "fact") {
+        const key = String(data.key || "").trim();
+        const value = String(data.value || "").trim();
+        if (!key || !value) throw error("写入事实记忆需要键和值");
+        const res = await vault.upsertFact(scope, key, value, { source: "user", force: true });
+        return {
+          ok: true,
+          intent,
+          summary: `已记入「${shortText(scopeLabel, 18)}」记忆：${res.key}`,
+          memory: res,
+        };
+      }
+      const text = String(data.text || data.value || "").trim();
+      if (!text) throw error("写入决策记忆需要内容");
+      const res = await vault.addDecision(scope, text, { source: "user" });
+      return {
+        ok: true,
+        intent,
+        summary: `已记入「${shortText(scopeLabel, 18)}」决策记忆`,
+        memory: res,
+      };
     }
 
     if (intent === "dispatch") {

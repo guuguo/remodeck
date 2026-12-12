@@ -13,6 +13,7 @@ import {
 
 export const BARGE_IN_GRACE_MS = 450;
 export const BARGE_IN_MIN_RMS = 0.085;
+export const SPEAKERPHONE_BARGE_IN_MIN_RMS = 0.185;
 export const BARGE_IN_FRAMES = 6;
 export const POST_PLAYBACK_ECHO_GUARD_MS = 260;
 
@@ -787,6 +788,13 @@ export function createSpriteAudioPipeline({
         // Guard both active chunk playback (with AEC grace + adaptive echo threshold)
         // and pre-playback / inter-chunk gaps so bot output never loops back into Whisper.
         if (state.sprite.speaking) {
+          if (state.sprite.phoneCallActive && state.sprite.speakerphoneEchoGate === "strict") {
+            mic.playbackEchoRms = mic.playbackEchoRms ? (mic.playbackEchoRms * 0.85 + rms * 0.15) : rms;
+            mic.lastPlaybackEchoRms = Math.max(mic.lastPlaybackEchoRms || 0, mic.playbackEchoRms);
+            mic.bargeInFrames = 0;
+            mic.bargeRing = [];
+            return;
+          }
           const activeChunkAt = state.sprite.chunkStartedAt || 0;
           if (activeChunkAt > 0) {
             const elapsedSincePlaybackStart = now - activeChunkAt;
@@ -797,7 +805,11 @@ export function createSpriteAudioPipeline({
               mic.bargeRing = [];
               return;
             }
-            const bargeThr = Math.max(BARGE_IN_MIN_RMS, Math.min(0.18, (mic.playbackEchoRms || 0) * 2.1));
+            const minBargeFloor = (state.sprite.phoneCallActive && state.sprite.speakerphoneEchoGate !== "off")
+              ? SPEAKERPHONE_BARGE_IN_MIN_RMS
+              : BARGE_IN_MIN_RMS;
+            const maxAdaptive = (state.sprite.phoneCallActive && state.sprite.speakerphoneEchoGate !== "off") ? 0.195 : 0.18;
+            const bargeThr = Math.max(minBargeFloor, Math.min(maxAdaptive, (mic.playbackEchoRms || 0) * 2.4));
             if (rms >= bargeThr) {
               mic.bargeInFrames += 1;
               mic.bargeRing.push({ pcm16, rms });

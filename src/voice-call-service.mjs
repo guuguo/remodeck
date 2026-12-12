@@ -1096,7 +1096,8 @@ export class VoiceCallService {
     }
     const sayBin = resolveMacSayExecutable(this.#env);
     const configuredEngine = String(this.#env?.AGENT_CONTROL_TTS_ENGINE || "").trim().toLowerCase();
-    const preferWarmKokoro = lowLatency && !configuredEngine && this.#kokoroWorker.ready;
+    const hasKokoro = this.#hasLocalKokoroRuntime();
+    const preferWarmKokoro = Boolean(lowLatency && hasKokoro && !configuredEngine);
     const preferKokoroPrimary = configuredEngine === "kokoro" || preferWarmKokoro;
     const cacheKey = cleanText.length <= 120
       ? `${String(voice || DEFAULT_VOICE_TTS_NAME)}|${ttsBin}|${sayBin}|${preferOffline ? "off" : "auto"}|${preferKokoroPrimary ? "kokoro" : ""}|${cleanText}`
@@ -1113,8 +1114,8 @@ export class VoiceCallService {
       try {
         const kokoroRes = await this.#synthesizeViaKokoroWorker({
           text: cleanText,
-          timeoutMs: preferWarmKokoro ? 2_500 : undefined,
-          resetOnTimeout: !preferWarmKokoro,
+          timeoutMs: this.#kokoroWorker.ready ? 2_500 : 6_500,
+          resetOnTimeout: !this.#kokoroWorker.ready,
         });
         if (kokoroRes?.audioBase64) {
           audioBase64 = kokoroRes.audioBase64;
@@ -1422,10 +1423,12 @@ export class VoiceCallService {
       this.getAsrPromptHints().catch(() => ""),
     ]);
     const sayBin = resolveMacSayExecutable(this.#env);
+    const configuredTts = String(this.#env?.AGENT_CONTROL_TTS_ENGINE || "").trim().toLowerCase();
+    const useKokoro = this.#hasLocalKokoroRuntime() && (!configuredTts || configuredTts === "kokoro");
     return {
       ok: true,
       asrAvailable: canWhisper,
-      ttsEngine: ttsBin ? "edge-tts" : (sayBin ? "macos-say" : "none"),
+      ttsEngine: useKokoro ? "kokoro" : (ttsBin ? "edge-tts" : (sayBin ? "macos-say" : "none")),
       options: catalog?.options || [],
       resolved: catalog?.resolved || null,
     };
@@ -1500,12 +1503,18 @@ export class VoiceCallService {
         .then((payload) => {
           const meta = payload?.projectsMeta || {};
           const byCwd = new Map();
+          for (const regCwd of (this.#hub?.getSettings?.()?.registeredProjects || [])) {
+            const cwd = String(regCwd || "").trim();
+            if (!cwd || byCwd.has(cwd)) continue;
+            byCwd.set(cwd, meta[cwd]?.alias || basename(cwd));
+          }
           for (const t of payload?.threads || []) {
             const cwd = String(t.cwd || "").trim();
             if (!cwd || byCwd.has(cwd)) continue;
             byCwd.set(cwd, meta[cwd]?.alias || basename(cwd));
           }
-          this.#asrHotwordNames = [...byCwd.values()].slice(0, 24);
+          const extraTerms = ["RemoDeck", "总管", "Hydrogen", "Gemini"];
+          this.#asrHotwordNames = [...new Set([...byCwd.values(), ...extraTerms])].slice(0, 32);
           this.#asrHotwordUpdatedAt = Date.now();
         })
         .catch(() => {});

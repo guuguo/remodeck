@@ -1,5 +1,6 @@
 #!/opt/homebrew/bin/python3.12
 import base64
+import contextlib
 import io
 import json
 import os
@@ -11,18 +12,21 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
+DEFAULT_KOKORO_REPO_ID = "mlx-community/Kokoro-82M-bf16"
 
-def find_local_kokoro_snapshot():
+
+def resolve_local_kokoro_target():
     explicit = os.environ.get("VOICE_KOKORO_MODEL_DIR", "").strip()
     if explicit and Path(explicit).is_dir():
-        return explicit
+        return explicit, explicit
     hub_dir = Path.home() / ".cache" / "huggingface" / "hub" / "models--mlx-community--Kokoro-82M-bf16" / "snapshots"
     if not hub_dir.is_dir():
-        return ""
+        return "", ""
     for snap in sorted(hub_dir.iterdir(), reverse=True):
         if snap.is_dir() and (snap / "kokoro-v1_0.safetensors").exists():
-            return str(snap)
-    return ""
+            # mlx_audio infers model_type='kokoro' from repo id when config.json omits model_type
+            return DEFAULT_KOKORO_REPO_ID, str(snap)
+    return "", ""
 
 
 def float_audio_to_wav_bytes(samples, sample_rate=24000) -> bytes:
@@ -43,8 +47,8 @@ def float_audio_to_wav_bytes(samples, sample_rate=24000) -> bytes:
 
 
 def main():
-    model_dir = find_local_kokoro_snapshot()
-    if not model_dir:
+    load_target, model_dir = resolve_local_kokoro_target()
+    if not load_target:
         sys.stdout.write(json.dumps({"ready": False, "error": "no local Kokoro-82M snapshot found"}, ensure_ascii=False) + "\n")
         sys.stdout.flush()
         return
@@ -53,10 +57,17 @@ def main():
         import numpy as np
         from mlx_audio.tts.utils import load_model
 
-        model = load_model(model_dir)
-        # Warm jieba dictionary once so subsequent turns are fast.
-        for _ in model.generate(text="就绪", voice="zf_xiaoxiao", speed=1.05, lang_code="z"):
-            break
+        with contextlib.redirect_stdout(sys.stderr):
+            try:
+                model = load_model(load_target)
+            except Exception:
+                if load_target != DEFAULT_KOKORO_REPO_ID:
+                    model = load_model(DEFAULT_KOKORO_REPO_ID)
+                else:
+                    raise
+            # Warm jieba dictionary + Metal graph once so Turn 1 synthesizes in ~110ms.
+            for _ in model.generate(text="就绪", voice="zf_xiaoxiao", speed=1.05, lang_code="z"):
+                break
     except Exception as exc:
         sys.stdout.write(json.dumps({"ready": False, "error": f"Kokoro init failed: {exc}"}, ensure_ascii=False) + "\n")
         sys.stdout.flush()
@@ -73,6 +84,8 @@ def main():
             req = json.loads(line)
         except Exception:
             continue
+        if req.get("type") == "ping":
+            continue
         req_id = str(req.get("id") or "")
         text = str(req.get("text") or "").strip()
         voice = str(req.get("voice") or "zf_xiaoxiao").strip()
@@ -84,11 +97,12 @@ def main():
         try:
             chunks = []
             sample_rate = 24000
-            for res in model.generate(text=text, voice=voice, speed=speed, lang_code="z"):
-                if getattr(res, "audio", None) is not None:
-                    chunks.append(np.asarray(res.audio, dtype=np.float32).reshape(-1))
-                if getattr(res, "sample_rate", None):
-                    sample_rate = int(res.sample_rate)
+            with contextlib.redirect_stdout(sys.stderr):
+                for res in model.generate(text=text, voice=voice, speed=speed, lang_code="z"):
+                    if getattr(res, "audio", None) is not None:
+                        chunks.append(np.asarray(res.audio, dtype=np.float32).reshape(-1))
+                    if getattr(res, "sample_rate", None):
+                        sample_rate = int(res.sample_rate)
             if not chunks:
                 raise RuntimeError("empty Kokoro audio")
             merged = np.concatenate(chunks)

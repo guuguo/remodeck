@@ -1296,10 +1296,154 @@ export function renderSpriteAssistantHtml(spriteState = {}, {
   `;
 }
 
+export function buildButlerLiveLanes(overview, threads = []) {
+  const flatTopics = Array.isArray(overview?.domains) ? overview.domains.flatMap((d) => d.topics || []) : [];
+  const topicNameById = new Map();
+  const threadTopicById = new Map();
+  const seenThreads = new Map();
+
+  for (const tp of flatTopics) {
+    if (!tp?.id) continue;
+    topicNameById.set(tp.id, tp.name || tp.id);
+    for (const th of tp.activeThreads || []) {
+      if (!th?.id) continue;
+      threadTopicById.set(th.id, { id: tp.id, name: tp.name || tp.id });
+      seenThreads.set(th.id, th);
+    }
+  }
+  for (const th of overview?.unassignedActive || []) {
+    if (th?.id && !seenThreads.has(th.id)) seenThreads.set(th.id, th);
+  }
+  for (const th of threads || []) {
+    if (!th?.id) continue;
+    const prev = seenThreads.get(th.id) || {};
+    seenThreads.set(th.id, { ...prev, ...th });
+  }
+
+  const items = [];
+  let pendingCount = 0;
+  let liveCount = 0;
+  let geminiCount = 0;
+  let harvestCount = 0;
+
+  const pendingThreadIds = new Set((overview?.radar?.pendingThreads || []).map((p) => p?.id).filter(Boolean));
+  const liveThreadIds = new Set((overview?.radar?.liveThreads || []).map((l) => l?.id).filter(Boolean));
+
+  for (const th of seenThreads.values()) {
+    const id = String(th.id || "");
+    if (!id || th.internal) continue;
+    const isGeminiWeb = th.provider === "web" || id.startsWith("web:gemini:");
+    const isPending = pendingThreadIds.has(id) || Number(th.pendingCount) > 0;
+    const isLive = liveThreadIds.has(id) || Boolean(th.live);
+    const tpInfo = threadTopicById.get(id);
+    const projectName = tpInfo?.name || th.projectName || "";
+    const title = String(th.title || th.preview || "未命名会话").trim();
+
+    if (isPending) {
+      pendingCount += 1;
+      items.push({
+        kind: "thread",
+        lane: "pending",
+        badge: "待拍板",
+        id,
+        title,
+        projectName,
+        priority: 400,
+        updatedAt: Number(th.updatedAt) || 0,
+      });
+    } else if (isLive) {
+      liveCount += 1;
+      if (isGeminiWeb) geminiCount += 1;
+      items.push({
+        kind: "thread",
+        lane: isGeminiWeb ? "gemini" : "live",
+        badge: isGeminiWeb ? "Gemini 协作中" : "运行中",
+        id,
+        title,
+        projectName,
+        priority: isGeminiWeb ? 320 : 300,
+        updatedAt: Number(th.updatedAt) || 0,
+      });
+    } else if (isGeminiWeb) {
+      geminiCount += 1;
+      items.push({
+        kind: "thread",
+        lane: "gemini",
+        badge: "Gemini 协作",
+        id,
+        title,
+        projectName,
+        priority: 220,
+        updatedAt: Number(th.updatedAt) || 0,
+      });
+    }
+  }
+
+  for (const tp of flatTopics) {
+    const hCount = Number(tp?.assistantSignals?.counts?.harvest) || (tp?.pipeline?.readyToHarvest ? 1 : 0);
+    if (hCount > 0) {
+      harvestCount += hCount;
+      const harvestCard = (tp?.assistantSignals?.cards || []).find((c) => c.type === "harvest");
+      items.push({
+        kind: harvestCard?.threadId ? "thread" : "topic",
+        lane: "harvest",
+        badge: "刚完工",
+        id: harvestCard?.threadId || tp.id,
+        title: harvestCard?.title || tp.nextStep || tp.name || tp.id,
+        projectName: tp.name || tp.id,
+        priority: 250,
+        updatedAt: Number(Date.parse(harvestCard?.since || "") || tp.updatedAt || 0),
+      });
+    }
+  }
+
+  items.sort((a, b) => (b.priority - a.priority) || (b.updatedAt - a.updatedAt));
+  return {
+    counts: { live: liveCount, gemini: geminiCount, pending: pendingCount, harvest: harvestCount },
+    items: items.slice(0, 8),
+  };
+}
+
+function renderButlerLiveLanesHtml(overview, threads = []) {
+  const { counts, items } = buildButlerLiveLanes(overview, threads);
+  if (!items.length) return "";
+  const summaryParts = [];
+  if (counts.live > 0) summaryParts.push(`${counts.live} 在跑`);
+  if (counts.gemini > 0) summaryParts.push(`${counts.gemini} Gemini 协作`);
+  if (counts.pending > 0) summaryParts.push(`${counts.pending} 待拍板`);
+  if (counts.harvest > 0) summaryParts.push(`${counts.harvest} 待验收`);
+
+  return `
+    <div class="butler-lanes-strip" role="region" aria-label="总管在途动态舱">
+      <div class="butler-lanes-meta">
+        <span class="butler-lanes-dot" aria-hidden="true"></span>
+        <strong>在途动态</strong>
+        <span>${escapeHtml(summaryParts.join(" · ") || "实时同步")}</span>
+      </div>
+      <div class="butler-lanes-track">
+        ${items.map((item) => {
+          const attr = item.kind === "thread"
+            ? `data-board-open-thread="${escapeHtml(item.id)}"`
+            : `data-sprite-focus-topic="${escapeHtml(item.id)}"`;
+          return `
+            <button type="button" class="butler-lane-card is-${escapeHtml(item.lane)}" ${attr} title="${escapeHtml(`${item.badge} · ${item.projectName ? `${item.projectName}：` : ""}${item.title}`)}">
+              <span class="butler-lane-badge">${escapeHtml(item.badge)}</span>
+              ${item.projectName ? `<span class="butler-lane-proj">${escapeHtml(item.projectName)}</span>` : ""}
+              <span class="butler-lane-title">${escapeHtml(item.title)}</span>
+            </button>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
+
 export function renderSpriteFullscreenHtml(spriteState = {}, {
   agentOptions = [],
   excludedAgentKeys = [],
   renderMarkdown = null,
+  overview = null,
+  threads = [],
 } = {}) {
   const {
     prefsOpen = false,
@@ -1321,58 +1465,101 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
     modelOptions = [],
     modelKey = "auto",
     phoneCallActive = false,
+    phoneMuted = false,
+    phoneAutoExecute = true,
+    phoneElapsedSec = 0,
+    phonePhase = "idle",
+    speakerphoneEchoGate = "smart",
   } = spriteState;
 
   const hasPendingCard = Boolean(pendingArchive || pendingReorg || pendingProposal);
   const effectiveMood = hasPendingCard ? "coin" : mood;
+  const isSpeakingNow = Boolean(speaking || (phoneCallActive && phonePhase === "speaking"));
+  const strictEchoLock = speakerphoneEchoGate === "strict";
   const starters = [
-    "今天园子里最需要我盯什么？",
-    "帮我梳理一下当前所有任务进度",
-    "我想拆一个新功能的实现方案，帮我理理思路",
+    "全局汇报：现在有哪些在跑和等我拍板的事项？",
+    "梳理当前所有任务树与最近完工的产出",
+    "帮我记一条长期规则到共享记忆库",
   ];
+  const lanesHtml = renderButlerLiveLanesHtml(overview, threads);
 
   return `
-    <section class="sprite-fs-shell" role="dialog" aria-modal="true" aria-label="${t("小精灵 AI 助手")}">
+    <section class="sprite-fs-shell" data-butler-deck="1" role="dialog" aria-modal="true" aria-label="${t("总管指挥台")}">
       <header class="sprite-fs-head">
         <div class="sprite-fs-brand">
           <button type="button" class="icon-btn mobile-only topbar-menu-btn" data-sprite-action="open-sidebar" aria-label="打开会话菜单">${iconSvg("menu", { size: 16 })}</button>
           ${renderSpriteAvatarSvg({ mood: effectiveMood, size: 30 })}
           <div class="sprite-fs-titles">
-            <strong>${scopedTopicId ? `${t("小精灵")} · ${escapeHtml(scopedTopicName || scopedTopicId)}` : t("小精灵 AI 助手")}</strong>
-            <span>${busy ? escapeHtml(thinkingLabel || "正在思考…") : (scopedTopicId ? "已聚焦当前产线，同时掌握全园状态" : "全能个人助理 · 懂你全部产线、任务与记忆")}</span>
+            <strong>${scopedTopicId ? `总管 · ${escapeHtml(scopedTopicName || scopedTopicId)}` : "总管指挥台"}</strong>
+            <span>${busy ? escapeHtml(thinkingLabel || "正在思考…") : (phoneCallActive ? "手机外放免提在线 · 文字与语音共享同一上下文" : (scopedTopicId ? "已聚焦当前项目，同时统筹全局任务与记忆" : "Hydrogen 全局统筹 · 会话、Gemini 协作、任务与共享记忆"))}</span>
           </div>
-          ${scopedTopicId ? `<button type="button" class="sprite-scope-clear" data-sprite-action="clear-scope" title="切回全园视角">全园 ×</button>` : ""}
+          ${scopedTopicId ? `<button type="button" class="sprite-scope-clear" data-sprite-action="clear-scope" title="切回全局视角">全局 ×</button>` : ""}
         </div>
         <div class="sprite-fs-tools">
           ${renderSpriteModelSelectHtml(modelOptions, modelKey, { id: "spriteFsModelSelect", busy })}
+          <button
+            type="button"
+            class="mo-ctrl-btn butler-policy-pill ${phoneAutoExecute ? "is-on" : ""}"
+            data-sprite-action="toggle-phone-auto-exec"
+            title="${phoneAutoExecute ? "明确低风险需求直接派单；语音有歧义先确认" : "所有派单与写操作均先弹卡确认"}"
+          >${phoneAutoExecute ? "明确直派" : "写前先确认"}</button>
           <button type="button" class="sprite-icon-btn ${prefsOpen ? "is-active" : ""}" data-sprite-action="toggle-dispatch-prefs" title="偏好与别名记忆">${iconSvg("settings", { size: 14 })}</button>
           <button type="button" class="sprite-icon-btn ${ttsEnabled ? "is-active" : ""}" data-sprite-action="toggle-tts" title="${ttsEnabled ? "关闭自动朗读" : "开启自动朗读"}">${iconSvg(ttsEnabled ? "speaker" : "speaker-off", { size: 14 })}</button>
           <button type="button" class="mo-ctrl-btn" data-sprite-action="new-chat">${t("新对话")}</button>
-          <button type="button" class="sprite-fs-phone-btn ${phoneCallActive ? "is-live" : ""}" data-sprite-action="enter-phone">
-            ${iconSvg("radio", { size: 14 })}<span>${phoneCallActive ? t("回到通话") : t("打语音电话")}</span>
+          <button type="button" class="sprite-fs-phone-btn ${phoneCallActive ? "is-live" : ""}" data-sprite-action="toggle-speakerphone-inline" title="开启手机直接外放免提，边聊边看卡片流">
+            ${iconSvg("radio", { size: 14 })}<span>${phoneCallActive ? `外放中 ${formatVoiceElapsed(phoneElapsedSec)}` : "手机外放"}</span>
           </button>
-          <button type="button" class="sprite-icon-btn" data-sprite-action="exit-fullscreen" title="收起小精灵">
+          <button type="button" class="sprite-icon-btn" data-sprite-action="enter-phone" title="${phoneCallActive ? "切到大屏外放通话球" : "大屏外放通话模式"}">
+            ${iconSvg("mic", { size: 14 })}
+          </button>
+          <button type="button" class="sprite-icon-btn" data-sprite-action="exit-fullscreen" title="收起总管指挥台">
             ${iconSvg("minimize", { size: 14 })}
           </button>
         </div>
       </header>
 
-      ${prefsOpen ? `<div class="sprite-fs-drawer-wrap">${renderSpriteDispatchPrefsDrawerHtml({ prefsOpen, agentOptions, excludedAgentKeys, busy })}<div class="sprite-memory"><strong>${t("小精灵记忆")}</strong><button data-sprite-action="load-memory">${t("查看别名")}</button><button data-sprite-action="clear-memory">${t("一键清空")}</button>${spriteState.profile ? `<ul>${Object.entries(spriteState.profile.aliases || {}).map(([alias, id]) => `<li>${escapeHtml(alias)} → ${escapeHtml(id)}</li>`).join("") || t("暂无别名")}</ul>` : ""}</div></div>` : ""}
+      ${phoneCallActive ? `
+        <div class="butler-speakerphone-bar ${isSpeakingNow ? "is-speaking" : phoneMuted ? "is-muted" : "is-listening"}">
+          <div class="butler-sp-status">
+            <span class="sprite-phone-dot ${phoneMuted ? "is-muted" : "is-live"}" aria-hidden="true"></span>
+            <strong>${phoneMuted ? "外放已静音" : isSpeakingNow ? "总管正在外放播报" : transcribing ? "正在识别语音…" : busy ? "总管正在统筹…" : speechActive ? "正在听你说…" : "手机外放免提收听中"}</strong>
+            <span class="butler-sp-hint">${strictEchoLock ? "锁麦防回声已开（拍屏打断）" : "智能防回声已开"}</span>
+          </div>
+          <div class="butler-sp-actions">
+            <button type="button" class="mo-ctrl-btn ${strictEchoLock ? "is-on" : ""}" data-sprite-action="toggle-echo-lock" title="外放音量较大时开启锁麦，播报期间完全屏蔽扬声器回声，轻拍横幅即可打断">
+              ${strictEchoLock ? "已锁麦防回声" : "锁麦防回声"}
+            </button>
+            <button type="button" class="mo-ctrl-btn ${phoneMuted ? "is-on" : ""}" data-sprite-action="toggle-phone-mute">${phoneMuted ? "开麦" : "静音"}</button>
+            <button type="button" class="mo-ctrl-btn is-danger" data-sprite-action="hangup-phone">结束外放</button>
+          </div>
+        </div>
+      ` : ""}
+
+      ${isSpeakingNow ? `
+        <button type="button" class="butler-tap-interrupt-banner" data-sprite-action="tap-interrupt-speech">
+          <span class="sprite-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          <strong>外放播报中 · 轻拍此处立即打断并听你说</strong>
+        </button>
+      ` : ""}
+
+      ${lanesHtml}
+
+      ${prefsOpen ? `<div class="sprite-fs-drawer-wrap">${renderSpriteDispatchPrefsDrawerHtml({ prefsOpen, agentOptions, excludedAgentKeys, busy })}<div class="sprite-memory"><strong>${t("总管别名记忆")}</strong><button data-sprite-action="load-memory">${t("查看别名")}</button><button data-sprite-action="clear-memory">${t("一键清空")}</button>${spriteState.profile ? `<ul>${Object.entries(spriteState.profile.aliases || {}).map(([alias, id]) => `<li>${escapeHtml(alias)} → ${escapeHtml(id)}</li>`).join("") || t("暂无别名")}</ul>` : ""}</div></div>` : ""}
 
       <div id="spriteFullscreenFeed" class="sprite-fs-feed">
         <div class="sprite-fs-feed-inner">
           ${messages.length ? messages.slice(-40).map((m) => renderSpriteMessageHtml(m, renderMarkdown)).join("") : `
             <div class="sprite-fs-welcome">
               ${renderSpriteAvatarSvg({ mood: "idle", size: 54 })}
-              <h2>${t("你好，我是小精灵")}</h2>
-              <p>可以像豆包一样自由聊天、出主意、拆方案；问到项目时我会看全园产线、任务树和记忆，有事也能直接帮你批准、续做或派单。</p>
+              <h2>我是总管，全局交给我来盯</h2>
+              <p>默认搭载低延迟 Hydrogen，统筹全部项目会话、Gemini 网页协作、任务树与共享记忆库。明确低风险需求直接派单，语音听着有歧义我先向你确认。</p>
               <div class="sprite-fs-starters">
+                <button type="button" class="sprite-fs-starter is-phone" data-sprite-action="toggle-speakerphone-inline">${iconSvg("radio", { size: 13 })}<span>开启手机直接外放（免提统筹全局）</span></button>
                 ${starters.map((q) => `<button type="button" class="sprite-fs-starter" data-sprite-say="${escapeHtml(q)}">${escapeHtml(q)}</button>`).join("")}
-                <button type="button" class="sprite-fs-starter is-phone" data-sprite-action="enter-phone">${iconSvg("radio", { size: 13 })}<span>${t("打语音电话")}（免提对话）</span></button>
               </div>
             </div>
           `}
-          ${busy ? `<div class="sprite-fs-thinking" role="status"><span class="sprite-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="sprite-thinking-text">${escapeHtml(thinkingLabel || "小精灵正在思考…")}</span><button type="button" class="sprite-thinking-stop" data-sprite-action="abort-ask">${t("停止")}</button></div>` : ""}
+          ${busy ? `<div class="sprite-fs-thinking" role="status"><span class="sprite-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="sprite-thinking-text">${escapeHtml(thinkingLabel || "总管正在思考…")}</span><button type="button" class="sprite-thinking-stop" data-sprite-action="abort-ask">${t("停止")}</button></div>` : ""}
         </div>
       </div>
 
@@ -1384,7 +1571,7 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
         </div>
       ` : ""}
 
-      ${(recording || transcribing || speaking) ? `
+      ${(!phoneCallActive && (recording || transcribing || speaking)) ? `
         <div class="sprite-fs-voice-strip">
           <span class="sprite-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
           <span>${transcribing ? "正在识别语音…" : speaking ? "正在朗读回复…" : speechActive ? "正在收听你说话…" : "正在听…说完自动发送"}</span>
@@ -1397,16 +1584,16 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
         <div class="sprite-fs-composer-inner">
           <button
             type="button"
-            class="sprite-mic-btn ${recording ? "is-recording" : ""} ${speechActive ? "is-speech" : ""} ${transcribing ? "is-transcribing" : ""}"
-            data-sprite-action="mic"
-            title="${recording ? "点击立即识别发送" : "语音输入"}"
-            ${transcribing || busy ? "disabled" : ""}
-          >${iconSvg(transcribing ? "clock" : "mic", { size: 16 })}</button>
+            class="sprite-mic-btn ${phoneCallActive ? "is-recording" : ""} ${recording ? "is-recording" : ""} ${speechActive ? "is-speech" : ""} ${transcribing ? "is-transcribing" : ""}"
+            data-sprite-action="${phoneCallActive ? "toggle-phone-mute" : "mic"}"
+            title="${phoneCallActive ? (phoneMuted ? "恢复外放收音" : "外放收音中（点击静音）") : (recording ? "点击立即识别发送" : "单次语音")}"
+            ${transcribing || (busy && !phoneCallActive) ? "disabled" : ""}
+          >${iconSvg(phoneCallActive && phoneMuted ? "speaker-off" : (transcribing ? "clock" : "mic"), { size: 16 })}</button>
           <textarea
             id="spriteFullscreenInput"
             class="sprite-fs-textarea"
             rows="1"
-            placeholder="${escapeHtml(recording ? "正在收听语音…" : hasPendingCard ? "输入「确认」执行，或继续聊…" : "问我任何事、聊方案，或者让我处理园区任务…")}"
+            placeholder="${escapeHtml(phoneCallActive ? "外放免提进行中，也可随时输入或用手机输入法发指令…" : recording ? "正在收听语音…" : hasPendingCard ? "输入「确认」执行，或继续交代…" : "直接吩咐总管：查全局进度、记规则进记忆库、或派单给任意项目…")}"
             ${busy ? "disabled" : ""}
           >${escapeHtml(draft)}</textarea>
           <button type="submit" class="btn-primary sprite-fs-send-btn" ${busy || transcribing ? "disabled" : ""} aria-label="发送">
@@ -1439,7 +1626,9 @@ export function renderSpritePhoneCallHtml(spriteState = {}) {
     modelOptions = [],
     modelKey = "auto",
     lastSpokenReply = "",
+    speakerphoneEchoGate = "smart",
   } = spriteState;
+  const strictEchoLock = speakerphoneEchoGate === "strict";
 
   const isThinking = Boolean(busy || transcribing || phonePhase === "thinking");
   const isSpeaking = Boolean(speaking || phonePhase === "speaking");
@@ -1463,7 +1652,7 @@ export function renderSpritePhoneCallHtml(spriteState = {}) {
     : isOrganizingSpeech
       ? "正在组织语音…"
       : isSpeaking
-        ? "小精灵正在回复"
+        ? "总管正在外放回复"
         : isThinking
           ? (transcribing ? "正在听清你的话…" : (thinkingLabel || "小精灵正在想…"))
           : isHearing
@@ -1482,7 +1671,7 @@ export function renderSpritePhoneCallHtml(spriteState = {}) {
     : isOrganizingSpeech
       ? "语音马上出来，稍等一下"
       : isSpeaking
-        ? "直接开口即可随时打断我"
+        ? "已锁防回声：轻拍下方横幅或中间光球即可立即打断"
       : isThinking
         ? "稍等一秒，马上接话"
         : isHearing
@@ -1505,7 +1694,7 @@ export function renderSpritePhoneCallHtml(spriteState = {}) {
         <div class="sprite-phone-id">
           <button type="button" class="icon-btn mobile-only topbar-menu-btn" data-sprite-action="open-sidebar" aria-label="打开会话菜单">${iconSvg("menu", { size: 16 })}</button>
           <span class="sprite-phone-dot ${phoneMuted ? "is-muted" : "is-live"}" aria-hidden="true"></span>
-          <strong>${t("小精灵电话")}</strong>
+          <strong>总管外放通话</strong>
           <span id="spritePhoneTimer" class="sprite-phone-timer">${formatVoiceElapsed(phoneElapsedSec)}</span>
           ${renderSpriteModelSelectHtml(modelOptions, modelKey, { id: "spritePhoneModelSelect" })}
         </div>
@@ -1516,7 +1705,8 @@ export function renderSpritePhoneCallHtml(spriteState = {}) {
             data-sprite-action="toggle-phone-auto-exec"
             title="${phoneAutoExecute ? "电话中明确指令直接执行（点击改为写前先确认）" : "写操作先问你确认再执行（点击改为免确认直发）"}"
           >${phoneAutoExecute ? t("免确认直发") : t("写前先确认")}</button>
-          <button type="button" class="sprite-phone-pill" data-sprite-action="enter-fullscreen">${t("文字记录")}</button>
+          <button type="button" class="sprite-phone-pill ${strictEchoLock ? "is-on" : ""}" data-sprite-action="toggle-echo-lock" title="外放音量大时锁麦防扬声器自打断">${strictEchoLock ? "已锁麦防回声" : "防回声"}</button>
+          <button type="button" class="sprite-phone-pill" data-sprite-action="enter-fullscreen">指挥台卡片</button>
           <button type="button" class="sprite-phone-pill" data-sprite-action="minimize-phone" title="收起回到园区或对话页，通话保持连接">${t("收起")}</button>
         </div>
       </header>
@@ -1535,11 +1725,17 @@ export function renderSpritePhoneCallHtml(spriteState = {}) {
           <h2>${escapeHtml(statusTitle)}</h2>
           <p>${escapeHtml(statusHint)}</p>
         </div>
+        ${isSpeaking ? `
+          <button type="button" class="butler-tap-interrupt-banner is-phone-stage" data-sprite-action="tap-interrupt-speech">
+            <span class="sprite-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+            <strong>轻拍此处立即打断播报并听你说</strong>
+          </button>
+        ` : ""}
 
         <div id="spritePhoneTranscript" class="sprite-phone-transcript">
           ${recentTurns.length ? recentTurns.map((m) => `
             <div class="sprite-phone-line is-${escapeHtml(m.role || "sprite")}">
-              <span class="sprite-phone-who">${m.role === "user" ? "你" : "精灵"}</span>
+              <span class="sprite-phone-who">${m.role === "user" ? "你" : "总管"}</span>
               <div class="sprite-phone-bubble">
                 <span>${escapeHtml(m.role === "user" ? m.text : (m.spokenText || m.text || ""))}</span>
                 ${m.executedTag ? `<em class="sprite-phone-tag">${escapeHtml(m.executedTag)}</em>` : ""}

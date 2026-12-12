@@ -2649,7 +2649,7 @@ export async function createAgentControlServer({
               ? (earlyText, { complete = true } = {}) => {
                   if (response.destroyed || response.writableEnded) return;
                   const segments = splitSpeechSegments(earlyText);
-                  if (!complete && Array.from(segments[0] || "").length < 8) return;
+                  if (!complete && Array.from(segments[0] || "").length < 4) return;
                   if (!spokenReadyMs) spokenReadyMs = Date.now() - llmStartedAt;
                   for (const segment of complete ? segments : segments.slice(0, 1)) {
                     if (!prefetchedTts.has(segment)) prefetchedTts.set(segment, synthesizeSegment(segment));

@@ -303,7 +303,12 @@ export function createSpritePhoneController({
   function syncVoiceTopbarLiveCallBadge() {
     const btn = $("voiceModeBtn");
     const badge = $("voiceLiveCallBadge");
+    const sidebarBtn = $("sidebarButlerBtn");
+    const sidebarCallBadge = $("sidebarButlerCallBadge");
+    const sidebarUnreadBadge = $("sidebarButlerBadge");
+    const sidebarSub = $("sidebarButlerSub");
     const inPhone = state.sprite.viewMode === "phone";
+    const inDeck = state.sprite.viewMode === "fullscreen" || inPhone;
     const active = Boolean(state.sprite.phoneCallActive);
     if (btn) btn.classList.toggle("is-calling", active);
     if (badge) {
@@ -311,6 +316,24 @@ export function createSpritePhoneController({
       if (active && !inPhone) {
         badge.textContent = formatTimerText(state.sprite.phoneElapsedSec);
       }
+    }
+    if (sidebarBtn) {
+      sidebarBtn.classList.toggle("is-active", inDeck);
+      sidebarBtn.classList.toggle("is-calling", active);
+      sidebarBtn.setAttribute("aria-pressed", inDeck ? "true" : "false");
+    }
+    if (sidebarCallBadge) {
+      sidebarCallBadge.hidden = !active;
+      if (active) sidebarCallBadge.textContent = formatTimerText(state.sprite.phoneElapsedSec);
+    }
+    if (sidebarUnreadBadge) {
+      const hasPending = Boolean(state.sprite.pendingProposal || state.sprite.pendingArchive || state.sprite.pendingReorg);
+      const unread = (Number(state.sprite.unreadCount) || 0) + (hasPending ? 1 : 0);
+      sidebarUnreadBadge.hidden = Boolean(active || inDeck || unread <= 0);
+      if (unread > 0) sidebarUnreadBadge.textContent = unread > 9 ? "9+" : String(unread);
+    }
+    if (sidebarSub) {
+      sidebarSub.textContent = active ? "手机外放通话中" : "全局统筹 · 手机外放";
     }
   }
 
@@ -389,7 +412,7 @@ export function createSpritePhoneController({
     }
   }
 
-  async function enterSpritePhoneCall() {
+  async function enterSpritePhoneCall({ keepDeckView = false } = {}) {
     ensureVoiceAudioUnlocked();
     setTopbarMenuOpen(false);
     setComposerConfigOpen(false);
@@ -416,6 +439,9 @@ export function createSpritePhoneController({
         if (tEl) tEl.textContent = formatTimerText(elapsed);
         const badgeEl = $("voiceLiveCallBadge");
         if (badgeEl && !badgeEl.hidden) badgeEl.textContent = formatTimerText(elapsed);
+        const sideCallEl = $("sidebarButlerCallBadge");
+        if (sideCallEl && !sideCallEl.hidden) sideCallEl.textContent = formatTimerText(elapsed);
+        if (state.sprite.viewMode === "fullscreen") renderSpriteAssistantMount();
       }, 1000);
       state.sprite.phoneTimerId.unref?.();
       void requestVoiceWakeLock();
@@ -465,10 +491,10 @@ export function createSpritePhoneController({
           }
         }
       }).catch(() => {});
-      setSpriteViewMode("phone");
+      setSpriteViewMode(keepDeckView ? "fullscreen" : "phone");
       await audio.startSpriteMic({ handsFree: true });
     } else {
-      setSpriteViewMode("phone");
+      setSpriteViewMode(keepDeckView ? "fullscreen" : "phone");
     }
   }
 
@@ -687,7 +713,8 @@ export function createSpritePhoneController({
           state.sprite.transcribing = false;
           state.sprite.busy = true;
           transitionPhonePhase("thinking", { turnId });
-          state.sprite.thinkingLabel = "小精灵正在想…";
+          state.sprite.thinkingLabel = "总管正在统筹…";
+          try { deps.playVoiceEarcon?.("heard", state.sprite.mic?.audioCtx || state.voice?.audioCtx); } catch {}
           const heard = String(evt.heardText || cleanTranscript || "").trim();
           if (heard && !cleanTranscript && !state.sprite._phoneTurnHeardPushed) {
             state.sprite._phoneTurnHeardPushed = true;

@@ -83,6 +83,7 @@ export function createInitialSpriteState() {
     phoneCallActive: false,
     phoneMuted: false,
     phoneAutoExecute: prefs.phoneAutoExecute,
+    speakerphoneEchoGate: "smart",
     phoneKeyboardOpen: false,
     phoneStartedAt: 0,
     phoneElapsedSec: 0,
@@ -268,7 +269,7 @@ export function createSpriteController({
           const nearBottom = !activeFeed || (activeFeed.scrollHeight - activeFeed.scrollTop - activeFeed.clientHeight <= 32);
           const fsHtml = state.sprite.viewMode === "phone"
             ? renderSpritePhoneCallHtml(state.sprite)
-            : renderSpriteFullscreenHtml(state.sprite, { agentOptions, excludedAgentKeys, renderMarkdown });
+            : renderSpriteFullscreenHtml(state.sprite, { agentOptions, excludedAgentKeys, renderMarkdown, overview: state.missionOverview, threads: state.threads });
           const changed = replaceHtmlPreservingUiState(fsMount, fsHtml, {
             skipIds: new Set(["spriteFullscreenFeed", "spritePhoneTranscript"]),
           });
@@ -635,7 +636,21 @@ export function createSpriteController({
     } else if (sAct === "exit-fullscreen") {
       phone.exitSpriteFullscreen();
     } else if (sAct === "enter-phone") {
-      void phone.enterSpritePhoneCall();
+      void phone.enterSpritePhoneCall({ keepDeckView: false });
+    } else if (sAct === "toggle-speakerphone-inline") {
+      if (state.sprite.phoneCallActive) {
+        void phone.hangupSpritePhoneCall();
+      } else {
+        void phone.enterSpritePhoneCall({ keepDeckView: true });
+      }
+    } else if (sAct === "tap-interrupt-speech") {
+      ensureVoiceAudioUnlocked();
+      audio.stopSpriteSpeech({ fromBargeIn: true });
+      try { playVoiceEarcon("heard", state.sprite.mic?.audioCtx || state.voice?.audioCtx); } catch {}
+      renderSpriteAssistantMount();
+    } else if (sAct === "toggle-echo-lock") {
+      state.sprite.speakerphoneEchoGate = state.sprite.speakerphoneEchoGate === "strict" ? "smart" : "strict";
+      renderSpriteAssistantMount();
     } else if (sAct === "minimize-phone") {
       phone.minimizeSpritePhoneCall();
     } else if (sAct === "hangup-phone") {
@@ -1229,7 +1244,7 @@ export function createSpriteController({
         modelKey: state.sprite.modelKey || "auto",
         sessionId: state.sprite.sessionId,
         proposalId: state.sprite.pendingProposal?.id || "",
-        autoExecute: state.sprite.viewMode === "phone" ? (state.sprite.phoneAutoExecute !== false) : false,
+        autoExecute: (state.sprite.viewMode === "phone" || state.sprite.viewMode === "fullscreen") ? (state.sprite.phoneAutoExecute !== false) : false,
       }, (trace) => {
         if (seq !== state.sprite.askSeq || ac.signal.aborted) return;
         traceSteps.push(trace);

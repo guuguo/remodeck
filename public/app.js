@@ -160,7 +160,6 @@ import {
   renderNewThreadCwdListHtml,
 } from "./new-thread-cwd.js?v=20261211sidebard";
 import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261211sidebard";
-import { createTycoon3DWorld } from "./tycoon-3d.js?v=20261211sidebard";
 import {
   createInitialSpriteState,
   createSpriteController,
@@ -629,7 +628,7 @@ const state = {
       const saved = localStorage.getItem("ac-board-view-mode-v3");
       return ["folders", "overview", "tycoon3d", "recent"].includes(saved) ? saved : "folders";
     } catch {
-      return "tycoon3d";
+      return "folders";
     }
   })(),
   recentTaskSort: "activity",
@@ -3866,6 +3865,25 @@ function renderThreadList() {
 }
 
 let tycoon3dInstance = null;
+let tycoon3dModule = null;
+let tycoon3dLoadPromise = null;
+
+function requestLazyTycoon3DModule() {
+  if (tycoon3dModule) return Promise.resolve(tycoon3dModule);
+  if (!tycoon3dLoadPromise) {
+    tycoon3dLoadPromise = import("./tycoon-3d.js?v=20261211sidebard")
+      .then((mod) => {
+        tycoon3dModule = mod;
+        return mod;
+      })
+      .catch((err) => {
+        tycoon3dLoadPromise = null;
+        console.error("[3d] lazy load failed:", err);
+        return null;
+      });
+  }
+  return tycoon3dLoadPromise;
+}
 
 function isOverviewBoardMode(mode = state.boardViewMode) {
   return mode === "tycoon3d" || mode === "overview";
@@ -3970,23 +3988,17 @@ function openTopicSignalTarget(topicId, type = "") {
   renderProjectBoard();
 }
 
-function ensureTycoon3DMounted(boardEl) {
-  let viewportEl = $("tycoon3dViewport");
-  let hudEl = $("tycoonHudLayer");
-  let spriteMountEl = $("spriteAssistantMount");
-  if (!viewportEl || !hudEl || !boardEl.contains(viewportEl)) {
-    tycoon3dInstance?.dispose?.();
-    tycoon3dInstance = null;
-    boardEl._acLastHtml = "";
-    boardEl.innerHTML = `
-      <div id="tycoon3dViewport" class="tycoon3d-viewport"></div>
-      <div id="tycoonHudLayer" class="tycoon-hud-layer"></div>
-      <div id="spriteAssistantMount" class="sprite-assistant-mount is-3d"></div>
-    `;
-    viewportEl = $("tycoon3dViewport");
-    hudEl = $("tycoonHudLayer");
-    spriteMountEl = $("spriteAssistantMount");
-    tycoon3dInstance = createTycoon3DWorld(viewportEl, {
+function createLazyTycoonWorldIfReady(viewportEl) {
+  if (tycoon3dInstance || !viewportEl) return;
+  if (!tycoon3dModule?.createTycoon3DWorld) {
+    void requestLazyTycoon3DModule().then((mod) => {
+      if (mod && isBoardViewActive() && state.boardViewMode === "tycoon3d" && !state.scopedProjectCwd) {
+        renderProjectBoard();
+      }
+    });
+    return;
+  }
+  tycoon3dInstance = tycoon3dModule.createTycoon3DWorld(viewportEl, {
       onSelectTopic: (topicId) => {
         usageTracker.track({ type: "ui.click", area: "tycoon", target: "tycoon.select_topic", label: "3D 打开项目弹窗" });
         state.sprite.scopedTopicId = topicId;
@@ -4049,11 +4061,33 @@ function ensureTycoon3DMounted(boardEl) {
         }
       },
     });
-  } else if (!spriteMountEl || !boardEl.contains(spriteMountEl)) {
+}
+
+function ensureTycoon3DMounted(boardEl) {
+  let viewportEl = $("tycoon3dViewport");
+  let hudEl = $("tycoonHudLayer");
+  let spriteMountEl = $("spriteAssistantMount");
+  if (!viewportEl || !hudEl || !boardEl.contains(viewportEl)) {
+    tycoon3dInstance?.dispose?.();
+    tycoon3dInstance = null;
+    boardEl._acLastHtml = "";
+    boardEl.innerHTML = `
+      <div id="tycoon3dViewport" class="tycoon3d-viewport"></div>
+      <div id="tycoonHudLayer" class="tycoon-hud-layer"></div>
+      <div id="spriteAssistantMount" class="sprite-assistant-mount is-3d"></div>
+    `;
+    viewportEl = $("tycoon3dViewport");
+    hudEl = $("tycoonHudLayer");
+    spriteMountEl = $("spriteAssistantMount");
+    createLazyTycoonWorldIfReady(viewportEl);
+  } else {
+    if (!spriteMountEl || !boardEl.contains(spriteMountEl)) {
     spriteMountEl = document.createElement("div");
     spriteMountEl.id = "spriteAssistantMount";
     spriteMountEl.className = "sprite-assistant-mount is-3d";
-    boardEl.appendChild(spriteMountEl);
+      boardEl.appendChild(spriteMountEl);
+    }
+    if (!tycoon3dInstance) createLazyTycoonWorldIfReady(viewportEl);
   }
   return { viewportEl, hudEl, spriteMountEl };
 }
@@ -14065,6 +14099,7 @@ function bindEvents() {
         } },
       ]),
       ...state.threads.slice(0, 12).map((thread) => ({ label: thread.title || thread.id, detail: "会话", run: () => selectThread(thread.id) })),
+      { label: "总管", detail: "打开全局总管指挥台与手机外放", run: () => enterSpriteFullscreen() },
       { label: "首页", run: goHome },
       { label: "看板", run: () => { setBoardViewMode("overview"); openProjectBoardView(); } },
       { label: "3D", run: () => { setBoardViewMode("tycoon3d"); openProjectBoardView(); } },
@@ -14719,9 +14754,14 @@ function bindEvents() {
     document.addEventListener("touchend", unlockOnce, { capture: true, passive: true });
   }
 
+  const openButlerCommandDeck = () => {
+    setSidebarOpen(false);
+    enterSpriteFullscreen();
+  };
+  $("sidebarButlerBtn")?.addEventListener("click", openButlerCommandDeck);
   $("voiceModeBtn").addEventListener("click", () => {
-    if (state.sprite.phoneCallActive) {
-      void enterSpritePhoneCall();
+    if (state.sprite.viewMode === "fullscreen" && !state.sprite.phoneCallActive) {
+      exitSpriteFullscreen();
     } else {
       enterSpriteFullscreen();
     }

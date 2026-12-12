@@ -180,3 +180,254 @@
   .sprite-phone-dock-circle { width: 48px; height: 48px; }
   .sprite-phone-dock-btn.is-hangup .sprite-phone-dock-circle { width: 54px; height: 54px; }
 }
+
+/* Unified Chief-of-Staff Command Deck & Speakerphone Hands-Free UI */
+.sidebar-butler-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 0 0 8px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: linear-gradient(135deg, rgba(14, 116, 144, 0.22), rgba(37, 99, 235, 0.14));
+  color: var(--text, #e2e8f0);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.12s ease;
+}
+.sidebar-butler-btn:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: linear-gradient(135deg, rgba(14, 116, 144, 0.32), rgba(37, 99, 235, 0.22));
+}
+.sidebar-butler-btn.is-active {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.28), 0 6px 18px rgba(14, 165, 233, 0.16);
+}
+.sidebar-butler-btn.is-calling {
+  border-color: #34d399;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.26), rgba(14, 116, 144, 0.22));
+}
+.sidebar-butler-orb {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: radial-gradient(circle at 35% 35%, #bae6fd, #38bdf8 60%, #0284c7);
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+}
+.sidebar-butler-btn.is-calling .sidebar-butler-orb {
+  background: radial-gradient(circle at 35% 35%, #a7f3d0, #10b981 60%, #047857);
+  box-shadow: 0 0 12px rgba(16, 185, 129, 0.85);
+}
+.sidebar-butler-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  line-height: 1.22;
+}
+.sidebar-butler-copy strong {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.sidebar-butler-sub {
+  font-size: 11px;
+  opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root[data-theme="light"] .sidebar-butler-btn {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.12), rgba(59, 130, 246, 0.08));
+  border-color: rgba(14, 165, 233, 0.32);
+  color: #0f172a;
+}
+
+.butler-policy-pill.is-on {
+  border-color: rgba(56, 189, 248, 0.52);
+  background: rgba(14, 165, 233, 0.16);
+  color: #7dd3fc;
+}
+:root[data-theme="light"] .butler-policy-pill.is-on {
+  color: #0369a1;
+  background: rgba(14, 165, 233, 0.14);
+}
+
+.butler-speakerphone-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 16px;
+  background: rgba(16, 185, 129, 0.12);
+  border-bottom: 1px solid rgba(16, 185, 129, 0.25);
+  font-size: 12.5px;
+}
+.butler-speakerphone-bar.is-speaking {
+  background: rgba(56, 189, 248, 0.15);
+  border-bottom-color: rgba(56, 189, 248, 0.32);
+}
+.butler-speakerphone-bar.is-muted {
+  background: rgba(148, 163, 184, 0.12);
+  border-bottom-color: rgba(148, 163, 184, 0.22);
+}
+.butler-sp-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.butler-sp-hint {
+  font-size: 11.5px;
+  opacity: 0.72;
+}
+.butler-sp-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.butler-sp-actions .mo-ctrl-btn.is-on {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(14, 165, 233, 0.2);
+}
+.butler-sp-actions .mo-ctrl-btn.is-danger {
+  border-color: rgba(244, 63, 94, 0.45);
+  color: #fda4af;
+}
+
+.butler-tap-interrupt-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: calc(100% - 24px);
+  margin: 8px 12px 4px;
+  padding: 13px 16px;
+  border-radius: 14px;
+  border: 1.5px solid rgba(56, 189, 248, 0.65);
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(37, 99, 235, 0.24));
+  color: #f0f9ff;
+  font-size: 14px;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(14, 165, 233, 0.22);
+}
+.butler-tap-interrupt-banner:active {
+  transform: scale(0.99);
+}
+.butler-tap-interrupt-banner.is-phone-stage {
+  max-width: 420px;
+  margin: 6px auto 10px;
+}
+:root[data-theme="light"] .butler-tap-interrupt-banner {
+  color: #0c4a6e;
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.2), rgba(59, 130, 246, 0.16));
+}
+
+.butler-lanes-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(15, 23, 42, 0.35);
+  overflow: hidden;
+}
+:root[data-theme="light"] .butler-lanes-strip {
+  background: rgba(241, 245, 249, 0.75);
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+.butler-lanes-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  opacity: 0.86;
+}
+.butler-lanes-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #38bdf8;
+  box-shadow: 0 0 8px #38bdf8;
+}
+.butler-lanes-track {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+.butler-lanes-track::-webkit-scrollbar {
+  display: none;
+}
+.butler-lane-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  max-width: 270px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(30, 41, 59, 0.65);
+  color: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.butler-lane-card:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+}
+:root[data-theme="light"] .butler-lane-card {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+.butler-lane-badge {
+  font-weight: 700;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+}
+.butler-lane-card.is-pending {
+  border-color: rgba(251, 113, 133, 0.45);
+}
+.butler-lane-card.is-pending .butler-lane-badge {
+  background: rgba(244, 63, 94, 0.22);
+  color: #fda4af;
+}
+.butler-lane-card.is-gemini {
+  border-color: rgba(168, 85, 247, 0.45);
+}
+.butler-lane-card.is-gemini .butler-lane-badge {
+  background: rgba(168, 85, 247, 0.22);
+  color: #d8b4fe;
+}
+.butler-lane-card.is-harvest {
+  border-color: rgba(251, 191, 36, 0.45);
+}
+.butler-lane-card.is-harvest .butler-lane-badge {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+:root[data-theme="light"] .butler-lane-badge { color: #0369a1; }
+:root[data-theme="light"] .butler-lane-card.is-pending .butler-lane-badge { color: #be123c; }
+:root[data-theme="light"] .butler-lane-card.is-gemini .butler-lane-badge { color: #7e22ce; }
+:root[data-theme="light"] .butler-lane-card.is-harvest .butler-lane-badge { color: #b45309; }
+.butler-lane-proj {
+  font-weight: 600;
+  opacity: 0.9;
+}
+.butler-lane-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.78;
+}
