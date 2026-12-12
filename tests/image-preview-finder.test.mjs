@@ -315,6 +315,7 @@ test("GET /api/thread/file allows >80MB non-raster files on direct local/LAN req
   const largeHead = Buffer.from("0123456789abcdef");
   const largeTail = Buffer.from("TAIL");
   await createSparseMarkedFile(resolve(workspace, "sample-large.mp4"), largeVideoBytes, largeHead, largeTail);
+  await createSparseMarkedFile(resolve(workspace, "sample-large.bin"), largeVideoBytes, largeHead, largeTail);
   await writeFile(resolve(workspace, "sample-small.mp4"), Buffer.alloc(32, 0x41));
   await createSparseMarkedFile(
     resolve(workspace, "huge-raster.png"),
@@ -359,6 +360,7 @@ test("GET /api/thread/file allows >80MB non-raster files on direct local/LAN req
 
   const threadId = "codex:default:lan-large-thread";
   const largeMetaUrl = `${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: "sample-large.mp4" })}`;
+  const largeBinMetaUrl = `${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: "sample-large.bin" })}`;
   const largeRawUrl = `${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: "sample-large.mp4", mode: "raw" })}`;
   const smallMetaUrl = `${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: "sample-small.mp4" })}`;
   const hugePngUrl = `${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: "huge-raster.png" })}`;
@@ -397,20 +399,29 @@ test("GET /api/thread/file allows >80MB non-raster files on direct local/LAN req
   const sessionCookie = String(connectRes.headers.get("set-cookie") || "").split(";")[0];
   assert.match(sessionCookie, /^ac_tunnel_/);
 
-  // 6. Proxied request keeps 80MB limit for both meta and raw
+  // 6. Proxied request keeps 80MB limit for non-video meta and raw video streaming, while allowing video meta with rawPreviewExceeded=true for compressed preview
   const proxiedHeaders = { Cookie: sessionCookie, "X-Forwarded-For": "203.0.113.10" };
+  const proxiedBinMetaRes = await fetch(largeBinMetaUrl, { headers: proxiedHeaders });
+  assert.equal(proxiedBinMetaRes.status, 403);
+  assert.match((await proxiedBinMetaRes.json())?.error?.message || "", /文件大小超出预览限制/);
+
   const proxiedMetaRes = await fetch(largeMetaUrl, { headers: proxiedHeaders });
-  assert.equal(proxiedMetaRes.status, 403);
-  assert.match((await proxiedMetaRes.json())?.error?.message || "", /文件大小超出预览限制/);
+  assert.equal(proxiedMetaRes.status, 200);
+  const proxiedMetaBody = await proxiedMetaRes.json();
+  assert.equal(proxiedMetaBody.kind, "video");
+  assert.equal(proxiedMetaBody.rawPreviewExceeded, true);
 
   const proxiedRawRes = await fetch(largeRawUrl, { headers: { ...proxiedHeaders, Range: "bytes=0-15" } });
   assert.equal(proxiedRawRes.status, 403);
   assert.match((await proxiedRawRes.json())?.error?.message || "", /文件大小超出预览限制/);
 
-  // 7. Relay-header request keeps 80MB limit
-  const relayRes = await fetch(largeMetaUrl, { headers: { Cookie: sessionCookie, "X-Ac-Via-Relay": "1" } });
-  assert.equal(relayRes.status, 403);
-  assert.match((await relayRes.json())?.error?.message || "", /文件大小超出预览限制/);
+  // 7. Relay-header request keeps 80MB limit for raw video & non-video meta
+  const relayBinRes = await fetch(largeBinMetaUrl, { headers: { Cookie: sessionCookie, "X-Ac-Via-Relay": "1" } });
+  assert.equal(relayBinRes.status, 403);
+  assert.match((await relayBinRes.json())?.error?.message || "", /文件大小超出预览限制/);
+  const relayRawRes = await fetch(largeRawUrl, { headers: { Cookie: sessionCookie, "X-Ac-Via-Relay": "1" } });
+  assert.equal(relayRawRes.status, 403);
+  assert.match((await relayRawRes.json())?.error?.message || "", /文件大小超出预览限制/);
 
   // 8. Proxied request succeeds for small video (confirming 403 above is size limit, not auth)
   const proxiedSmallRes = await fetch(smallMetaUrl, { headers: proxiedHeaders });

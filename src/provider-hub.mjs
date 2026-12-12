@@ -524,12 +524,14 @@ function inlinePartPayloadLength(part) {
 }
 
 const DEFAULT_INLINE_IMAGE_OFFLOAD_MIN_CHARS = 16 * 1024;
+const DEFAULT_INLINE_IMAGE_OFFLOAD_MAX_CHARS = Math.ceil(MAX_PREVIEW_IMAGE_BYTES * 1.4) + 1024;
 const INLINE_IMAGE_EXT_BY_SUBTYPE = {
   png: ".png",
   jpg: ".jpg",
   jpeg: ".jpg",
   webp: ".webp",
   gif: ".gif",
+  "svg+xml": ".svg",
 };
 
 function extractInlineImageForOffload(part) {
@@ -539,14 +541,14 @@ function extractInlineImageForOffload(part) {
     || (typeof part.image_url?.url === "string" && part.image_url.url)
     || (typeof part.data === "string" && /^data:image\//i.test(part.data) ? part.data : "");
   if (rawUrl) {
-    const match = rawUrl.match(/^data:image\/(png|jpe?g|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+    const match = rawUrl.match(/^data:image\/(png|jpe?g|webp|gif|svg\+xml);base64,([A-Za-z0-9+/=\s]+)$/i);
     if (!match) return null;
     const ext = INLINE_IMAGE_EXT_BY_SUBTYPE[match[1].toLowerCase()];
     if (!ext) return null;
     return { ext, base64: match[2], payloadLen: rawUrl.length };
   }
   if (part.source?.type === "base64" && typeof part.source.data === "string") {
-    const media = String(part.source.media_type || "").match(/^image\/(png|jpe?g|webp|gif)$/i);
+    const media = String(part.source.media_type || "").match(/^image\/(png|jpe?g|webp|gif|svg\+xml)$/i);
     const ext = media ? INLINE_IMAGE_EXT_BY_SUBTYPE[media[1].toLowerCase()] : "";
     if (!ext) return null;
     return { ext, base64: part.source.data, payloadLen: part.source.data.length };
@@ -562,7 +564,7 @@ export async function offloadOversizedThreadInlineImages(thread, {
   cacheDir = "",
   threadKey = "",
   minDataUrlChars = DEFAULT_INLINE_IMAGE_OFFLOAD_MIN_CHARS,
-  maxSingleDataUrlChars = DEFAULT_THREAD_SINGLE_IMAGE_CHARS,
+  maxSingleDataUrlChars = DEFAULT_INLINE_IMAGE_OFFLOAD_MAX_CHARS,
 } = {}) {
   if (!thread || typeof thread !== "object" || !cacheDir || !Array.isArray(thread.turns) || !thread.turns.length) {
     return thread;
@@ -585,7 +587,7 @@ export async function offloadOversizedThreadInlineImages(thread, {
       if (candidate.payloadLen < minDataUrlChars || candidate.payloadLen > maxSingleDataUrlChars) continue;
       const bytes = Buffer.from(candidate.base64, "base64");
       if (!bytes.length || bytes.length > MAX_PREVIEW_IMAGE_BYTES) continue;
-      if (!hasValidImageMagic(bytes.subarray(0, 12), candidate.ext)) continue;
+      if (!hasValidImageMagic(bytes.subarray(0, candidate.ext === ".svg" ? 4096 : 12), candidate.ext)) continue;
 
       const digest = createHash("sha256").update(bytes).digest("hex").slice(0, 24);
       const filePath = resolve(threadDir, `inline-${digest}${candidate.ext}`);
@@ -3408,7 +3410,7 @@ export class ProviderHub {
     const ext = extname(decodedInput).toLowerCase();
     const mimeType = imagesOnly ? ALLOWED_PREVIEW_IMAGE_MIMES[ext] : "";
     if (imagesOnly && !mimeType) {
-      throw Object.assign(new Error("仅支持预览 png、jpg、jpeg、webp 或 gif 本地图片"), { status: 403 });
+      throw Object.assign(new Error("仅支持预览 png、jpg、jpeg、webp、gif 或 svg 本地图片"), { status: 403 });
     }
     if (isBlockedPreviewFile(decodedInput, { allowCodexGenerated: imagesOnly })) {
       throw Object.assign(new Error("禁止访问受保护或敏感文件"), { status: 403 });
@@ -3573,8 +3575,9 @@ export class ProviderHub {
     if (imagesOnly) {
       const fh = await open(realTarget, "r");
       try {
-        const header = Buffer.allocUnsafe(12);
-        const { bytesRead } = await fh.read(header, 0, 12, 0);
+        const probeLen = ext === ".svg" ? 4096 : 12;
+        const header = Buffer.allocUnsafe(probeLen);
+        const { bytesRead } = await fh.read(header, 0, probeLen, 0);
         if (!hasValidImageMagic(header.subarray(0, bytesRead), ext)) {
           throw Object.assign(new Error("文件内容不是有效的图片格式"), { status: 403 });
         }

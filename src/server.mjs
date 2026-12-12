@@ -12,10 +12,20 @@ import { homedir } from "node:os";
 import { dirname, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  canTranscodeVideoPreview,
+  ensureCompressedVideoPreview,
+  getCachedCompressedVideoPreview,
   getCompressedImagePreview,
+  isPreviewableVideoPath,
   lookupFileMimeType,
+  MAX_COMPRESSIBLE_VIDEO_BYTES,
+  pruneVideoCacheDir,
   readPreviewableDirectoryMeta,
   readPreviewableFileMeta,
+  sanitizeSvgForPreview,
+  SVG_PREVIEW_CSP,
+  VIDEO_CACHE_DIR,
+  VIDEO_COMPRESS_MIN_BYTES,
 } from "./file-preview.mjs";
 import {
   acceptsGzip,
@@ -235,12 +245,16 @@ async function serveStaticFile(response, urlPath, publicDir = PUBLIC_DIR, reques
     ? "no-store"
     : (hasVersionParam && isCodeAsset ? "private, max-age=31536000, immutable" : "private, no-cache");
   const etag = `W/"${info.size}-${Math.trunc(info.mtimeMs)}"`;
+  const svgStaticSecurityHeaders = mime === "image/svg+xml"
+    ? { "Content-Security-Policy": SVG_PREVIEW_CSP, "Referrer-Policy": "no-referrer" }
+    : {};
   if (matchesIfNoneMatch(request?.headers?.["if-none-match"], etag)) {
     response.writeHead(304, {
       "Cache-Control": cacheControl,
       ETag: etag,
       Vary: "Accept-Encoding",
       "X-Content-Type-Options": "nosniff",
+      ...svgStaticSecurityHeaders,
     });
     response.end();
     return;
@@ -263,6 +277,7 @@ async function serveStaticFile(response, urlPath, publicDir = PUBLIC_DIR, reques
     "Content-Length": String(body.length),
     ...(compressed.compressed ? { "Content-Encoding": "gzip" } : {}),
     "X-Content-Type-Options": "nosniff",
+    ...svgStaticSecurityHeaders,
   });
   response.end(isHead ? undefined : body);
 }
@@ -318,8 +333,11 @@ export async function createAgentControlServer({
   detectLocalAppImpl = null,
   openLocalAppImpl = null,
   followUpSummarizeImpl = null,
+  videoCacheDir = "",
   writeErrorLog,
 } = {}) {
+  const effectiveVideoCacheDir = String(videoCacheDir || env?.AGENT_CONTROL_VIDEO_CACHE_DIR || VIDEO_CACHE_DIR).trim();
+  let videoCacheCleanupTimer = null;
   const identity = await ensureInstanceIdentity({ dataDir });
   const resolvedHomeDir = resolveUserHome(env);
   const sseClients = new Set();
@@ -531,7 +549,7 @@ export async function createAgentControlServer({
   });
   const mcpReadOnlyDispatcher = createMcpDispatcher({
     dataDir, getVault: getMcpVault, getTaskStore: async () => taskStore,
-    getHub: () => hub, getConfig: getMcpConfig, readOnly: true, allowCommands: true, commandEnv: env,
+    getHub: () => hub, getConfig: getMcpConfig, readOnly: true, allowEdits: true, allowCommands: true, commandEnv: env,
   });
   const mcpOAuth = createMcpOAuth({ dataDir, getConfig: getMcpConfig, readRawBody });
 
@@ -1974,6 +1992,7 @@ export async function createAgentControlServer({
           enabled: cfg.enabled,
           allowMemoryWrite: cfg.allowMemoryWrite,
           allowWorkspaceRead: cfg.allowWorkspaceRead,
+          allowWorkspaceWrite: cfg.allowWorkspaceWrite,
           allowedRoots: cfg.allowedRoots,
           allowedSkills: cfg.allowedSkills,
           allowCommandExecution: cfg.allowCommandExecution,
@@ -2015,6 +2034,7 @@ export async function createAgentControlServer({
         if (Object.hasOwn(body || {}, "enabled")) patch.enabled = Boolean(body.enabled);
         if (Object.hasOwn(body || {}, "allowMemoryWrite")) patch.allowMemoryWrite = Boolean(body.allowMemoryWrite);
         if (Object.hasOwn(body || {}, "allowWorkspaceRead")) patch.allowWorkspaceRead = Boolean(body.allowWorkspaceRead);
+        if (Object.hasOwn(body || {}, "allowWorkspaceWrite")) patch.allowWorkspaceWrite = Boolean(body.allowWorkspaceWrite);
         if (Object.hasOwn(body || {}, "allowCommandExecution")) patch.allowCommandExecution = Boolean(body.allowCommandExecution);
         if (Array.isArray(body?.allowedSkills)) {
           const catalog = await listMcpSkillCatalog({ homeDir: resolvedHomeDir, env });
@@ -2032,7 +2052,13 @@ export async function createAgentControlServer({
             .map((p) => normalizeWorkspacePath(expandHomePath(p, env)));
         }
         if (body?.rotateToken) patch.rotateToken = true;
-        if ((patch.allowCommandExecution ?? (await getMcpConfig()).allowCommandExecution) && !(patch.allowedRoots || (await getMcpConfig()).allowedRoots).length) {
+        const currentMcpCfg = await getMcpConfig();
+        const nextAllowedRoots = patch.allowedRoots ?? currentMcpCfg.allowedRoots;
+        if ((patch.allowWorkspaceWrite ?? currentMcpCfg.allowWorkspaceWrite) && !nextAllowedRoots.length) {
+          sendJson(response, 400, { error: { code: "missing_workspace", message: "开启项目文件编辑前，请至少选择一个项目。" } }, { requestId });
+          return;
+        }
+        if ((patch.allowCommandExecution ?? currentMcpCfg.allowCommandExecution) && !nextAllowedRoots.length) {
           sendJson(response, 400, { error: { code: "missing_workspace", message: "开启命令执行前，请至少选择一个项目。" } }, { requestId });
           return;
         }
@@ -2043,6 +2069,7 @@ export async function createAgentControlServer({
           enabled: mcpConfigCache.enabled,
           allowMemoryWrite: mcpConfigCache.allowMemoryWrite,
           allowWorkspaceRead: mcpConfigCache.allowWorkspaceRead,
+          allowWorkspaceWrite: mcpConfigCache.allowWorkspaceWrite,
           allowedRoots: mcpConfigCache.allowedRoots,
           allowedSkills: mcpConfigCache.allowedSkills,
           allowCommandExecution: mcpConfigCache.allowCommandExecution,
@@ -3386,21 +3413,26 @@ export async function createAgentControlServer({
           quality: qualityParam ? Number(qualityParam) : 74,
           raw: rawMode,
         });
-        const etag = `W/"${out.size}-${Math.trunc(out.mtimeMs)}-${out.compressed ? 1 : 0}"`;
+        const isSvgImage = out.mimeType === "image/svg+xml";
+        const etag = `W/"${out.size}-${Math.trunc(out.mtimeMs)}-${out.compressed ? 1 : 0}${isSvgImage ? "-s1" : ""}"`;
         const commonHeaders = {
           "Cache-Control": "private, max-age=600, stale-while-revalidate=3600",
           ETag: etag,
           "X-Original-Bytes": String(out.originalSize || resolved.size),
           "X-Compressed": out.compressed ? "1" : "0",
           "X-Content-Type-Options": "nosniff",
-          "Content-Security-Policy": "default-src 'none'; img-src 'self'",
+          "Content-Security-Policy": isSvgImage
+            ? SVG_PREVIEW_CSP
+            : "default-src 'none'; img-src 'self'",
+          ...(isSvgImage ? { "Referrer-Policy": "no-referrer" } : {}),
         };
         if (matchesIfNoneMatch(request?.headers?.["if-none-match"], etag)) {
           response.writeHead(304, commonHeaders);
           response.end();
           return;
         }
-        const content = await readFile(out.filePath);
+        const rawContent = await readFile(out.filePath);
+        const content = isSvgImage ? sanitizeSvgForPreview(rawContent) : rawContent;
         response.writeHead(200, {
           ...commonHeaders,
           "Content-Type": out.mimeType,
@@ -3410,23 +3442,92 @@ export async function createAgentControlServer({
         return;
       }
 
+      if (pathname === "/api/thread/video-compress" && request.method === "POST") {
+        const body = await readJsonBody(request);
+        const threadId = String(body?.threadId || "").trim();
+        const rawPath = String(body?.path || "").trim();
+        const waitMs = body?.waitMs === undefined ? 12_000 : Math.max(0, Math.min(20_000, Number(body.waitMs) || 0));
+        context.threadId = threadId;
+        const directLocalOrLan = !viaRelay && isDirectLanSocketRequest(request);
+        const resolved = await hub.resolveThreadOutputFile(threadId, rawPath, {
+          allowDirectory: false,
+          maxBytes: directLocalOrLan ? Number.MAX_SAFE_INTEGER : MAX_COMPRESSIBLE_VIDEO_BYTES,
+        });
+        if (!isPreviewableVideoPath(resolved.filePath)) {
+          sendJson(response, 400, { error: { message: "仅支持对视频文件生成压缩预览" } }, { requestId });
+          return;
+        }
+        const out = await ensureCompressedVideoPreview(resolved.filePath, {
+          size: resolved.size,
+          mtimeMs: resolved.mtimeMs,
+          cacheDir: effectiveVideoCacheDir,
+          waitMs,
+          env,
+        });
+        if (out.status === "processing") {
+          sendJson(response, 202, {
+            ok: true,
+            status: "processing",
+            elapsedMs: out.elapsedMs || 0,
+            originalSize: resolved.size,
+          }, { requestId });
+          return;
+        }
+        sendJson(response, 200, {
+          ok: true,
+          status: "ready",
+          compressedSize: out.size,
+          originalSize: resolved.size,
+          mimeType: out.mimeType || "video/mp4",
+          cacheTtlDays: 7,
+        }, { requestId });
+        return;
+      }
+
       if (pathname === "/api/thread/file" && (request.method === "GET" || request.method === "HEAD")) {
+        const REMOTE_RAW_MAX_BYTES = 80 * 1024 * 1024;
         const threadId = url.searchParams.get("threadId") || "";
         const rawPath = url.searchParams.get("path") || "";
         const mode = url.searchParams.get("mode") || "meta";
         const download = url.searchParams.get("download") === "1" || url.searchParams.get("download") === "true";
         context.threadId = threadId;
         const directLocalOrLan = !viaRelay && isDirectLanSocketRequest(request);
+        const isVideoCandidate = isPreviewableVideoPath(rawPath);
         const resolved = await hub.resolveThreadOutputFile(threadId, rawPath, {
-          allowDirectory: mode !== "raw",
-          ...(directLocalOrLan ? { maxBytes: Number.MAX_SAFE_INTEGER } : {}),
+          allowDirectory: mode === "meta",
+          maxBytes: directLocalOrLan
+            ? Number.MAX_SAFE_INTEGER
+            : (isVideoCandidate && mode !== "raw" ? MAX_COMPRESSIBLE_VIDEO_BYTES : REMOTE_RAW_MAX_BYTES),
         });
-        if (mode !== "raw") {
+        if (mode !== "raw" && mode !== "compressed") {
           const meta = resolved.isDirectory
             ? await readPreviewableDirectoryMeta(resolved.filePath)
             : await readPreviewableFileMeta(resolved.filePath, { size: resolved.size });
+          let videoExtras = {};
+          if (!resolved.isDirectory && meta.kind === "video") {
+            const rawPreviewExceeded = Boolean(!directLocalOrLan && resolved.size > REMOTE_RAW_MAX_BYTES);
+            const cachedVideo = await getCachedCompressedVideoPreview(resolved.filePath, {
+              size: resolved.size,
+              mtimeMs: resolved.mtimeMs,
+              cacheDir: effectiveVideoCacheDir,
+            });
+            const canCompressPreview = Boolean(
+              canTranscodeVideoPreview(resolved.filePath, { env })
+              && (resolved.size >= VIDEO_COMPRESS_MIN_BYTES || rawPreviewExceeded),
+            );
+            videoExtras = {
+              rawPreviewExceeded,
+              rawMaxBytes: REMOTE_RAW_MAX_BYTES,
+              canCompressPreview,
+              cacheTtlDays: 7,
+              compressedPreview: cachedVideo
+                ? { ready: true, size: cachedVideo.size, mimeType: cachedVideo.mimeType }
+                : { ready: false, size: 0, mimeType: "video/mp4" },
+            };
+          }
           sendJson(response, 200, {
             ...meta,
+            ...videoExtras,
             isDirectory: Boolean(resolved.isDirectory),
             threadId,
             displayPath: resolved.displayPath,
@@ -3437,20 +3538,51 @@ export async function createAgentControlServer({
           return;
         }
 
-        const mime = resolved.mimeType || lookupFileMimeType(resolved.filePath);
+        let streamTargetPath = resolved.filePath;
+        let mime = resolved.mimeType || lookupFileMimeType(resolved.filePath);
+        let totalSize = resolved.size;
+        let streamMtimeMs = resolved.mtimeMs;
+        let downloadName = resolved.name;
+        if (mode === "compressed") {
+          const cachedVideo = await getCachedCompressedVideoPreview(resolved.filePath, {
+            size: resolved.size,
+            mtimeMs: resolved.mtimeMs,
+            cacheDir: effectiveVideoCacheDir,
+          });
+          if (!cachedVideo) {
+            sendJson(response, 404, {
+              error: { message: "压缩预览尚未生成或已过期，请点击「压缩预览」重新生成" },
+            }, { requestId });
+            return;
+          }
+          if (!directLocalOrLan && cachedVideo.size > REMOTE_RAW_MAX_BYTES) {
+            sendJson(response, 403, {
+              error: { message: "压缩后视频体积仍超出远程直传上限" },
+            }, { requestId });
+            return;
+          }
+          streamTargetPath = cachedVideo.filePath;
+          mime = cachedVideo.mimeType || "video/mp4";
+          totalSize = cachedVideo.size;
+          streamMtimeMs = cachedVideo.mtimeMs;
+          downloadName = `${resolved.name.replace(/\.[^.]+$/, "")}.preview.mp4`;
+        }
+
         const isActiveDocMime = /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|application\/xml|text\/xml|application\/javascript)/i.test(mime);
-        const totalSize = resolved.size;
-        const etag = `W/"${totalSize}-${Math.trunc(resolved.mtimeMs)}"`;
+        const etag = `W/"${totalSize}-${Math.trunc(streamMtimeMs)}${mode === "compressed" ? "-c" : ""}"`;
         const securityHeaders = {
           "Content-Type": mime,
           "Cache-Control": "private, max-age=120",
           "Accept-Ranges": "bytes",
           ETag: etag,
           "X-Content-Type-Options": "nosniff",
-          "Content-Security-Policy": isActiveDocMime
-            ? "sandbox; default-src 'none'"
-            : "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'",
-          ...(download ? { "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(resolved.name)}` } : {}),
+          "Content-Security-Policy": mime === "image/svg+xml"
+            ? SVG_PREVIEW_CSP
+            : (isActiveDocMime
+              ? "sandbox; default-src 'none'"
+              : "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"),
+          ...(mime === "image/svg+xml" ? { "Referrer-Policy": "no-referrer" } : {}),
+          ...(download ? { "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(downloadName)}` } : {}),
         };
 
         const rangeHeader = String(request.headers?.range || "").trim();
@@ -3495,7 +3627,7 @@ export async function createAgentControlServer({
           return;
         }
         await new Promise((resolveStream, rejectStream) => {
-          const rs = createReadStream(resolved.filePath, { start, end });
+          const rs = createReadStream(streamTargetPath, { start, end });
           let settled = false;
           const cleanup = () => {
             response.off("close", onClose);
@@ -3599,7 +3731,7 @@ export async function createAgentControlServer({
       }
 
       if (pathname === "/api/thread/new" && request.method === "POST") {
-        const body = await readJsonBody(request);
+        const body = await readJsonBody(request, 28 * 1024 * 1024);
         const text = String(body.text ?? body.prompt ?? "");
         const rawCwd = String(body.cwd || "").trim();
         const expandedCwd = rawCwd ? expandHomePath(rawCwd, env) : "";
@@ -3637,7 +3769,7 @@ export async function createAgentControlServer({
       }
 
       if (pathname === "/api/turn" && request.method === "POST") {
-        const body = await readJsonBody(request);
+        const body = await readJsonBody(request, 28 * 1024 * 1024);
         context.threadId = body.threadId || "";
         const text = String(body.text ?? body.prompt ?? "");
         const result = await hub.sendTurn({
@@ -3678,7 +3810,7 @@ export async function createAgentControlServer({
       }
 
       if (pathname === "/api/thread/queue" && request.method === "POST") {
-        const body = await readJsonBody(request);
+        const body = await readJsonBody(request, 28 * 1024 * 1024);
         context.threadId = body.threadId || "";
         const result = await hub.queueTurn({
           threadId: body.threadId,
@@ -3695,7 +3827,7 @@ export async function createAgentControlServer({
       }
 
       if (pathname === "/api/thread/queue/update" && request.method === "POST") {
-        const body = await readJsonBody(request);
+        const body = await readJsonBody(request, 28 * 1024 * 1024);
         context.threadId = body.threadId || "";
         const result = await hub.updateQueuedTurn(body.threadId, body.id, {
           ...(Object.hasOwn(body, "text") || Object.hasOwn(body, "prompt")
@@ -4446,6 +4578,10 @@ export async function createAgentControlServer({
       clearInterval(weeklyMemoryTimer);
       weeklyMemoryTimer = null;
     }
+    if (videoCacheCleanupTimer) {
+      clearInterval(videoCacheCleanupTimer);
+      videoCacheCleanupTimer = null;
+    }
     humanVerify.close();
     automationScheduler.close();
     updateService.close();
@@ -4517,6 +4653,11 @@ export async function createAgentControlServer({
         updateService.start();
       }
       usagePing.start();
+      void pruneVideoCacheDir(effectiveVideoCacheDir).catch(() => {});
+      videoCacheCleanupTimer = setInterval(() => {
+        void pruneVideoCacheDir(effectiveVideoCacheDir).catch(() => {});
+      }, 12 * 3600 * 1000);
+      videoCacheCleanupTimer.unref?.();
       if (!env.AGENT_CONTROL_DISABLE_AUTOMATIONS) {
         automationScheduler.start();
         if (!isTestEnv) {
