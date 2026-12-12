@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { formatCompositeThreadId, registerDynamicProvider } from "../composite-id.mjs";
 import { defaultDataDir } from "../instance-identity.mjs";
 import { normalizePermissionMode } from "../permissions.mjs";
@@ -136,6 +136,86 @@ function friendlyWebErrorMessage(err) {
   return redactDynamicSecretsText(err?.message || "网页 AI 执行失败", { redactPasswords: true });
 }
 
+const MCP_COLLAB_THREAD_IDLE_SEC = 2 * 3600;
+const MCP_COLLAB_TURN_IDLE_SEC = 25 * 60;
+const MCP_COLLAB_MAX_TOOL_ITEMS = 60;
+const PREVIEWABLE_REL_EXT_RE = /\.(?:png|jpe?g|webp|gif|md|mdx|txt|log|json|jsonl|ya?ml|toml|xml|svg|html?|css|scss|mjs|cjs|js|jsx|tsx?|py|sh|zsh|sql|csv|tsv|mp4|webm|mov|mp3|wav|m4a|ogg|pdf|go|rs|java|kt|swift|vue|svelte)(?:$|[?#])/i;
+
+function resolveCollabProfileId(clientName = "", explicitProfileId = "") {
+  const explicit = String(explicitProfileId || "").trim().toLowerCase();
+  if (explicit && WEB_SITE_MAP.has(explicit)) return explicit;
+  const lower = String(clientName || "").toLowerCase();
+  if (/chatgpt|openai/.test(lower)) return "chatgpt";
+  if (/aistudio|ai\s*studio/.test(lower)) return "aistudio";
+  return "gemini";
+}
+
+function normalizeWorkspaceRelRef(cwd, rawRef = "") {
+  const root = resolve(String(cwd || ""));
+  const trimmed = String(rawRef || "").trim();
+  if (!root || !trimmed) return null;
+  let anchor = "";
+  let pathPart = trimmed;
+  const hashMatch = pathPart.match(/(#L\d+(?:-L?\d+)?)$/i);
+  if (hashMatch) {
+    anchor = hashMatch[1];
+    pathPart = pathPart.slice(0, hashMatch.index);
+  } else {
+    const colonMatch = pathPart.match(/:(\d+)(?::\d+)?$/);
+    if (colonMatch) {
+      anchor = `#L${colonMatch[1]}`;
+      pathPart = pathPart.slice(0, colonMatch.index);
+    }
+  }
+  if (pathPart.startsWith("file://")) {
+    try {
+      pathPart = decodeURIComponent(new URL(pathPart).pathname || "");
+    } catch {
+      return null;
+    }
+  }
+  const abs = isAbsolute(pathPart) ? resolve(pathPart) : resolve(root, pathPart);
+  const rel = relative(root, abs);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+  const forwardRel = rel.replace(/\\/g, "/");
+  return {
+    relPath: forwardRel,
+    relWithAnchor: `${forwardRel}${anchor}`,
+    absWithAnchor: `${abs}${anchor}`,
+  };
+}
+
+function formatClickableFileLink(entry) {
+  if (!entry?.relPath) return "";
+  if (PREVIEWABLE_REL_EXT_RE.test(entry.relPath)) {
+    return `[${entry.relWithAnchor}](${entry.relWithAnchor})`;
+  }
+  const fileUri = `file://${encodeURI(entry.absWithAnchor.replace(/\\/g, "/"))}`;
+  return `[${entry.relWithAnchor}](<${fileUri}>)`;
+}
+
+function buildAutoCollabSummaryMarkdown(clientLabel, turn, cwd) {
+  const stats = turn.mcpStats || {};
+  const parts = [];
+  if (stats.edits) parts.push(`编辑 ${stats.edits} 次`);
+  if (stats.commands) parts.push(`执行命令 ${stats.commands} 次`);
+  if (stats.reads) parts.push(`读取文件 ${stats.reads} 次`);
+  if (stats.searches) parts.push(`检索代码 ${stats.searches} 次`);
+  if (stats.lists) parts.push(`浏览目录 ${stats.lists} 次`);
+  const headline = parts.length
+    ? `已在 ${clientLabel} 协作中执行：${parts.join("、")}。`
+    : `正在通过 ${clientLabel} 协作操作当前项目。`;
+  const touched = Array.isArray(turn.mcpTouchedFiles) ? turn.mcpTouchedFiles : [];
+  if (!touched.length) return headline;
+  const links = touched
+    .slice(0, 12)
+    .map((ref) => normalizeWorkspaceRelRef(cwd, ref))
+    .filter(Boolean)
+    .map((entry) => `- ${formatClickableFileLink(entry)}`);
+  if (!links.length) return headline;
+  return `${headline}\n\n**涉及文件（点击直接预览）**：\n${links.join("\n")}`;
+}
+
 export class WebProvider {
   id = "web";
   label = "网页 AI";
@@ -148,6 +228,7 @@ export class WebProvider {
   #onServerRequest;
   #loaded;
   #writes = Promise.resolve();
+  #collabQueue = Promise.resolve();
   #threads = new Map();
   #active = new Map();
   #approvals = new Map();
@@ -202,6 +283,7 @@ export class WebProvider {
   #profileDescriptor(site) {
     const snap = this.#bridge?.statusSnapshot?.({ revealToken: false });
     const connected = Boolean(snap ? snap.connected : this.#bridge?.isConnected());
+    const hasStoredThreads = [...this.#threads.values()].some((t) => t?.profileId === site.id);
     const siteStatus = this.#bridge?.getSiteStatus?.(site.id);
     const siteReady = connected && Boolean(snap?.extensionConnected || siteStatus?.open);
     const loggedIn = siteStatus?.loggedIn;
@@ -219,7 +301,7 @@ export class WebProvider {
       label: site.label,
       home: site.url,
       endpointHost: site.host,
-      installed: connected,
+      installed: Boolean(connected || hasStoredThreads),
       online: siteReady,
       authenticated,
       account: {
@@ -230,6 +312,7 @@ export class WebProvider {
   }
 
   async refreshProfiles() {
+    await this.#load().catch(() => {});
     return WEB_SITE_PROFILES.map((site) => this.#profileDescriptor(site));
   }
 
@@ -340,6 +423,365 @@ export class WebProvider {
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
       .slice(0, limit)
       .map((t) => this.#summary(t));
+  }
+
+  async resolveThreadContext(profileId = "gemini", rawId = "") {
+    this.#site(profileId);
+    await this.#load();
+    const thread = this.#threads.get(rawId);
+    return thread?.cwd ? { cwd: thread.cwd } : null;
+  }
+
+  #findOrCreateCollabThread({
+    site,
+    cwd,
+    collabKey,
+    nowSec,
+    forceNew = false,
+    initialTitle = "",
+  }) {
+    const cleanCwd = resolve(cwd);
+    if (!forceNew) {
+      const candidates = [...this.#threads.values()]
+        .filter((t) => (
+          t.profileId === site.id
+          && t.source === "mcp-collab"
+          && !t.archived
+          && t.cwd === cleanCwd
+          && (!collabKey || !t.collabKey || t.collabKey === collabKey)
+          && (nowSec - (Number(t.updatedAt) || 0)) <= MCP_COLLAB_THREAD_IDLE_SEC
+        ))
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      if (candidates[0]) {
+        if (collabKey && !candidates[0].collabKey) candidates[0].collabKey = collabKey;
+        return { thread: candidates[0], created: false };
+      }
+    }
+    const projectName = basename(cleanCwd) || "项目";
+    const defaultTitle = cleanPreviewText(initialTitle, 80) || `${site.label}协作 · ${projectName}`;
+    const thread = {
+      rawId: `web-mcp-${randomUUID()}`,
+      profileId: site.id,
+      source: "mcp-collab",
+      collabKey: collabKey || "",
+      mcpDefaultTitle: !String(initialTitle || "").trim(),
+      cwd: cleanCwd,
+      model: site.modelId,
+      reasoningEffort: "",
+      permissionMode: "workspace",
+      createdAt: nowSec,
+      updatedAt: nowSec,
+      name: defaultTitle,
+      preview: defaultTitle,
+      firstUserText: defaultTitle,
+      turns: [],
+    };
+    this.#threads.set(thread.rawId, thread);
+    return { thread, created: true };
+  }
+
+  recordMcpCollaborationActivity(payload = {}) {
+    const run = this.#collabQueue.catch(() => {}).then(() => this.#recordMcpCollaborationActivityInner(payload));
+    this.#collabQueue = run.catch(() => {});
+    return run;
+  }
+
+  async #recordMcpCollaborationActivityInner({
+    profileId = "",
+    cwd = "",
+    clientKey = "oauth",
+    clientName = "Gemini 网页版",
+    sessionKey = "",
+    toolName = "",
+    toolArgs = {},
+    resultSummary = "",
+    isError = false,
+    touchedFiles = [],
+    prioritizeFiles = false,
+  } = {}) {
+    if (!cwd) return null;
+    await this.#load();
+    const resolvedProfileId = resolveCollabProfileId(clientName, profileId);
+    const site = this.#site(resolvedProfileId);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const collabKey = String(sessionKey || clientKey || "oauth").trim();
+    const { thread, created } = this.#findOrCreateCollabThread({
+      site,
+      cwd,
+      collabKey,
+      nowSec,
+    });
+
+    let turn = thread.turns.at(-1);
+    const reuseTurn = Boolean(
+      turn
+      && turn.mcpOpen === true
+      && (nowSec - (Number(turn.updatedAt || turn.startedAt) || 0)) <= MCP_COLLAB_TURN_IDLE_SEC,
+    );
+    if (!reuseTurn) {
+      const projectName = basename(thread.cwd) || "项目";
+      turn = {
+        id: `web-mcp-turn-${randomUUID()}`,
+        status: "completed",
+        mcpOpen: true,
+        mcpStats: { lists: 0, reads: 0, searches: 0, edits: 0, commands: 0 },
+        mcpTouchedFiles: [],
+        startedAt: nowSec,
+        updatedAt: nowSec,
+        completedAt: nowSec,
+        model: site.modelId,
+        effort: "",
+        items: [
+          {
+            id: randomUUID(),
+            type: "userMessage",
+            mcpPlaceholderPrompt: true,
+            content: [{ type: "text", text: `${site.label}协作（${projectName}）` }],
+          },
+        ],
+      };
+      thread.turns.push(turn);
+    }
+
+    const stats = turn.mcpStats || (turn.mcpStats = { lists: 0, reads: 0, searches: 0, edits: 0, commands: 0 });
+    const shortTool = String(toolName || "").replace(/^remodeck_/, "");
+    if (shortTool.includes("edit")) stats.edits += 1;
+    else if (shortTool.includes("command")) stats.commands += 1;
+    else if (shortTool.includes("read_file")) stats.reads += 1;
+    else if (shortTool.includes("search_code")) stats.searches += 1;
+    else if (shortTool.includes("list_files")) stats.lists += 1;
+
+    const existingFiles = Array.isArray(turn.mcpTouchedFiles) ? turn.mcpTouchedFiles : [];
+    for (const rawFile of touchedFiles) {
+      const norm = normalizeWorkspaceRelRef(thread.cwd, rawFile);
+      if (!norm) continue;
+      const idx = existingFiles.indexOf(norm.relPath);
+      if (idx >= 0) {
+        if (prioritizeFiles && idx > 0) {
+          existingFiles.splice(idx, 1);
+          existingFiles.unshift(norm.relPath);
+        }
+      } else if (prioritizeFiles) {
+        existingFiles.unshift(norm.relPath);
+      } else if (existingFiles.length < 24) {
+        existingFiles.push(norm.relPath);
+      }
+    }
+    turn.mcpTouchedFiles = existingFiles.slice(0, 24);
+
+    const safeArgs = JSON.parse(redactDynamicSecretsText(JSON.stringify(toolArgs || {}), { redactPasswords: true }));
+    const safeResult = middleTruncate(
+      redactDynamicSecretsText(String(resultSummary || ""), { redactPasswords: false }),
+      3200,
+    );
+    const toolItem = {
+      id: `mcptool-${randomUUID().slice(0, 8)}`,
+      type: "mcpToolCall",
+      server: "remodeck-mcp",
+      tool: shortTool || toolName,
+      arguments: safeArgs,
+      status: isError ? "failed" : "completed",
+      result: { content: [{ type: "text", text: safeResult }] },
+    };
+
+    const autoSummaryIdx = turn.items.findIndex((it) => it?.type === "agentMessage" && it.mcpAutoSummary);
+    const existingToolCount = turn.items.filter((it) => it?.type === "mcpToolCall").length;
+    if (existingToolCount < MCP_COLLAB_MAX_TOOL_ITEMS) {
+      if (autoSummaryIdx >= 0) {
+        turn.items.splice(autoSummaryIdx, 0, toolItem);
+      } else {
+        turn.items.push(toolItem);
+      }
+    }
+
+    const autoText = buildAutoCollabSummaryMarkdown(site.label, turn, thread.cwd);
+    let autoItem = turn.items.find((it) => it?.type === "agentMessage" && it.mcpAutoSummary);
+    if (autoItem) {
+      autoItem.text = autoText;
+      autoItem.completedAt = nowSec;
+    } else {
+      autoItem = {
+        id: `${turn.id}:agent:auto`,
+        type: "agentMessage",
+        mcpAutoSummary: true,
+        text: autoText,
+        createdAt: turn.startedAt,
+        completedAt: nowSec,
+      };
+      turn.items.push(autoItem);
+    }
+
+    turn.status = "completed";
+    turn.updatedAt = nowSec;
+    turn.completedAt = nowSec;
+    thread.updatedAt = nowSec;
+    thread.preview = cleanPreviewText(autoText, 120);
+    await this.#save();
+
+    if (created) {
+      this.#emit("thread_list_changed", site.id, thread.rawId, {});
+    }
+    this.#emit("item_completed", site.id, thread.rawId, { turnId: turn.id, item: toolItem });
+    this.#emit("turn_completed", site.id, thread.rawId, {
+      turnId: turn.id,
+      status: "completed",
+      lastAgentMessage: autoText,
+      mcpAutoStep: true,
+      error: null,
+    });
+    return {
+      threadId: formatCompositeThreadId(this.id, site.id, thread.rawId),
+      turnId: turn.id,
+    };
+  }
+
+  recordMcpCollaborationSummary(payload = {}) {
+    const run = this.#collabQueue.catch(() => {}).then(() => this.#recordMcpCollaborationSummaryInner(payload));
+    this.#collabQueue = run.catch(() => {});
+    return run;
+  }
+
+  async #recordMcpCollaborationSummaryInner({
+    profileId = "",
+    cwd = "",
+    clientKey = "oauth",
+    clientName = "Gemini 网页版",
+    sessionKey = "",
+    newThread = false,
+    title = "",
+    userPrompt = "",
+    summary = "",
+    files = [],
+  } = {}) {
+    if (!cwd) throw Object.assign(new Error("缺少项目目录 cwd"), { status: 400 });
+    const cleanTitle = cleanPreviewText(redactDynamicSecretsText(String(title || "").trim(), { redactPasswords: false }), 88);
+    const cleanSummary = redactDynamicSecretsText(String(summary || "").trim(), { redactPasswords: false });
+    if (!cleanTitle && !cleanSummary) {
+      throw Object.assign(new Error("请至少提供总结标题 title 或内容 summary"), { status: 400 });
+    }
+
+    await this.#load();
+    const resolvedProfileId = resolveCollabProfileId(clientName, profileId);
+    const site = this.#site(resolvedProfileId);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const collabKey = String(sessionKey || clientKey || "oauth").trim();
+    const { thread, created } = this.#findOrCreateCollabThread({
+      site,
+      cwd,
+      collabKey,
+      nowSec,
+      forceNew: Boolean(newThread),
+      initialTitle: cleanTitle,
+    });
+
+    let turn = !newThread ? thread.turns.at(-1) : null;
+    const reuseOpenTurn = Boolean(turn && turn.mcpOpen === true);
+    const cleanPrompt = redactDynamicSecretsText(String(userPrompt || "").trim(), { redactPasswords: false });
+    const promptDisplay = cleanPrompt || cleanTitle || `${site.label}协作总结`;
+
+    if (!reuseOpenTurn) {
+      turn = {
+        id: `web-mcp-turn-${randomUUID()}`,
+        status: "completed",
+        mcpOpen: false,
+        mcpTouchedFiles: [],
+        startedAt: nowSec,
+        updatedAt: nowSec,
+        completedAt: nowSec,
+        model: site.modelId,
+        effort: "",
+        items: [
+          {
+            id: randomUUID(),
+            type: "userMessage",
+            content: [{ type: "text", text: promptDisplay }],
+          },
+        ],
+      };
+      thread.turns.push(turn);
+    } else {
+      const userMsg = turn.items.find((it) => it?.type === "userMessage");
+      if (userMsg && (userMsg.mcpPlaceholderPrompt || cleanPrompt || cleanTitle)) {
+        userMsg.content = [{ type: "text", text: promptDisplay }];
+        delete userMsg.mcpPlaceholderPrompt;
+      }
+      turn.mcpOpen = false;
+    }
+
+    // Collect explicit files + touched files from this turn, deduplicated by relative path
+    const mergedRefs = [];
+    const seenRel = new Set();
+    const rawCandidates = [
+      ...(Array.isArray(files) ? files : []),
+      ...(Array.isArray(turn.mcpTouchedFiles) ? turn.mcpTouchedFiles.slice(0, 8) : []),
+    ];
+    for (const ref of rawCandidates) {
+      const norm = normalizeWorkspaceRelRef(thread.cwd, ref);
+      if (!norm || seenRel.has(norm.relPath)) continue;
+      seenRel.add(norm.relPath);
+      mergedRefs.push(norm);
+    }
+
+    const unlinkedEntries = mergedRefs.filter((entry) => !cleanSummary.includes(`](${entry.relPath}`) && !cleanSummary.includes(`](${entry.relWithAnchor}`));
+    let finalMarkdown = cleanSummary || cleanTitle;
+    if (unlinkedEntries.length > 0) {
+      const bullets = unlinkedEntries.slice(0, 16).map((entry) => `- ${formatClickableFileLink(entry)}`);
+      finalMarkdown = `${finalMarkdown}\n\n**关联文件（点击直接预览）**：\n${bullets.join("\n")}`;
+    }
+
+    const autoIdx = turn.items.findIndex((it) => it?.type === "agentMessage" && it.mcpAutoSummary);
+    const finalItem = {
+      id: `${turn.id}:agent:summary`,
+      type: "agentMessage",
+      text: finalMarkdown,
+      createdAt: turn.startedAt || nowSec,
+      completedAt: nowSec,
+    };
+    if (autoIdx >= 0) {
+      turn.items.splice(autoIdx, 1, finalItem);
+    } else {
+      turn.items.push(finalItem);
+    }
+
+    turn.status = "completed";
+    turn.updatedAt = nowSec;
+    turn.completedAt = nowSec;
+    thread.updatedAt = nowSec;
+    thread.preview = cleanPreviewText(cleanSummary || cleanTitle, 120);
+
+    let titleChanged = false;
+    if (cleanTitle && (thread.mcpDefaultTitle || thread.turns.length === 1)) {
+      thread.name = cleanTitle;
+      thread.firstUserText = promptDisplay;
+      thread.mcpDefaultTitle = false;
+      titleChanged = true;
+    }
+
+    await this.#save();
+
+    const compositeThreadId = formatCompositeThreadId(this.id, site.id, thread.rawId);
+    if (created) {
+      this.#emit("thread_list_changed", site.id, thread.rawId, {});
+    }
+    if (titleChanged) {
+      this.#emit("thread_updated", site.id, thread.rawId, { title: thread.name });
+    }
+    this.#emit("item_completed", site.id, thread.rawId, { turnId: turn.id, item: finalItem });
+    this.#emit("turn_completed", site.id, thread.rawId, {
+      turnId: turn.id,
+      status: "completed",
+      lastAgentMessage: finalMarkdown,
+      error: null,
+    });
+    this.#emit("thread_list_changed", site.id, thread.rawId, {});
+
+    return {
+      ok: true,
+      threadId: compositeThreadId,
+      turnId: turn.id,
+      title: thread.name,
+      linkedFiles: mergedRefs.map((e) => e.relWithAnchor),
+    };
   }
 
   async readThread(profileId, rawId) {

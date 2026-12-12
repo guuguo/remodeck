@@ -1775,6 +1775,11 @@ export class ProviderHub {
   }
 
   #handleProviderEvent(evt) {
+    if (evt?.type === "thread_list_changed") {
+      this.#broadcast("thread_list_changed", evt);
+      return;
+    }
+
     if (evt?.type === "ask_question_cleared") {
       if (evt.threadId) this.#clearFollowUpUserInputRequestsForThread(evt.threadId);
       return;
@@ -1942,13 +1947,15 @@ export class ProviderHub {
       } else if (normalizedStatus === "completed" || normalizedStatus === "interrupted") {
         this.#threadLastErrors.delete(threadId);
       }
-      void this.#onTurnCompleted(threadId, {
-        turnId: evt.turnId || "",
-        status: normalizedStatus,
-        lastAgentMessage: lastMsg,
-        interrupted: normalizedStatus === "interrupted",
-        error: fatalError,
-      });
+      if (!evt.mcpAutoStep) {
+        void this.#onTurnCompleted(threadId, {
+          turnId: evt.turnId || "",
+          status: normalizedStatus,
+          lastAgentMessage: lastMsg,
+          interrupted: normalizedStatus === "interrupted",
+          error: fatalError,
+        });
+      }
       if (recoverableErr) {
         evt = {
           ...evt,
@@ -3637,6 +3644,18 @@ export class ProviderHub {
       allowEmpty: true,
       allowDirectory: true,
     });
+  }
+
+  async recordMcpCollaborationActivity(payload = {}) {
+    const webProvider = this.#providers.get("web");
+    if (typeof webProvider?.recordMcpCollaborationActivity !== "function") return null;
+    return webProvider.recordMcpCollaborationActivity(payload);
+  }
+
+  async recordMcpCollaborationSummary(payload = {}) {
+    const webProvider = this.#providers.get("web");
+    if (typeof webProvider?.recordMcpCollaborationSummary !== "function") return null;
+    return webProvider.recordMcpCollaborationSummary(payload);
   }
 
   /**

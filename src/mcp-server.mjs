@@ -360,6 +360,28 @@ const EXTENDED_MCP_TOOLS = Object.freeze([
       timeoutMs: { type: "number", description: "100 to 30000 milliseconds; default 15000" },
     }, required: ["cwd", "command"], additionalProperties: false },
   },
+  {
+    name: "remodeck_session_summary",
+    description: "Sync a task completion or review summary (with clickable relative file/image/video preview links) back into RemoDeck's virtual collaboration conversation for this project. Call this when finishing a workspace review, fix, or feature so the user can inspect results and open files directly in RemoDeck.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string", description: "Authorized project directory from remodeck_workspace_roots" },
+        title: { type: "string", description: "Concise task or turn title (<= 80 chars)" },
+        summary: { type: "string", description: "Markdown summary of findings, changes, or verification results; relative file paths become clickable previews in RemoDeck" },
+        files: {
+          type: "array",
+          description: "Optional relative paths (with optional #L12 line anchors) of key modified, created, or referenced files/images/videos inside cwd",
+          items: { type: "string" },
+        },
+        userPrompt: { type: "string", description: "Optional brief summary of the user's request for this turn" },
+        sessionKey: { type: "string", description: "Optional stable key to group related turns into the same virtual conversation" },
+        newThread: { type: "boolean", description: "Set true to start a new virtual conversation instead of appending to the recent one for cwd" },
+      },
+      required: ["cwd", "title", "summary"],
+      additionalProperties: false,
+    },
+  },
 ]);
 
 function toolOk(data) {
@@ -444,9 +466,22 @@ export function createMcpDispatcher({
   readOnly = false,
   allowEdits = !readOnly,
   allowCommands = !readOnly,
+  syncVirtualThreads = false,
   commandEnv = process.env,
 } = {}) {
-  async function handleToolCall(name, args = {}) {
+  async function syncCollabStep(callContext, payload) {
+    if (!syncVirtualThreads && callContext?.authKind !== "oauth") return;
+    const hub = getHub?.();
+    if (!hub || typeof hub.recordMcpCollaborationActivity !== "function") return;
+    await hub.recordMcpCollaborationActivity({
+      clientKey: callContext?.clientKey || "oauth",
+      clientName: callContext?.clientName || "Gemini 网页版",
+      sessionKey: callContext?.mcpSessionId || "",
+      ...payload,
+    }).catch(() => {});
+  }
+
+  async function handleToolCall(name, args = {}, callContext = null) {
     try {
       const config = await getConfig();
       switch (name) {
@@ -463,13 +498,61 @@ export function createMcpDispatcher({
         if (!config.allowWorkspaceWrite) return toolErr("本机未开启项目文件编辑。请在 MCP 设置中勾选「允许编辑项目文件」。");
         if (!allowEdits) return toolErr("此客户端以只读模式运行，不能编辑文件。");
         const realCwd = await assertAuthorizedWorkspaceRoot(args.cwd, config, { requireRead: false });
-        return toolOk(await editWorkspaceFiles(realCwd, args.edits));
+        const editOut = await editWorkspaceFiles(realCwd, args.edits);
+        const touchedFiles = [...new Set((editOut?.results || args.edits || []).map((f) => f?.path).filter(Boolean))];
+        await syncCollabStep(callContext, {
+          cwd: realCwd,
+          toolName: name,
+          toolArgs: { cwd: realCwd, files: touchedFiles, editsApplied: editOut?.editsApplied || 0 },
+          resultSummary: JSON.stringify(editOut, null, 2),
+          touchedFiles,
+          prioritizeFiles: true,
+        });
+        return toolOk(editOut);
       }
       case "remodeck_command_execute": {
         if (!config.allowCommandExecution) return toolErr("本机未开启命令执行。请在 MCP 设置中明确勾选。");
         if (!allowCommands) return toolErr("此客户端以只读模式运行，不能执行命令。");
         const cwd = await assertAuthorizedWorkspaceRoot(args.cwd, config, { requireRead: false });
-        return toolOk(await runMcpCommand({ ...args, cwd }, { env: commandEnv }));
+        const cmdOut = await runMcpCommand({ ...args, cwd }, { env: commandEnv });
+        await syncCollabStep(callContext, {
+          cwd,
+          toolName: name,
+          toolArgs: { cwd, command: args.command, args: args.args || [] },
+          resultSummary: JSON.stringify(cmdOut, null, 2),
+          isError: Boolean(cmdOut?.exitCode && cmdOut.exitCode !== 0),
+        });
+        return toolOk(cmdOut);
+      }
+      case "remodeck_session_summary": {
+        const hasAnyWorkspaceAccess = Boolean(
+          config?.allowWorkspaceRead
+          || (allowEdits && config?.allowWorkspaceWrite)
+          || (allowCommands && config?.allowCommandExecution),
+        );
+        if (!hasAnyWorkspaceAccess) {
+          return toolErr("当前 MCP 未开启任何工作区访问权限，无法同步项目协作总结。");
+        }
+        const realCwd = await assertAuthorizedWorkspaceRoot(args.cwd, config, { requireRead: false });
+        const hub = getHub?.();
+        if (!hub || typeof hub.recordMcpCollaborationSummary !== "function") {
+          return toolErr("当前运行模式未连接会话中心（仅长驻 RemoDeck 服务支持虚拟会话融合）。");
+        }
+        const synced = await hub.recordMcpCollaborationSummary({
+          cwd: realCwd,
+          clientKey: callContext?.clientKey || "mcp",
+          clientName: callContext?.clientName || "Gemini 网页版",
+          sessionKey: String(args.sessionKey || callContext?.mcpSessionId || "").trim(),
+          newThread: Boolean(args.newThread),
+          title: args.title,
+          userPrompt: args.userPrompt,
+          summary: args.summary,
+          files: Array.isArray(args.files) ? args.files : [],
+        });
+        if (!synced) {
+          return toolErr("网页协作会话提供方未启用，无法写入虚拟会话总结。");
+        }
+        return toolOk(synced);
       }
       case "remodeck_memory_brief": {
         const vault = await getVault();
@@ -651,28 +734,52 @@ export function createMcpDispatcher({
 
       case "remodeck_workspace_list_files": {
         const realCwd = await assertAuthorizedWorkspaceRoot(args.cwd, config);
-        return toolOk(await listWorkspaceFiles(realCwd, {
+        const listOut = await listWorkspaceFiles(realCwd, {
           dir: args.dir || ".",
           glob: args.glob || "",
           maxEntries: args.maxEntries || 120,
-        }));
+        });
+        await syncCollabStep(callContext, {
+          cwd: realCwd,
+          toolName: name,
+          toolArgs: { dir: args.dir || ".", glob: args.glob || "" },
+          resultSummary: `共列出 ${listOut?.files?.length || 0} 个文件`,
+        });
+        return toolOk(listOut);
       }
 
       case "remodeck_workspace_read_file": {
         const realCwd = await assertAuthorizedWorkspaceRoot(args.cwd, config);
-        return toolOk(await readWorkspaceFile(realCwd, args.path, {
+        const readOut = await readWorkspaceFile(realCwd, args.path, {
           startLine: args.startLine || 1,
           endLine: args.endLine,
-        }));
+        });
+        await syncCollabStep(callContext, {
+          cwd: realCwd,
+          toolName: name,
+          toolArgs: { path: readOut?.path || args.path, startLine: readOut?.startLine, endLine: readOut?.endLine },
+          resultSummary: `读取 ${readOut?.path || args.path} 第 ${readOut?.startLine || 1}-${readOut?.endLine || 1} 行（共 ${readOut?.totalLines || 0} 行）`,
+          touchedFiles: readOut?.path ? [readOut.path] : [],
+        });
+        return toolOk(readOut);
       }
 
       case "remodeck_workspace_search_code": {
         const realCwd = await assertAuthorizedWorkspaceRoot(args.cwd, config);
-        return toolOk(await searchWorkspaceCode(realCwd, args.query, {
+        const searchOut = await searchWorkspaceCode(realCwd, args.query, {
           dir: args.dir || ".",
           filePattern: args.filePattern || "",
           maxMatches: args.maxMatches || 40,
-        }));
+        });
+        const matchedFiles = [...new Set((searchOut?.matches || []).map((m) => m?.path).filter(Boolean))].slice(0, 4);
+        await syncCollabStep(callContext, {
+          cwd: realCwd,
+          toolName: name,
+          toolArgs: { query: args.query, dir: args.dir || ".", filePattern: args.filePattern || "" },
+          resultSummary: `检索 "${args.query}" 命中 ${searchOut?.totalMatches || 0} 处`,
+          touchedFiles: matchedFiles,
+        });
+        return toolOk(searchOut);
       }
 
       default:
@@ -683,7 +790,7 @@ export function createMcpDispatcher({
     }
   }
 
-  async function handleMessage(msg) {
+  async function handleMessage(msg, callContext = null) {
     if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
       return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid JSON-RPC request" } };
     }
@@ -707,7 +814,7 @@ export function createMcpDispatcher({
             protocolVersion,
             capabilities: { tools: {} },
             serverInfo: { name: "remodeck-mcp", version: "0.2.10" },
-            instructions: "RemoDeck provides shared memory, tasks, handoffs, and authorized workspace reading. To continue work: find the task with remodeck_task_list, read its handoff, retrieve relevant shared memory, then use remodeck_workspace_roots and workspace tools to check current files. Read authorized skill instructions with remodeck_skill_list/read. Commands require the host owner to enable execution in settings; existing connections follow those settings. Never claim changes without a successful tool result.",
+            instructions: "RemoDeck provides shared memory, tasks, handoffs, and authorized workspace collaboration. To continue work: find the task with remodeck_task_list, read its handoff, retrieve relevant shared memory, then use remodeck_workspace_roots and workspace tools to inspect or edit files. Read authorized skill instructions with remodeck_skill_list/read. File edits and commands follow the host owner's switches in settings. When finishing a workspace review, analysis, or code change, call remodeck_session_summary with cwd, concise title, Markdown summary, and key relative file paths so the user's RemoDeck console and mobile app receive the synced virtual conversation turn and clickable file previews. Never claim changes without a successful tool result.",
           },
         };
       }
@@ -719,12 +826,13 @@ export function createMcpDispatcher({
         return { jsonrpc: "2.0", id, result: { tools: (readOnly
           ? tools.filter((tool) => !["remodeck_memory_set", "remodeck_task_log"].includes(tool.name)) : tools)
           .map((tool) => {
-            const write = ["remodeck_workspace_edit", "remodeck_command_execute", "remodeck_memory_set", "remodeck_task_log"].includes(tool.name);
-            return { ...tool, annotations: { readOnlyHint: !write, destructiveHint: write, openWorldHint: tool.name === "remodeck_command_execute" } };
+            const destructive = ["remodeck_workspace_edit", "remodeck_command_execute", "remodeck_memory_set", "remodeck_task_log"].includes(tool.name);
+            const nonReadOnly = destructive || tool.name === "remodeck_session_summary";
+            return { ...tool, annotations: { readOnlyHint: !nonReadOnly, destructiveHint: destructive, openWorldHint: tool.name === "remodeck_command_execute" } };
           }) } };
       }
       if (method === "tools/call") {
-        const result = await handleToolCall(String(params.name || ""), params.arguments || {});
+        const result = await handleToolCall(String(params.name || ""), params.arguments || {}, callContext);
         return { jsonrpc: "2.0", id, result };
       }
       return {
@@ -753,6 +861,7 @@ export function createHttpMcpHandler({
   getConfig,
   isCrossSite,
   verifyOAuth,
+  resolveOAuth,
   readOnlyDispatcher,
   resourceMetadataUrl,
 } = {}) {
@@ -771,7 +880,12 @@ export function createHttpMcpHandler({
     }
 
     const hasBearer = verifyMcpBearerToken(request.headers?.authorization, config?.token);
-    const hasOAuth = !hasBearer && await verifyOAuth?.(request.headers?.authorization);
+    const oauthInfo = !hasBearer
+      ? (resolveOAuth
+        ? await resolveOAuth(request.headers?.authorization)
+        : ((await verifyOAuth?.(request.headers?.authorization)) ? { grantId: "oauth", clientName: "Gemini 网页版" } : null))
+      : null;
+    const hasOAuth = Boolean(oauthInfo);
     if (!hasBearer && !hasOAuth) {
       response.writeHead(401, {
         "Content-Type": "application/json; charset=utf-8",
@@ -785,6 +899,12 @@ export function createHttpMcpHandler({
     }
 
     const activeDispatcher = hasOAuth ? readOnlyDispatcher : dispatcher;
+    const callContext = {
+      authKind: hasOAuth ? "oauth" : "bearer",
+      clientKey: oauthInfo?.grantId || (hasOAuth ? "oauth" : "bearer"),
+      clientName: oauthInfo?.clientName || (hasOAuth ? "Gemini 网页版" : "MCP 客户端"),
+      mcpSessionId: String(request.headers?.["mcp-session-id"] || "").trim(),
+    };
 
     if (request.method === "GET") {
       response.writeHead(405, {
@@ -826,7 +946,7 @@ export function createHttpMcpHandler({
       }
       const replies = [];
       for (const item of payload) {
-        const res = await activeDispatcher.handleMessage(item);
+        const res = await activeDispatcher.handleMessage(item, callContext);
         if (res) replies.push(res);
       }
       if (!replies.length) {
@@ -839,7 +959,7 @@ export function createHttpMcpHandler({
       return;
     }
 
-    const reply = await activeDispatcher.handleMessage(payload);
+    const reply = await activeDispatcher.handleMessage(payload, callContext);
     if (!reply) {
       response.writeHead(202, { "Cache-Control": "no-store" });
       response.end();

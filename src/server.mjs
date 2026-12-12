@@ -549,7 +549,7 @@ export async function createAgentControlServer({
   });
   const mcpReadOnlyDispatcher = createMcpDispatcher({
     dataDir, getVault: getMcpVault, getTaskStore: async () => taskStore,
-    getHub: () => hub, getConfig: getMcpConfig, readOnly: true, allowEdits: true, allowCommands: true, commandEnv: env,
+    getHub: () => hub, getConfig: getMcpConfig, readOnly: true, allowEdits: true, allowCommands: true, syncVirtualThreads: true, commandEnv: env,
   });
   const mcpOAuth = createMcpOAuth({ dataDir, getConfig: getMcpConfig, readRawBody });
 
@@ -1051,6 +1051,7 @@ export async function createAgentControlServer({
           getConfig: getMcpConfig,
           isCrossSite: (req) => isCrossSiteBrowserRequest(req, { isViaRelay: viaRelay }),
           verifyOAuth: (header) => mcpOAuth.verifyAuthorization(header, `${mcpBaseUrl}/mcp`),
+          resolveOAuth: (header) => mcpOAuth.resolveAuthorization(header, `${mcpBaseUrl}/mcp`),
           readOnlyDispatcher: mcpReadOnlyDispatcher,
           resourceMetadataUrl: `${mcpBaseUrl}/.well-known/oauth-protected-resource/mcp`,
         });

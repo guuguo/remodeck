@@ -8,7 +8,7 @@ Summary: Adds Web AI browser bridge, thin MCP server, Computer Use Cua Driver se
 
 ### Added
 
-- **MCP projects, skills, file-edit, and command permissions**: Select existing projects, search or select all skills, and control atomic workspace file editing (`remodeck_workspace_edit`, blocking `.env`, `.git`, and credential files) separately from host command execution. Existing Gemini connections follow both switches dynamically; both are disabled by default.
+- **MCP virtual conversation fusion, atomic file-edit, and command permissions**: Gemini Web MCP operations now automatically materialize a live virtual collaboration conversation under the target project and sync end-of-task Markdown summaries with clickable file, SVG, and video previews on desktop and mobile; you can also select projects and skills and toggle atomic workspace file editing (blocking `.env`, `.git`, and credential files) independently from host command execution.
 - **Recent tasks and compact sidebar**: Find conversations across projects by recent activity or completion, with project capsules, directly in the sidebar or list view. Agent filters are in the display menu, and the search field stays visible in the project toolbar.
 - **Web AI Bridge**: Connect signed-in Gemini, AI Studio, and ChatGPT web tabs via the Chrome extension or userscript and manage web chats directly from the console.
 - **Thin MCP Server & Structured Handoff**: Added a lightweight read-only MCP server, structured cross-agent handoff, and built-in terminal presets for custom ACP CLIs. Gemini web can connect through the fixed relay using OAuth PKCE for read-only memory, task, and authorized project file access with token refresh.

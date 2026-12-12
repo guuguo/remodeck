@@ -139,7 +139,7 @@ test("Existing relay OAuth grants gain and lose command access through host sett
     return (await response.json()).result;
   }
   const legacyTools = (await rpc("/mcp", legacy.access_token, "tools/list")).tools;
-  assert.equal(legacyTools.length, 14);
+  assert.equal(legacyTools.length, 15);
   assert.equal(legacyTools.find((tool) => tool.name === "remodeck_workspace_edit").annotations.destructiveHint, true);
   assert.equal(legacyTools.find((tool) => tool.name === "remodeck_workspace_edit").annotations.openWorldHint, false);
   assert.equal(legacyTools.find((tool) => tool.name === "remodeck_command_execute").annotations.destructiveHint, true);
@@ -187,6 +187,55 @@ test("Existing relay OAuth grants gain and lose command access through host sett
   await post(local("/api/mcp/config"), { allowCommandExecution: false });
   assert.equal((await call(legacy.access_token, "remodeck_command_execute", command)).isError, true);
   assert.equal((await fetch(`${base}/api/mcp/config`, { headers: { Authorization: `Bearer ${legacy.access_token}` } })).status, 401);
+
+  // Verify OAuth workspace operations automatically fused into a virtual conversation under f.workspace
+  const threadsBeforeSummary = await (await fetch(local("/api/threads"))).json();
+  const autoCollabThread = (threadsBeforeSummary.threads || []).find((th) => th.provider === "web" && th.source === "mcp-collab");
+  assert.ok(autoCollabThread, "MCP OAuth operations should automatically materialize a virtual collaboration thread");
+  const autoDetail = await (await fetch(local(`/api/thread?id=${encodeURIComponent(autoCollabThread.id)}`))).json();
+  assert.equal(autoDetail.thread.turns.length, 1);
+  assert.ok(autoDetail.thread.turns[0].items.some((it) => it.type === "mcpToolCall" && it.tool === "workspace_edit"));
+  assert.match(autoDetail.thread.turns[0].items.at(-1).text, /src\/feature\.mjs/);
+
+  // Posting remodeck_session_summary seals Turn 1 with custom title, Markdown summary, and clickable file previews
+  const sumRes = JSON.parse((await call(legacy.access_token, "remodeck_session_summary", {
+    cwd: f.workspace,
+    title: "完成特性模块开发与测试",
+    userPrompt: "请新建 feature.mjs 并执行校验脚本",
+    summary: "已完成开发并通过校验，核心代码见 [src/feature.mjs](src/feature.mjs#L2)。",
+    files: ["src/feature.mjs", "result.txt"],
+  })).content[0].text);
+  assert.equal(sumRes.ok, true);
+  assert.equal(sumRes.threadId, autoCollabThread.id);
+  assert.equal(sumRes.title, "完成特性模块开发与测试");
+
+  const afterSumDetail = await (await fetch(local(`/api/thread?id=${encodeURIComponent(autoCollabThread.id)}`))).json();
+  assert.equal(afterSumDetail.thread.title, "完成特性模块开发与测试");
+  assert.equal(afterSumDetail.thread.turns.length, 1);
+  const turn1 = afterSumDetail.thread.turns[0];
+  assert.equal(turn1.items[0].content[0].text, "请新建 feature.mjs 并执行校验脚本");
+  assert.match(turn1.items.at(-1).text, /\[src\/feature\.mjs\]\(src\/feature\.mjs#L2\)/);
+  assert.match(turn1.items.at(-1).text, /\[result\.txt\]\(result\.txt\)/);
+
+  // Clicking a file link inside that virtual conversation resolves via /api/thread/file seamlessly
+  const filePreviewRes = await fetch(local(`/api/thread/file?${new URLSearchParams({ threadId: autoCollabThread.id, path: "src/feature.mjs#L2" })}`));
+  assert.equal(filePreviewRes.status, 200);
+  const filePreviewMeta = await filePreviewRes.json();
+  assert.match(filePreviewMeta.content, /export const b = 20;/);
+  assert.equal(filePreviewMeta.startLine, 2);
+
+  // Follow-up activity + summary appends Turn 2 into the same virtual conversation
+  await call(legacy.access_token, "remodeck_workspace_read_file", { cwd: f.workspace, path: "src/feature.mjs", startLine: 1, endLine: 5 });
+  const sumRes2 = JSON.parse((await call(legacy.access_token, "remodeck_session_summary", {
+    cwd: f.workspace,
+    title: "复查 feature.mjs 导出常量",
+    summary: "已复查 `src/feature.mjs`，无需额外改动。",
+    files: ["src/feature.mjs"],
+  })).content[0].text);
+  assert.equal(sumRes2.threadId, autoCollabThread.id);
+  const turn2Detail = await (await fetch(local(`/api/thread?id=${encodeURIComponent(autoCollabThread.id)}`))).json();
+  assert.equal(turn2Detail.thread.turns.length, 2);
+  assert.equal(turn2Detail.thread.title, "完成特性模块开发与测试");
 });
 
 test("Permission UI escapes skill metadata and batch selection preserves independent projects and manual roots", () => {

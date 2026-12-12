@@ -113,7 +113,11 @@ test("Gemini-style OAuth PKCE over the real relay preserves cookie isolation and
   }
   assert.equal((await rpc("initialize", { protocolVersion: "2025-11-25" })).protocolVersion, "2025-11-25");
   const listedTools = (await rpc("tools/list")).tools;
-  assert.ok(listedTools.filter((tool) => !["remodeck_command_execute", "remodeck_workspace_edit"].includes(tool.name)).every((tool) => tool.annotations.readOnlyHint === true));
+  assert.ok(listedTools.filter((tool) => !["remodeck_command_execute", "remodeck_workspace_edit", "remodeck_session_summary"].includes(tool.name)).every((tool) => tool.annotations.readOnlyHint === true));
+  const summaryTool = listedTools.find((tool) => tool.name === "remodeck_session_summary");
+  assert.equal(summaryTool.annotations.readOnlyHint, false);
+  assert.equal(summaryTool.annotations.destructiveHint, false);
+  assert.equal(summaryTool.annotations.openWorldHint, false);
   const editTool = listedTools.find((tool) => tool.name === "remodeck_workspace_edit");
   assert.equal(editTool.annotations.readOnlyHint, false);
   assert.equal(editTool.annotations.destructiveHint, true);

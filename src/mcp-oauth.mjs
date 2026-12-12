@@ -67,22 +67,33 @@ export function createMcpOAuth({ dataDir, getConfig, readRawBody }) {
     const signature = createHmac("sha256", config.token).update(payload).digest("base64url");
     return { access_token: `rdmcp_oauth.${payload}.${signature}`, token_type: "Bearer", expires_in: 3600, scope: SCOPE };
   }
-  async function verifyAuthorization(header, resource) {
+  async function resolveAuthorization(header, resource) {
     const token = String(header || "").match(/^Bearer\s+(rdmcp_oauth\.[\w-]+\.[\w-]+)$/i)?.[1];
-    if (!token) return false;
+    if (!token) return null;
     const config = await getConfig();
-    if (!config.enabled) return false;
+    if (!config.enabled) return null;
     const [, payload, signature] = token.split(".");
     const actual = Buffer.from(signature);
     const expected = Buffer.from(createHmac("sha256", config.token).update(payload).digest("base64url"));
-    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return false;
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
     try {
       const claims = JSON.parse(Buffer.from(payload, "base64url"));
-      const grant = (await load()).grants[claims.grantId];
-      return Boolean(grant && grant.clientId === claims.clientId && grant.key === hash(config.token)
+      const db = await load();
+      const grant = db.grants[claims.grantId];
+      const ok = Boolean(grant && grant.clientId === claims.clientId && grant.key === hash(config.token)
         && grant.expires > Date.now() && claims.exp > Date.now() / 1000
         && claims.resource === resource && grant.resource === resource);
-    } catch { return false; }
+      if (!ok) return null;
+      const client = db.clients?.[grant.clientId];
+      return {
+        grantId: claims.grantId,
+        clientId: grant.clientId,
+        clientName: String(client?.client_name || "").trim() || "Gemini 网页版",
+      };
+    } catch { return null; }
+  }
+  async function verifyAuthorization(header, resource) {
+    return Boolean(await resolveAuthorization(header, resource));
   }
   async function handle(req, res, { pathname, baseUrl, ownerAuthorized, crossSite }) {
     const base = baseUrl.replace(/\/+$/, "");
@@ -191,5 +202,5 @@ export function createMcpOAuth({ dataDir, getConfig, readRawBody }) {
     }
     return true;
   }
-  return { handle, verifyAuthorization };
+  return { handle, verifyAuthorization, resolveAuthorization };
 }
