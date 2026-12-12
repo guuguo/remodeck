@@ -1,6 +1,6 @@
-import { renderUnifiedAccountRows } from "./unified-accounts.js?v=20261211sidebard";
-import { accountTypeLabel, credentialSourceLabel, MISSING_KEY_HINT } from "./account-setup.js?v=20261211sidebard";
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebard";
+import { renderUnifiedAccountRows } from "./unified-accounts.js?v=20261212a";
+import { accountTypeLabel, credentialSourceLabel, MISSING_KEY_HINT } from "./account-setup.js?v=20261212a";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261212a";
 
 export const PROVIDER_META = Object.freeze({
   all: { id: "all", label: "全部", short: "全部" },

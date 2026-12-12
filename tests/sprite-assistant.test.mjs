@@ -537,9 +537,9 @@ test("「我的工单」列出每张工单停在哪，可打开工位和改验�
 test("小精灵全屏助手与豆包电话界面渲染安全且包含核心控制", () => {
   const mem = new Map();
   const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
-  assert.deepEqual(loadSpritePrefs(storage), { ttsEnabled: false, modelKey: "auto", phoneAutoExecute: true });
+  assert.deepEqual(loadSpritePrefs(storage), { ttsEnabled: false, modelKey: "auto", phoneAutoExecute: true, phoneProactiveSpeak: true });
   saveSpritePrefs({ modelKey: "codex:default:gpt-6.1-terra", phoneAutoExecute: false }, storage);
-  assert.deepEqual(loadSpritePrefs(storage), { ttsEnabled: false, modelKey: "codex:default:gpt-6.1-terra", phoneAutoExecute: false });
+  assert.deepEqual(loadSpritePrefs(storage), { ttsEnabled: false, modelKey: "codex:default:gpt-6.1-terra", phoneAutoExecute: false, phoneProactiveSpeak: true });
 
   const fsHtml = renderSpriteFullscreenHtml({
     modelOptions: [{ key: "auto", label: "自动优选模型" }, { key: "codex:default:gpt-6.1-terra", label: "Codex · GPT-6.1 Terra" }],

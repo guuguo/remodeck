@@ -1,4 +1,4 @@
-import { isRawToolEchoItem } from "./markdown.js?v=20261211sidebard";
+import { isRawToolEchoItem } from "./markdown.js?v=20261212a";
 
 export function stripMarkdownForSpeech(input = "", maxChars = 420) {
   let text = String(input || "");

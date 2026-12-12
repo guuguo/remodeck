@@ -5,7 +5,7 @@ import {
   providerDisplayName,
   providerShortBadge,
   sortProfilesByAvailability,
-} from "./instance-switcher.js?v=20261211sidebard";
+} from "./instance-switcher.js?v=20261212a";
 
 export const PROVIDER_TABS_PREF_KEY = "agentControl.hiddenProviderTabs.v1";
 const coreProviders = Object.keys(PROVIDER_META).filter((id) => id !== "all");

@@ -1,3 +1,4 @@
+import { BUILTIN_SKILLS, VISUAL_STAGE_SKILL_NAME, installSkill } from "../src/skill-sync.mjs";
 import { UsageAnalyticsStore } from "../src/usage-analytics.mjs";
 import { createAgentControlServer } from "../src/server.mjs";
 import { renderMarkdown } from "../public/markdown.js";
@@ -728,4 +729,84 @@ test("Server HTTP /api/assistant/voice-turn flushes early tts_chunk without dupl
   const visualEvt = events[visualIdx];
   assert.match(visualEvt.visualMarkdown, /ac-view/);
   assert.match(visualEvt.visualMarkdown, /RemoDeck 本机实时数据大盘/);
+});
+
+test("Proactive speakerphone notices honor phoneProactiveSpeak toggle + earcon, and remodeck-visual-stage skill is registered", async () => {
+  assert.ok(BUILTIN_SKILLS.includes(VISUAL_STAGE_SKILL_NAME));
+  const tmpHome = await mkdtemp(join(os.tmpdir(), "ac-vis-skill-"));
+  try {
+    const res = await installSkill({ homeDir: tmpHome, skillName: VISUAL_STAGE_SKILL_NAME, clients: ["codex", "claude", "antigravity"] });
+    assert.equal(res.results.length, 3);
+    assert.ok(res.results.every((r) => r.action === "installed"));
+  } finally {
+    await rm(tmpHome, { recursive: true, force: true });
+  }
+
+  const earcons = [];
+  let ttsCalls = 0;
+  const mockAudioCtx = {
+    state: "running",
+    sampleRate: 48000,
+    destination: {},
+    resume: () => Promise.resolve(),
+    createMediaStreamSource: () => ({ connect: (t) => t, disconnect() {} }),
+    createBiquadFilter: () => ({ type: "", frequency: { value: 0 }, Q: { value: 0 }, connect: (t) => t, disconnect() {} }),
+    createScriptProcessor: () => ({ onaudioprocess: null, connect: (t) => t, disconnect() {} }),
+    createGain: () => ({ gain: { value: 1 }, connect: (t) => t, disconnect() {} }),
+    decodeAudioData: async () => ({ duration: 0.2 }),
+    createBufferSource: () => ({
+      buffer: null,
+      onended: null,
+      connect() {},
+      disconnect() {},
+      start() { setTimeout(() => this.onended?.(), 10); },
+      stop() {},
+    }),
+    close: () => Promise.resolve(),
+  };
+  const mockStream = {
+    getTracks: () => [{ readyState: "live", stop() {} }],
+    getAudioTracks: () => [{ label: "Mic", readyState: "live", stop() {} }],
+  };
+  const state = {
+    boardOpen: false,
+    boardViewMode: "folders",
+    scopedProjectCwd: "",
+    missionOverview: { domains: [] },
+    missionOverviewLoading: false,
+    threads: [],
+    tasks: [],
+    recentCompletedByThread: new Map(),
+    voice: { audioCtx: mockAudioCtx },
+    sprite: createInitialSpriteState(),
+  };
+  const controller = createSpriteController({
+    state,
+    getEl: () => null,
+    doc: { activeElement: null, hidden: false, getElementById: () => null, querySelectorAll: () => [] },
+    fetchImpl: async () => Response.json({ ok: true, options: [] }),
+    deps: {
+      mediaDevices: { getUserMedia: async () => mockStream },
+      AudioContextCtor: function MockCtx() { return mockAudioCtx; },
+      playVoiceEarcon: (kind) => earcons.push(kind),
+      fetchVoiceTtsAudio: async () => {
+        ttsCalls += 1;
+        return { arrayBuffer: new ArrayBuffer(16), mimeType: "audio/wav" };
+      },
+    },
+  });
+
+  await controller.enterSpritePhoneCall({ keepDeckView: true });
+  controller.handleAssistantNotice({ id: "n-1", kind: "completed", text: "短剧工坊巡检脚本已跑完" });
+  await new Promise((r) => setTimeout(r, 180));
+  assert.ok(earcons.includes("notice"), "主动播报开启时应先播放柔和提示音");
+  assert.equal(ttsCalls, 1, "外放待机时后台任务完成应主动开口播报");
+
+  await new Promise((r) => setTimeout(r, 40));
+  state.sprite.phoneProactiveSpeak = false;
+  controller.handleAssistantNotice({ id: "n-2", kind: "completed", text: "漫剧工坊分镜校验也已完成" });
+  await new Promise((r) => setTimeout(r, 180));
+  assert.equal(ttsCalls, 1, "切换为静默推卡后不应突然外放出声");
+  assert.match(state.sprite.messages.at(-1)?.text || "", /漫剧工坊分镜校验也已完成/, "静默模式下屏幕通知卡仍正常推送");
+  await controller.hangupSpritePhoneCall();
 });

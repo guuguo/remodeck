@@ -1,7 +1,7 @@
-import { iconSvg } from "./icons.js?v=20261211sidebard";
-import { apiUrl, apiPost, isDemoMode } from "./api-client.js?v=20261211sidebard";
-import { t } from "./i18n.js?v=20261211sidebard";
-import { extractVisualEntriesFromState, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261211sidebard";
+import { iconSvg } from "./icons.js?v=20261212a";
+import { apiUrl, apiPost, isDemoMode } from "./api-client.js?v=20261212a";
+import { t } from "./i18n.js?v=20261212a";
+import { extractVisualEntriesFromState, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261212a";
 
 export const SPRITE_PREFS_STORAGE_KEY = "agentControl.spritePrefs.v1";
 
@@ -22,9 +22,10 @@ export function loadSpritePrefs(storage = typeof localStorage !== "undefined" ? 
       ttsEnabled: Boolean(raw?.ttsEnabled),
       modelKey,
       phoneAutoExecute: raw?.phoneAutoExecute !== false,
+      phoneProactiveSpeak: raw?.phoneProactiveSpeak !== false,
     };
   } catch {
-    return { ttsEnabled: false, modelKey: "auto", phoneAutoExecute: true };
+    return { ttsEnabled: false, modelKey: "auto", phoneAutoExecute: true, phoneProactiveSpeak: true };
   }
 }
 
@@ -36,6 +37,7 @@ export function saveSpritePrefs(patch = {}, storage = typeof localStorage !== "u
   next.ttsEnabled = Boolean(next.ttsEnabled);
   next.modelKey = typeof next.modelKey === "string" && next.modelKey.trim() ? next.modelKey.trim() : "auto";
   next.phoneAutoExecute = next.phoneAutoExecute !== false;
+  next.phoneProactiveSpeak = next.phoneProactiveSpeak !== false;
   try {
     storage?.setItem?.(SPRITE_PREFS_STORAGE_KEY, JSON.stringify(next));
   } catch {}
@@ -1484,6 +1486,7 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
     phoneCallActive = false,
     phoneMuted = false,
     phoneAutoExecute = true,
+    phoneProactiveSpeak = true,
     phoneElapsedSec = 0,
     phonePhase = "idle",
     speakerphoneEchoGate = "smart",
@@ -1550,6 +1553,9 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
             <span class="butler-sp-hint">${strictEchoLock ? "锁麦防回声已开（拍屏打断）" : "智能防回声已开"}</span>
           </div>
           <div class="butler-sp-actions">
+            <button type="button" class="mo-ctrl-btn ${phoneProactiveSpeak ? "is-on" : ""}" data-sprite-action="toggle-proactive-speak" title="${phoneProactiveSpeak ? "后台任务完成或需审批时主动开口播报（点击切为静默推卡）" : "后台任务完成仅静默推卡不突然出声（点击开启主动开口播报）"}">
+              ${phoneProactiveSpeak ? "完工主动播报" : "完工静默推卡"}
+            </button>
             <button type="button" class="mo-ctrl-btn ${strictEchoLock ? "is-on" : ""}" data-sprite-action="toggle-echo-lock" title="外放音量较大时开启锁麦，播报期间完全屏蔽扬声器回声，轻拍横幅即可打断">
               ${strictEchoLock ? "已锁麦防回声" : "锁麦防回声"}
             </button>
@@ -1675,6 +1681,7 @@ export function renderSpritePhoneCallHtml(spriteState = {}) {
     pendingProposal = null,
     phoneMuted = false,
     phoneAutoExecute = true,
+    phoneProactiveSpeak = true,
     phoneKeyboardOpen = false,
     phoneElapsedSec = 0,
     phonePhase = "listening",
@@ -1768,6 +1775,7 @@ export function renderSpritePhoneCallHtml(spriteState = {}) {
             data-sprite-action="toggle-phone-auto-exec"
             title="${phoneAutoExecute ? "电话中明确指令直接执行（点击改为写前先确认）" : "写操作先问你确认再执行（点击改为免确认直发）"}"
           >${phoneAutoExecute ? t("免确认直发") : t("写前先确认")}</button>
+          <button type="button" class="sprite-phone-pill ${phoneProactiveSpeak ? "is-on" : ""}" data-sprite-action="toggle-proactive-speak" title="${phoneProactiveSpeak ? "后台任务完成主动开口播报" : "后台任务完成仅静默推卡"}">${phoneProactiveSpeak ? "主动播报" : "静默推卡"}</button>
           <button type="button" class="sprite-phone-pill ${strictEchoLock ? "is-on" : ""}" data-sprite-action="toggle-echo-lock" title="外放音量大时锁麦防扬声器自打断">${strictEchoLock ? "已锁麦防回声" : "防回声"}</button>
           <button type="button" class="sprite-phone-pill" data-sprite-action="enter-fullscreen">指挥台卡片</button>
           <button type="button" class="sprite-phone-pill" data-sprite-action="minimize-phone" title="收起回到园区或对话页，通话保持连接">${t("收起")}</button>

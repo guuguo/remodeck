@@ -1,4 +1,4 @@
-import { escapeHtml } from "./markdown.js?v=20261211sidebard";
+import { escapeHtml } from "./markdown.js?v=20261212a";
 
 export function bindCommandPalette({ dialog, input, list, getCommands, onError }) {
   let commands = [];

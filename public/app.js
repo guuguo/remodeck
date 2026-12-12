@@ -1,11 +1,11 @@
-import { bindCommandPalette } from "./command-palette.js?v=20261211sidebard";
-import { renderMcpPermissions, collectMcpSelections, applyMcpSelectionAction, filterMcpSelections, updateMcpSelectionCounts } from "./mcp-permissions.js?v=20261211sidebard";
-import { accountTypeLabel, credentialSourceLabel, apiTemplate, authorizeProfileWrite, createAccount, createAuthStatusPoller, humanizeApiError, isRemoteHost, normalizeApiInput } from "./account-setup.js?v=20261211sidebard";
-import { bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261211sidebard";
-import { LAST_AGENT_KEY, migrateWave1Preferences, renderHomeLaunchHtml, renderHistoryProjectSeedHtml, renderDirectoryBrowserHtml, selectDefaultAgent } from "./wave1-ux.js?v=20261211sidebard";
-import { t } from "./i18n.js?v=20261211sidebard";
-import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261211sidebard";
-import { createSharedEventSource } from "./shared-events.js?v=20261211sidebard";
+import { bindCommandPalette } from "./command-palette.js?v=20261212a";
+import { renderMcpPermissions, collectMcpSelections, applyMcpSelectionAction, filterMcpSelections, updateMcpSelectionCounts } from "./mcp-permissions.js?v=20261212a";
+import { accountTypeLabel, credentialSourceLabel, apiTemplate, authorizeProfileWrite, createAccount, createAuthStatusPoller, humanizeApiError, isRemoteHost, normalizeApiInput } from "./account-setup.js?v=20261212a";
+import { bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261212a";
+import { LAST_AGENT_KEY, migrateWave1Preferences, renderHomeLaunchHtml, renderHistoryProjectSeedHtml, renderDirectoryBrowserHtml, selectDefaultAgent } from "./wave1-ux.js?v=20261212a";
+import { t } from "./i18n.js?v=20261212a";
+import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261212a";
+import { createSharedEventSource } from "./shared-events.js?v=20261212a";
 import {
   findTaskForThread,
   getTaskAncestors,
@@ -13,13 +13,13 @@ import {
   renderTaskStripHtml,
   renderTaskTreeModalHtml,
   shouldShowTaskStrip,
-} from "./task-tree.js?v=20261211sidebard";
-import { initHumanVerifyOverlay } from "./human-verify.js?v=20261211sidebard";
+} from "./task-tree.js?v=20261212a";
+import { initHumanVerifyOverlay } from "./human-verify.js?v=20261212a";
 import {
   autoPreviewThreadImages,
   isLocalOrLanHostname,
   isLoopbackHostname,
-} from "./image-preview-policy.js?v=20261211sidebard";
+} from "./image-preview-policy.js?v=20261212a";
 import {
   computeDefaultHiddenProviderTabs,
   filterComposerProviders,
@@ -31,20 +31,20 @@ import {
   renderProviderTabsHtml,
   renderProviderTabsSettingsHtml,
   visibleProviderFilter,
-} from "./provider-tabs.js?v=20261211sidebard";
+} from "./provider-tabs.js?v=20261212a";
 import {
   getNextExecutionSort,
   renderExecutionStatsHtml,
   resolveActiveTrendSeriesKeys,
   updateExecutionTrendHover,
-} from "./execution-stats.js?v=20261211sidebard";
-import { hydrateMermaidBlocks, prepareMermaidSvgForPreview } from "./mermaid-renderer.js?v=20261211sidebard";
+} from "./execution-stats.js?v=20261212a";
+import { hydrateMermaidBlocks, prepareMermaidSvgForPreview } from "./mermaid-renderer.js?v=20261212a";
 import {
   buildReleaseVersionTabs,
   renderReleaseHeadline,
   renderReleaseNotesCardHtml,
   resolveReleaseNotesBucket,
-} from "./release-notes.js?v=20261211sidebard";
+} from "./release-notes.js?v=20261212a";
 import {
   extractGoalDirective,
   renderQueuedTurnsPanelHtml,
@@ -52,13 +52,13 @@ import {
   shouldAllowSendButtonClick,
   shouldSubmitPromptOnEnter,
   submitComposerRequest,
-} from "./composer-mode.js?v=20261211sidebard";
+} from "./composer-mode.js?v=20261212a";
 import {
   closeCustomSelectMenu,
   initComposerCustomSelects,
   syncAllCustomSelects,
-} from "./custom-select.js?v=20261211sidebard";
-import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebard";
+} from "./custom-select.js?v=20261212a";
+import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261212a";
 import {
   DIRECT_MAX_IMAGE_BYTES,
   DIRECT_TOTAL_IMAGE_BYTES,
@@ -73,7 +73,7 @@ import {
   stripAttachedImagePaths,
   stripCoveredFileNamesFromText,
   validateImageBatchBudget,
-} from "./image-attachment.js?v=20261211sidebard";
+} from "./image-attachment.js?v=20261212a";
 import {
   CLAUDE_API_PRESETS,
   CODEX_API_PRESETS,
@@ -113,8 +113,8 @@ import {
   sortProfilesByAvailability,
   summarizeTelemetryMobileBadge,
   syncDynamicProviderMeta,
-} from "./instance-switcher.js?v=20261211sidebard";
-import { bindFollowIntent, codexErrorActivity, humanizeLiveActivity, mergeLiveActivity, summarizeToolUseActivity } from "./live-state.js?v=20261211sidebard";
+} from "./instance-switcher.js?v=20261212a";
+import { bindFollowIntent, codexErrorActivity, humanizeLiveActivity, mergeLiveActivity, summarizeToolUseActivity } from "./live-state.js?v=20261212a";
 import {
   cleanStreamingAgentText,
   dedupeAdjacentTurns,
@@ -131,7 +131,7 @@ import {
   renderMessageCopyButton,
   renderTurnHtml,
   turnEndsWithProcessGroup,
-} from "./markdown.js?v=20261211sidebard";
+} from "./markdown.js?v=20261212a";
 import {
   SIDEBAR_MANUAL_HOLD_MS,
   THREAD_EXPAND_STEP,
@@ -151,33 +151,33 @@ import {
   renderSidebarThreadListHtml,
   resolveBatchDragRowId,
   resolveProjectGroupCollapsed,
-} from "./project-board.js?v=20261211sidebard";
+} from "./project-board.js?v=20261212a";
 import {
   collectNewThreadCwdOptions,
   formatCwdParts,
   looksLikeDirectoryPath,
   normalizeDraftCwdInput,
   renderNewThreadCwdListHtml,
-} from "./new-thread-cwd.js?v=20261211sidebard";
-import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261211sidebard";
+} from "./new-thread-cwd.js?v=20261212a";
+import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261212a";
 import {
   createInitialSpriteState,
   createSpriteController,
   resolveTopicSignalNavigation,
-} from "./sprite-controller.js?v=20261211sidebard";
+} from "./sprite-controller.js?v=20261212a";
 import {
   captureSubtreeUiState,
   replaceHtmlPreservingUiState,
   restoreSubtreeUiState,
-} from "./dom-preserve.js?v=20261211sidebard";
-import { clearUserInputQuestion, collectUserInputAnswers, syncServerRequestCards, syncUserInputQuestion } from "./server-request-ui.js?v=20261211sidebard";
+} from "./dom-preserve.js?v=20261212a";
+import { clearUserInputQuestion, collectUserInputAnswers, syncServerRequestCards, syncUserInputQuestion } from "./server-request-ui.js?v=20261212a";
 import {
   applySlashCommandSelection,
   filterSlashCommands,
   parseSlashTrigger,
   prepareSlashCommandInput,
   renderSlashMenuHtml,
-} from "./slash-commands.js?v=20261211sidebard";
+} from "./slash-commands.js?v=20261212a";
 import {
   downsampleFloat32ToInt16,
   encodePcm16SamplesToWav,
@@ -189,12 +189,12 @@ import {
   saveChatReplyTtsPref,
   stripMarkdownForSpeech,
   uint8ArrayToBase64,
-} from "./voice-copilot.js?v=20261211sidebard";
-import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261211sidebard";
-import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261211sidebard";
-import { createIqBenchController } from "./iq-bench.js?v=20261211sidebard";
-import { createUsageTracker } from "./usage-tracker.js?v=20261211sidebard";
-import { buildUsageAgentPrompt, renderUsageModalHtml } from "./usage-modal.js?v=20261211sidebard";
+} from "./voice-copilot.js?v=20261212a";
+import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261212a";
+import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261212a";
+import { createIqBenchController } from "./iq-bench.js?v=20261212a";
+import { createUsageTracker } from "./usage-tracker.js?v=20261212a";
+import { buildUsageAgentPrompt, renderUsageModalHtml } from "./usage-modal.js?v=20261212a";
 
 const $ = (id) => document.getElementById(id);
 let terminalDrawerController = null;
@@ -3871,7 +3871,7 @@ let tycoon3dLoadPromise = null;
 function requestLazyTycoon3DModule() {
   if (tycoon3dModule) return Promise.resolve(tycoon3dModule);
   if (!tycoon3dLoadPromise) {
-    tycoon3dLoadPromise = import("./tycoon-3d.js?v=20261211sidebard")
+    tycoon3dLoadPromise = import("./tycoon-3d.js?v=20261212a")
       .then((mod) => {
         tycoon3dModule = mod;
         return mod;
@@ -9296,7 +9296,7 @@ function connectEvents() {
   }
   syncConnectionDots("connecting");
   if (isDemoMode()) {
-    import("./demo-fixtures.js?v=20261211sidebard").then(({ createDemoEventSource }) => {
+    import("./demo-fixtures.js?v=20261212a").then(({ createDemoEventSource }) => {
       const demoEs = createDemoEventSource();
       bindEventSourceListeners(demoEs);
     });
@@ -13358,7 +13358,7 @@ function ensureVoiceAudioUnlocked() {
 function playVoiceEarcon(kind = "heard", ctx = state.voice.audioCtx) {
   try {
     if (!ctx || ctx.state === "closed" || typeof ctx.createOscillator !== "function") return;
-    const tones = kind === "error" ? [660, 440] : kind === "sent" ? [660, 990] : [880, 1320];
+    const tones = kind === "error" ? [660, 440] : kind === "sent" ? [660, 990] : kind === "notice" ? [587, 880] : [880, 1320];
     const t0 = ctx.currentTime + 0.01;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, t0);

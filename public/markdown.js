@@ -1,7 +1,7 @@
-import { isVisualCodeLang, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261211sidebard";
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebard";
-import { extractCodexGoalContext } from "./codex-goal-context.js?v=20261211sidebard";
-import { extractCodexSkillContexts } from "./codex-skill-context.js?v=20261211sidebard";
+import { isVisualCodeLang, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261212a";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261212a";
+import { extractCodexGoalContext } from "./codex-goal-context.js?v=20261212a";
+import { extractCodexSkillContexts } from "./codex-skill-context.js?v=20261212a";
 
 export function escapeHtml(value) {
   return String(value ?? "")

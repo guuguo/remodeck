@@ -1,4 +1,4 @@
-import { escapeHtml } from "./markdown.js?v=20261211sidebard";
+import { escapeHtml } from "./markdown.js?v=20261212a";
 
 function checklist(kind, title, items, selected) {
   return `<fieldset class="mcp-permissions-group" data-mcp-group="${kind}">

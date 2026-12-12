@@ -1,7 +1,7 @@
-import { t } from "./i18n.js?v=20261211sidebard";
-import { apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261211sidebard";
-import { renderMarkdown } from "./markdown.js?v=20261211sidebard";
-import { replaceHtmlPreservingUiState } from "./dom-preserve.js?v=20261211sidebard";
+import { t } from "./i18n.js?v=20261212a";
+import { apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261212a";
+import { renderMarkdown } from "./markdown.js?v=20261212a";
+import { replaceHtmlPreservingUiState } from "./dom-preserve.js?v=20261212a";
 import {
   buildSpriteOpeningBriefing,
   buildSpriteTicketReply,
@@ -19,10 +19,10 @@ import {
   renderSpriteFullscreenHtml,
   renderSpritePhoneCallHtml,
   saveSpritePrefs,
-} from "./sprite-assistant.js?v=20261211sidebard";
+} from "./sprite-assistant.js?v=20261212a";
 export { resolveTopicSignalNavigation };
-import { createSpriteAudioPipeline } from "./sprite-audio-pipeline.js?v=20261211sidebard";
-import { createSpritePhoneController } from "./sprite-phone-controller.js?v=20261211sidebard";
+import { createSpriteAudioPipeline } from "./sprite-audio-pipeline.js?v=20261212a";
+import { createSpritePhoneController } from "./sprite-phone-controller.js?v=20261212a";
 
 const SPRITE_LAST_BRIEF_KEY = "agentControl.sprite.lastOpeningBrief.v1";
 
@@ -83,6 +83,7 @@ export function createInitialSpriteState() {
     phoneCallActive: false,
     phoneMuted: false,
     phoneAutoExecute: prefs.phoneAutoExecute,
+    phoneProactiveSpeak: prefs.phoneProactiveSpeak !== false,
     speakerphoneEchoGate: "smart",
     visualStageOpen: false,
     activeVisualRaw: "",
@@ -683,6 +684,10 @@ export function createSpriteController({
     } else if (sAct === "toggle-phone-auto-exec") {
       state.sprite.phoneAutoExecute = !state.sprite.phoneAutoExecute;
       saveSpritePrefs({ phoneAutoExecute: state.sprite.phoneAutoExecute });
+      renderSpriteAssistantMount();
+    } else if (sAct === "toggle-proactive-speak") {
+      state.sprite.phoneProactiveSpeak = state.sprite.phoneProactiveSpeak === false;
+      saveSpritePrefs({ phoneProactiveSpeak: state.sprite.phoneProactiveSpeak });
       renderSpriteAssistantMount();
     } else if (sAct === "phone-orb") {
       ensureVoiceAudioUnlocked();

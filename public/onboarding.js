@@ -1,8 +1,8 @@
-import { t } from "./i18n.js?v=20261211sidebard";
-import { accountTypeLabel, authorizeProfileWrite, createAccount, createAuthStatusPoller, credentialSourceLabel, isRemoteHost, MISSING_KEY_HINT } from "./account-setup.js?v=20261211sidebard";
-import { apiTemplate, bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261211sidebard";
-import { apiPost, apiRequest } from "./api-client.js?v=20261211sidebard";
-import { mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261211sidebard";
+import { t } from "./i18n.js?v=20261212a";
+import { accountTypeLabel, authorizeProfileWrite, createAccount, createAuthStatusPoller, credentialSourceLabel, isRemoteHost, MISSING_KEY_HINT } from "./account-setup.js?v=20261212a";
+import { apiTemplate, bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261212a";
+import { apiPost, apiRequest } from "./api-client.js?v=20261212a";
+import { mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261212a";
 
 function escapeHtml(text = "") {
   return String(text || "")
@@ -486,7 +486,7 @@ export function createEngineConnectController({
     if (e.target?.closest?.("[data-engine-supplement]")) {
       const key = globalThis.prompt(t("补充 Key"));
       if (key?.trim()) {
-        const { normalizeApiInput } = await import("./account-setup.js?v=20261211sidebard");
+        const { normalizeApiInput } = await import("./account-setup.js?v=20261212a");
         await apiPost("./api/profiles/codex/default/env-override", { envOverrides: { OPENAI_API_KEY: normalizeApiInput("", key).apiKey } });
         await onRefreshAll(); render();
       }

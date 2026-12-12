@@ -1,5 +1,5 @@
-import { escapeHtml } from "./markdown.js?v=20261211sidebard";
-import { compactModelBadgeLabel, providerDisplayName } from "./instance-switcher.js?v=20261211sidebard";
+import { escapeHtml } from "./markdown.js?v=20261212a";
+import { compactModelBadgeLabel, providerDisplayName } from "./instance-switcher.js?v=20261212a";
 
 export const EXECUTION_HUMAN_SORT_DEFAULTS = {
   name: "asc",

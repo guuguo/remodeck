@@ -1,6 +1,6 @@
-import { apiGet, apiUrl, isDemoMode } from "./api-client.js?v=20261211sidebard";
-import { appendSpriteTurn, parseSpriteNdjson } from "./sprite-assistant.js?v=20261211sidebard";
-import { encodePcm16SamplesToWav, mergeQueuedVoiceTurns, uint8ArrayToBase64 } from "./voice-copilot.js?v=20261211sidebard";
+import { apiGet, apiUrl, isDemoMode } from "./api-client.js?v=20261212a";
+import { appendSpriteTurn, parseSpriteNdjson } from "./sprite-assistant.js?v=20261212a";
+import { encodePcm16SamplesToWav, mergeQueuedVoiceTurns, uint8ArrayToBase64 } from "./voice-copilot.js?v=20261212a";
 
 const VALID_PHONE_PHASES = new Set(["idle", "listening", "thinking", "speaking"]);
 const VALID_VIEW_MODES = new Set(["popover", "fullscreen", "phone"]);
@@ -183,6 +183,10 @@ export function createSpritePhoneController({
     const tone = batch.some((n) => n.kind === "failed")
       ? "worry"
       : (batch.some((n) => n.kind === "approval" || n.asking) ? "remind" : "good");
+    const silentNotice = state.sprite.phoneProactiveSpeak === false || state.sprite.phoneMuted;
+    if (!silentNotice) {
+      try { deps.playVoiceEarcon?.("notice", state.sprite.mic?.audioCtx || state.voice?.audioCtx); } catch {}
+    }
     pushSpriteMessage({
       role: "sprite",
       tone,
@@ -190,6 +194,7 @@ export function createSpritePhoneController({
       spokenText: spoken,
       notices: batch,
       chips: buildNoticeChips(batch),
+      ...(silentNotice ? { ttsPayload: { skipAutoSpeak: true } } : {}),
     });
     void ackNoticeIds(batch.map((n) => n.id), { voiceOnly: true });
     if (state.sprite.phonePendingNotices.length > 0) {
@@ -738,7 +743,9 @@ export function createSpritePhoneController({
           state.sprite.busy = true;
           transitionPhonePhase("thinking", { turnId });
           state.sprite.thinkingLabel = "总管正在统筹…";
-          try { deps.playVoiceEarcon?.("heard", state.sprite.mic?.audioCtx || state.voice?.audioCtx); } catch {}
+          if (!speechToken && !state.sprite.speaking) {
+            try { deps.playVoiceEarcon?.("heard", state.sprite.mic?.audioCtx || state.voice?.audioCtx); } catch {}
+          }
           const heard = String(evt.heardText || cleanTranscript || "").trim();
           if (heard && !cleanTranscript && !state.sprite._phoneTurnHeardPushed) {
             state.sprite._phoneTurnHeardPushed = true;

@@ -9,7 +9,7 @@ import {
   pickPreferredChineseSpeechVoice,
   stripMarkdownForSpeech,
   uint8ArrayToBase64,
-} from "./voice-copilot.js?v=20261211sidebard";
+} from "./voice-copilot.js?v=20261212a";
 
 export const BARGE_IN_GRACE_MS = 450;
 export const BARGE_IN_MIN_RMS = 0.085;
@@ -910,7 +910,7 @@ export function createSpriteAudioPipeline({
           state.sprite.speechActive = false;
           if (state.sprite.phoneCallActive) {
             mic.chunks = [];
-            playVoiceEarcon("heard", ctx);
+            playVoiceEarcon("sent", ctx);
             const overlap = mic.pendingOverlap || {};
             mic.pendingOverlap = null;
             void sendSpritePhoneTurn({
@@ -920,7 +920,7 @@ export function createSpriteAudioPipeline({
             });
           } else if (state.sprite.handsFree) {
             mic.chunks = [];
-            playVoiceEarcon("heard", ctx);
+            playVoiceEarcon("sent", ctx);
             if (state.sprite.transcribing || state.sprite.busy) {
               mic.queuedSamples = mic.queuedSamples?.length
                 ? mergePcm16ChunksWithGap([mic.queuedSamples, vadEv.samples], 2560)

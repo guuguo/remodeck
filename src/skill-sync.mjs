@@ -17,11 +17,13 @@ export const SKILL_NAME = "remodeck-memory";
 export const COMPUTER_USE_SKILL_NAME = "remodeck-computer-use";
 export const USAGE_SKILL_NAME = "remodeck-usage";
 export const MODEL_DISPATCH_SKILL_NAME = "remodeck-model-dispatch";
+export const VISUAL_STAGE_SKILL_NAME = "remodeck-visual-stage";
 export const BUILTIN_SKILLS = Object.freeze([
   SKILL_NAME,
   COMPUTER_USE_SKILL_NAME,
   USAGE_SKILL_NAME,
   MODEL_DISPATCH_SKILL_NAME,
+  VISUAL_STAGE_SKILL_NAME,
 ]);
 export const MANAGED_MARKER = ".remodeck-managed";
 export const SKILL_CLIENTS = Object.freeze(["claude", "codex", "antigravity"]);
