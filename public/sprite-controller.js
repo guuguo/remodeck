@@ -416,7 +416,7 @@ export function createSpriteController({
     chips = [],
     popToast = false,
     ttsPayload = null,
-    sources = [], links = [], actions = [], notices = [], candidates = [], originalText = "", trace = null, traceSteps = null, executedTag = "",
+    turnId = "", visualPending = false, sources = [], links = [], actions = [], notices = [], candidates = [], originalText = "", trace = null, traceSteps = null, executedTag = "",
   } = {}) {
     const cleanText = String(text || "").trim();
     if (!cleanText) return;
@@ -427,7 +427,7 @@ export function createSpriteController({
       text: cleanText,
       spokenText: String(spokenText || "").trim(),
       chips: Array.isArray(chips) ? chips : [],
-      sources, links: Array.isArray(links) ? links : [], actions, notices: Array.isArray(notices) ? notices : [], candidates, originalText, trace, traceSteps, executedTag,
+      ...(turnId ? { turnId: String(turnId) } : {}), ...(visualPending ? { visualPending: true } : {}), sources, links: Array.isArray(links) ? links : [], actions, notices: Array.isArray(notices) ? notices : [], candidates, originalText, trace, traceSteps, executedTag,
     });
     if (state.sprite.messages.length > 48) {
       state.sprite.messages = state.sprite.messages.slice(-48);
@@ -1270,7 +1270,41 @@ export function createSpriteController({
         state.sprite.thinkingLabel = trace.label;
         t3d?.setSpriteMood?.("thinking", { bubble: trace.label });
         renderSpriteAssistantMount();
-      }, { signal: ac.signal, ...(fetchImpl ? { fetchImpl } : {}) });
+      }, {
+        signal: ac.signal,
+        ...(fetchImpl ? { fetchImpl } : {}),
+        onEarlyAnswer: (earlyAns) => {
+          if (seq !== state.sprite.askSeq || ac.signal.aborted || !earlyAns?.visualPending) return;
+          // Speak/show immediate reply right away while async chart is still rendering on server!
+          state.sprite.busy = false;
+          state.sprite.thinkingLabel = "正在异步绘制图表…";
+          pushSpriteMessage({
+            turnId: `ask-${seq}`,
+            visualPending: true,
+            text: earlyAns.text,
+            spokenText: earlyAns.spokenReply || earlyAns.text,
+            sources: earlyAns.sources,
+            links: earlyAns.links || [],
+            notices: Array.isArray(earlyAns.notices) ? earlyAns.notices : [],
+            traceSteps: traceSteps.length ? traceSteps : null,
+            executedTag: earlyAns.executedAction?.ok ? earlyAns.executedAction.summary : "",
+            tone: earlyAns.mood || "report",
+          });
+          earlyAns._earlyPushedTurnId = `ask-${seq}`;
+        },
+        onVisualCard: (visualMarkdown, ansRef) => {
+          if (seq !== state.sprite.askSeq || ac.signal.aborted) return;
+          const tid = ansRef?._earlyPushedTurnId;
+          const hit = tid ? state.sprite.messages.find((m) => m.turnId === tid) : null;
+          if (hit) {
+            hit.text = `${hit.text || ""}\n\n${visualMarkdown}`.trim();
+            hit.visualPending = false;
+            renderSpriteAssistantMount();
+          } else if (ansRef) {
+            ansRef.text = `${ansRef.text || ""}\n\n${visualMarkdown}`.trim();
+          }
+        },
+      });
       if (seq !== state.sprite.askSeq || ac.signal.aborted) return;
       if (answer.kind !== "clarify") Object.assign(state.sprite, appendSpriteTurn(state.sprite, text, answer));
       if (answer.proposal) {
@@ -1278,7 +1312,7 @@ export function createSpriteController({
       } else if (answer.clearedProposal) {
         state.sprite.pendingProposal = null;
       }
-      pushSpriteMessage({
+      if (!answer._earlyPushedTurnId) pushSpriteMessage({
         text: answer.text,
         spokenText: answer.spokenReply || answer.text,
         sources: answer.sources,

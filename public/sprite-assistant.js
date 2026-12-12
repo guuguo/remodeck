@@ -237,7 +237,7 @@ export function appendSpriteTurn(session = {}, text, answer) {
   };
 }
 
-export async function askSpriteAssistant(body, onTrace, { fetchImpl = globalThis.fetch, demo = isDemoMode(), post = apiPost, signal = null, timeoutMs = 65_000 } = {}) {
+export async function askSpriteAssistant(body, onTrace, { fetchImpl = globalThis.fetch, demo = isDemoMode(), post = apiPost, signal = null, timeoutMs = 65_000, onEarlyAnswer = null, onVisualCard = null } = {}) {
   if (demo) {
     const answer = await post("/api/assistant/ask", body);
     for (const trace of answer?.trace || []) onTrace(trace);
@@ -289,7 +289,20 @@ export async function askSpriteAssistant(body, onTrace, { fetchImpl = globalThis
         if (event.type === "ping") { resetIdleTimer(); continue; }
         if (event.type === "trace") { resetIdleTimer(); onTrace(event); }
         if (event.type === "error") throw new Error(event.message || t("检索失败"));
-        if (event.type === "answer") answer = event;
+        if (event.type === "answer") {
+          answer = event;
+          if (typeof onEarlyAnswer === "function") onEarlyAnswer(answer);
+        }
+        if (event.type === "visual_card" && event.visualMarkdown) {
+          if (answer) {
+            answer.visualPending = false;
+            if (typeof onVisualCard === "function") {
+              onVisualCard(event.visualMarkdown, answer);
+            } else {
+              answer.text = `${answer.text || ""}\n\n${event.visualMarkdown}`.trim();
+            }
+          }
+        }
       }
     };
     if (response.body?.getReader) {
@@ -1044,7 +1057,10 @@ export function renderSpriteMessageHtml(m, renderMarkdown = null) {
   const rawBodyHtml = isUser
     ? escapeHtml(m.text || "")
     : (typeof renderMarkdown === "function" ? renderMarkdown(m.text || "") : escapeHtml(m.text || "").replace(/\n/g, "<br>"));
-  const linkedBodyHtml = isUser ? rawBodyHtml : linkifySpriteAnswerHtml(rawBodyHtml, m.links);
+  const visualPendingHtml = (!isUser && m.visualPending)
+    ? '<div class="acv-pending-pill"><span class="sprite-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>图表异步生成中（语音先行不阻塞）…</span></div>'
+    : "";
+  const linkedBodyHtml = isUser ? rawBodyHtml : (linkifySpriteAnswerHtml(rawBodyHtml, m.links) + visualPendingHtml);
   const bodyHtml = isUser
     ? `<div class="sprite-msg-text">${linkedBodyHtml}</div>`
     : `<div class="sprite-msg-text ${typeof renderMarkdown === "function" ? "md-body" : ""}">${linkedBodyHtml}</div>`;

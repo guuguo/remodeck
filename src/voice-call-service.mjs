@@ -1440,12 +1440,16 @@ export class VoiceCallService {
           compactPrompt = JSON.stringify({ ...parsed, conversation: parsed.conversation.slice(-2) });
         }
       } catch {}
-      return `继续本通对话，严格按前述 JSON 规则回复（spokenReply 排第一字段，不加代码围栏）：\n${compactPrompt}`;
+      const followUpLead = String(sessionId || "").startsWith("visual-")
+        ? "继续按前述视觉展台 JSON 规则回复（只输出单对象 JSON，包含 title 与 blocks，不加代码围栏）："
+        : "继续本通对话，严格按前述 JSON 规则回复（spokenReply 排第一字段，不加代码围栏）：";
+      return `${followUpLead}\n${compactPrompt}`;
     };
     return this.#runVoiceCoordinator({ callId, target, promptText: buildPromptText, systemHash, timeoutMs, signal, onDelta });
   }
 
-  async warmAssistantCall({ sessionId = "", modelKey = "auto" } = {}) {
+  async warmAssistantCall({ sessionId = "", callId = "", modelKey = "auto" } = {}) {
+    const effectiveSid = String(sessionId || callId || "").trim();
     const canWhisper = this.#hasLocalWhisperRuntime();
     if (canWhisper) {
       void this.#asrWorker.ensureReady().catch(() => {});
@@ -1459,7 +1463,9 @@ export class VoiceCallService {
     }
     const agyBinName = basename(agyExecutable(this.#env) || "");
     if (agyBinName && !agyBinName.includes("mock-agy")) {
-      void this.#warmAgySession({ sessionId, modelKey }).catch(() => {});
+      void this.#warmAgySession({ sessionId: effectiveSid, modelKey })
+        .then(() => this.#warmAgySession({ sessionId: "visual-composer", modelKey }))
+        .catch(() => {});
     }
     const [catalog] = await Promise.all([
       Promise.race([

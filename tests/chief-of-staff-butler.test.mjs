@@ -1,3 +1,5 @@
+import { UsageAnalyticsStore } from "../src/usage-analytics.mjs";
+import { createAgentControlServer } from "../src/server.mjs";
 import { renderMarkdown } from "../public/markdown.js";
 import { parseVisualSpec, renderVisualCodeFenceHtml, extractVisualEntriesFromState } from "../public/visual-stage.js";
 import { createMcpDispatcher, buildMcpServerIcons } from "../src/mcp-server.mjs";
@@ -5,12 +7,12 @@ import { createMcpOAuth, isMcpPublicAssetPath } from "../src/mcp-oauth.mjs";
 import { createRelayServer } from "../relay/relay-server.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 import { MemoryVault } from "../src/memory-vault.mjs";
 import { AssistantService } from "../src/assistant-service.mjs";
-import { parseChatResult } from "../src/assistant-llm.mjs";
+import { AssistantLLM, parseChatResult } from "../src/assistant-llm.mjs";
 import {
   buildButlerLiveLanes,
   renderSpriteFullscreenHtml,
@@ -520,4 +522,210 @@ test("AssistantService exposes live usageSummary in park snapshot when user asks
   assert.equal(capturedPark?.usageSummary?.deviceSplit?.mobilePct, 51.4);
   assert.match(ans.text, /ac-view/);
   assert.doesNotMatch(ans.spokenReply, /ac-view/);
+});
+
+test("Decoupled audio & visual streaming: early tts_chunk plays before slow tail/dispatch and visual_card arrives asynchronously after audio without blocking speech", async () => {
+  const state = {
+    boardOpen: false,
+    boardViewMode: "folders",
+    scopedProjectCwd: "",
+    missionOverview: { domains: [] },
+    missionOverviewLoading: false,
+    threads: [],
+    tasks: [],
+    recentCompletedByThread: new Map(),
+    voice: { audioCtx: null },
+    sprite: createInitialSpriteState(),
+  };
+
+  let decodeCount = 0;
+  let sourceStopCount = 0;
+  const mockAudioCtx = {
+    state: "running",
+    sampleRate: 48000,
+    destination: {},
+    resume: () => Promise.resolve(),
+    createMediaStreamSource: () => ({ connect: (t) => t, disconnect() {} }),
+    createBiquadFilter: () => ({ type: "", frequency: { value: 0 }, Q: { value: 0 }, connect: (t) => t, disconnect() {} }),
+    createScriptProcessor: () => ({ onaudioprocess: null, connect: (t) => t, disconnect() {} }),
+    createGain: () => ({ gain: { value: 1 }, connect: (t) => t, disconnect() {} }),
+    decodeAudioData: async () => {
+      decodeCount += 1;
+      return { duration: 1.5 };
+    },
+    createBufferSource: () => ({
+      buffer: null,
+      onended: null,
+      connect() {},
+      disconnect() {},
+      start() {},
+      stop() { sourceStopCount += 1; },
+    }),
+    close: () => Promise.resolve(),
+  };
+  state.voice.audioCtx = mockAudioCtx;
+  const mockStream = {
+    getTracks: () => [{ readyState: "live", stop() {} }],
+    getAudioTracks: () => [{ label: "Speakerphone Mic", readyState: "live", stop() {} }],
+  };
+
+  const visualGate = Promise.withResolvers();
+  let audioStartedBeforeVisual = false;
+
+  const controller = createSpriteController({
+    state,
+    getEl: () => null,
+    doc: { activeElement: null, hidden: false, getElementById: () => null, querySelectorAll: () => [] },
+    fetchImpl: async (url) => {
+      if (String(url).includes("voice-turn")) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          async start(ctrl) {
+            ctrl.enqueue(encoder.encode(JSON.stringify({ type: "heard", heardText: "查大盘并画图" }) + "\n"));
+            // Early tts_chunk arrives BEFORE answer!
+            ctrl.enqueue(encoder.encode(JSON.stringify({
+              type: "tts_chunk",
+              index: 0,
+              total: 0,
+              early: true,
+              text: "大盘累计四千一百五十六条事件。",
+              tts: { audioBase64: Buffer.from("RIFFWAV").toString("base64"), mimeType: "audio/wav", provider: "kokoro" },
+            }) + "\n"));
+            await new Promise((r) => setTimeout(r, 25));
+            audioStartedBeforeVisual = state.sprite.speaking && decodeCount === 1;
+            ctrl.enqueue(encoder.encode(JSON.stringify({
+              type: "answer",
+              heardText: "查大盘并画图",
+              answer: {
+                text: "大盘核心结论如下：",
+                spokenReply: "大盘累计四千一百五十六条事件。",
+                visualPending: true,
+                mood: "good",
+              },
+            }) + "\n"));
+            await visualGate.promise;
+            ctrl.enqueue(encoder.encode(JSON.stringify({
+              type: "visual_card",
+              visualMarkdown: "```ac-view\n{\"type\":\"metrics\",\"items\":[{\"label\":\"总事件\",\"value\":\"4,156\"}]}\n```",
+            }) + "\n"));
+            ctrl.enqueue(encoder.encode(JSON.stringify({ type: "done" }) + "\n"));
+            ctrl.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "content-type": "application/x-ndjson; charset=utf-8" } });
+      }
+      return Response.json({ ok: true, options: [] });
+    },
+    deps: {
+      mediaDevices: { getUserMedia: async () => mockStream },
+      AudioContextCtor: function MockCtx() { return mockAudioCtx; },
+    },
+  });
+
+  await controller.enterSpritePhoneCall({ keepDeckView: true });
+  const turnPromise = controller.sendSpritePhoneTurn({ transcriptText: "查大盘并画图" });
+  await new Promise((r) => setTimeout(r, 55));
+
+  assert.equal(audioStartedBeforeVisual, true, "首包语音必须在图表与完整回答完成前先行开播");
+  assert.equal(sourceStopCount, 0, "answer 随后到达时绝不能掐断或重播正在播放的首句音频");
+  const pendingMsg = state.sprite.messages.at(-1);
+  assert.equal(pendingMsg?.visualPending, true, "图表未到时应显示异步加载态");
+
+  visualGate.resolve();
+  await turnPromise;
+
+  const finalMsg = state.sprite.messages.at(-1);
+  assert.equal(finalMsg?.visualPending, false);
+  assert.match(finalMsg?.text || "", /ac-view/);
+  assert.match(finalMsg?.text || "", /4,156/);
+  await controller.hangupSpritePhoneCall();
+});
+
+test("Server HTTP /api/assistant/voice-turn flushes early tts_chunk without duplicate replay and emits async visual_card after audio", async (t) => {
+  const root = await mkdtemp(join(os.tmpdir(), "ac-butler-http-"));
+  const dataDir = join(root, "data");
+  await mkdir(dataDir, { recursive: true });
+  const seedAnalytics = new UsageAnalyticsStore({ dataDir, isEnabled: () => true });
+  await seedAnalytics.recordBatch([
+    { type: "action", target: "chat.send_turn", device: "mobile" },
+    { type: "action", target: "chat.send_turn", device: "mobile" },
+    { type: "action", target: "thread.open", device: "desktop" },
+  ]);
+
+  const env = { ...process.env, HOME: root, USERPROFILE: root, AC_MEMORY_VAULT: "", AGENT_CONTROL_DISABLE_AUTOMATIONS: "1" };
+  const srv = await createAgentControlServer({
+    port: 0,
+    dataDir,
+    env,
+    requireAuth: false,
+    providers: [],
+    disableRelay: true,
+    disableTunnel: true,
+    disableUpdateCheck: true,
+  });
+  t.after(async () => {
+    await srv.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  await srv.start();
+
+  const synthCalls = [];
+  srv.overviewService.voiceService.synthesizeSpeech = async ({ text }) => {
+    synthCalls.push(text);
+    return {
+      audioBase64: Buffer.from("WAV:" + text).toString("base64"),
+      mimeType: "audio/wav",
+      provider: "kokoro",
+      text,
+      expectedMs: 400,
+    };
+  };
+  srv.overviewService.assistant.llm = new AssistantLLM({
+    dataDir,
+    config: { enabled: true },
+    completeImpl: async (input) => {
+      const head = '{"spokenReply":"首句先播报结论。第二句紧接着补充细节。",';
+      input.onDelta?.(head, head);
+      await new Promise((r) => setTimeout(r, 95));
+      const tail = '"reply":"核心大盘结论已就绪。","visualIntent":"usage_dashboard","intent":"chat","confidence":"high"}';
+      input.onDelta?.(tail, head + tail);
+      return head + tail;
+    },
+  });
+
+  const res = await fetch(`${srv.url}/api/assistant/voice-turn`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+    body: JSON.stringify({
+      transcriptText: "帮我看一下最新数据大盘",
+      callId: "http-decouple-1",
+      sessionId: "http-decouple-1",
+      tts: true,
+    }),
+  });
+  assert.equal(res.status, 200);
+  const events = (await res.text()).trim().split("\n").filter(Boolean).map(JSON.parse);
+  const types = events.map((e) => e.type);
+
+  const firstTtsIdx = types.indexOf("tts_chunk");
+  const answerIdx = types.indexOf("answer");
+  const visualIdx = types.indexOf("visual_card");
+  const doneIdx = types.indexOf("done");
+
+  assert.ok(firstTtsIdx >= 0, "必须输出 tts_chunk");
+  assert.ok(firstTtsIdx < answerIdx, `首包早发语音应先于完整 answer 到达: ${types.join(" -> ")}`);
+  assert.ok(visualIdx > answerIdx, `visual_card 必须在 answer 与语音之后异步送达: ${types.join(" -> ")}`);
+  assert.ok(visualIdx < doneIdx, "visual_card 应在 done 前送达");
+
+  const ttsChunks = events.filter((e) => e.type === "tts_chunk");
+  assert.deepEqual(
+    ttsChunks.map((e) => e.text),
+    ["首句先播报结论。", "第二句紧接着补充细节。"],
+    "早发分句绝不能在 answer 到达后重复下发",
+  );
+  assert.equal(synthCalls.length, 2, "每个分句只应调用一次 TTS 合成");
+
+  const visualEvt = events[visualIdx];
+  assert.match(visualEvt.visualMarkdown, /ac-view/);
+  assert.match(visualEvt.visualMarkdown, /RemoDeck 本机实时数据大盘/);
 });

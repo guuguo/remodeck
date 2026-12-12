@@ -607,7 +607,7 @@ export function createSpritePhoneController({
         ...(turn.overlapBotText ? { overlapBotText: turn.overlapBotText } : {}),
       };
 
-      const handlePhoneAnswer = async (heardTextVal, answerObj, { ttsPayload = null, streamTts = false } = {}) => {
+      const handlePhoneAnswer = async (heardTextVal, answerObj, { ttsPayload = null, streamTts = false, existingSpeechToken = 0 } = {}) => {
         if (!state.sprite.phoneCallActive) return 0;
         state.sprite.transcribing = false;
         state.sprite.busy = false;
@@ -650,14 +650,20 @@ export function createSpritePhoneController({
             );
           }
         }
-        let speechToken = 0;
+        let speechToken = existingSpeechToken || 0;
         if (streamTts) {
-          speechToken = audio.beginSpriteSpeechStream(spokenText, { turnId, endpointTiming: turn.endpointTiming });
+          if (speechToken && speechToken === state.sprite.speechToken && state.sprite.speaking) {
+            state.sprite.lastSpokenReply = spokenText;
+          } else {
+            speechToken = audio.beginSpriteSpeechStream(spokenText, { turnId, endpointTiming: turn.endpointTiming });
+          }
         } else {
           transitionPhonePhase("speaking", { turnId });
         }
         pushSpriteMessage({
           role: "sprite",
+          turnId,
+          visualPending: Boolean(answer.visualPending),
           tone: answer.mood || "report",
           text: answer.text || answer.spokenReply || "我在听。",
           spokenText,
@@ -743,11 +749,27 @@ export function createSpritePhoneController({
           return;
         }
         if (evt.type === "answer") {
-          speechToken = await handlePhoneAnswer(evt.heardText, evt.answer, { streamTts: true });
+          speechToken = await handlePhoneAnswer(evt.heardText, evt.answer, { streamTts: true, existingSpeechToken: speechToken });
           return;
         }
         if (evt.type === "tts_chunk") {
+          if (!speechToken) {
+            state.sprite.transcribing = false;
+            speechToken = audio.beginSpriteSpeechStream(evt.text || evt.tts?.text || "…", { turnId, endpointTiming: turn.endpointTiming });
+          }
           if (speechToken) audio.enqueueSpriteTtsChunk(speechToken, evt.tts);
+          return;
+        }
+        if (evt.type === "visual_card" && evt.visualMarkdown) {
+          const msgs = state.sprite.messages || [];
+          const targetMsg = [...msgs].reverse().find((m) => m.role !== "user" && (!evt.turnId || !m.turnId || m.turnId === evt.turnId));
+          if (targetMsg) {
+            targetMsg.text = `${targetMsg.text || ""}\n\n${evt.visualMarkdown}`.trim();
+            targetMsg.visualPending = false;
+          }
+          const rawMatch = String(evt.visualMarkdown).match(/```(?:ac-view|remodeck-view|visual-card)\s*\n([\s\S]*?)```/i);
+          if (rawMatch?.[1]) state.sprite.activeVisualRaw = rawMatch[1].trim();
+          renderSpriteAssistantMount();
           return;
         }
         if (evt.type === "done") {

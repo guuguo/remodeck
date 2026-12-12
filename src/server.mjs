@@ -1667,11 +1667,27 @@ export async function createAgentControlServer({
             signal: abortController.signal,
           });
           if (abortController.signal.aborted || response.writableEnded || response.destroyed) return;
+          const { _visualTask: visualTask, ...publicResult } = result || {};
           if (streaming) {
-            const { trace: _trace, ...answer } = result;
+            const { trace: _trace, ...answer } = publicResult;
             writeLine({ type: "answer", ...answer });
+            if (visualTask && !response.writableEnded && !response.destroyed) {
+              const vis = await overviewService.assistant.composeAsyncVisualCard(visualTask, { signal: abortController.signal }).catch(() => null);
+              if (vis?.visualMarkdown && !response.writableEnded && !response.destroyed) {
+                writeLine({ type: "visual_card", visualMarkdown: vis.visualMarkdown });
+              }
+            }
             response.end();
-          } else sendJson(response, 200, result, { requestId });
+          } else {
+            if (visualTask) {
+              const vis = await overviewService.assistant.composeAsyncVisualCard(visualTask, { signal: abortController.signal }).catch(() => null);
+              if (vis?.visualMarkdown) {
+                publicResult.text = `${publicResult.text || ""}\n\n${vis.visualMarkdown}`.trim();
+              }
+              delete publicResult.visualPending;
+            }
+            sendJson(response, 200, publicResult, { requestId });
+          }
         } catch (error) {
           if (abortController.signal.aborted || error?.aborted || error?.name === "AbortError") {
             if (response.headersSent && !response.writableEnded) response.end();
@@ -2450,7 +2466,7 @@ export async function createAgentControlServer({
         void overviewService.getOverview({ allowCached: true, maxCacheAgeMs: 20_000 }).catch(() => {});
         const [warm, popped] = await Promise.all([
           voiceService.warmAssistantCall({
-            sessionId: String(body?.sessionId || "").trim(),
+            sessionId: String(body?.sessionId || body?.callId || "").trim(),
             modelKey: String(body?.modelKey || "auto").trim() || "auto",
           }),
           overviewService.assistant.popPendingVoiceNotices({ limit: 2 }).catch(() => ({ notices: [], remainingCount: 0 })),
@@ -2616,6 +2632,10 @@ export async function createAgentControlServer({
           let firstTtsSynthesisMs = 0;
           let prefetchedTtsHit = false;
           let answer = null;
+          const earlyFlushedSegments = [];
+          const earlyArchiveTasks = [];
+          let earlyLastProvider = "none";
+          let deferredVisualTask = null;
 
           if (pendingEntry && overlapMs === 0 && fastConfirmRe.test(heardText)) {
             let executedAction = null;
@@ -2652,18 +2672,53 @@ export async function createAgentControlServer({
                   afterPlaybackText: String(asrResult?.afterPlaybackText || "").trim(),
                 }
               : null;
+            let askSettled = false;
+            let earlyFlushChain = Promise.resolve();
+            const queuedEarlySet = new Set();
             const onSpokenReply = (wantsNdjson && wantTts)
               ? (earlyText, { complete = true } = {}) => {
                   if (response.destroyed || response.writableEnded) return;
                   const segments = splitSpeechSegments(earlyText);
                   if (!complete && Array.from(segments[0] || "").length < 4) return;
                   if (!spokenReadyMs) spokenReadyMs = Date.now() - llmStartedAt;
-                  for (const segment of complete ? segments : segments.slice(0, 1)) {
-                    if (!prefetchedTts.has(segment)) prefetchedTts.set(segment, synthesizeSegment(segment));
+                  const readySegments = complete ? segments : segments.slice(0, 1);
+                  for (const segment of readySegments) {
+                    if (!prefetchedTts.has(segment)) {
+                      prefetchedTts.set(segment, synthesizeSegment(segment));
+                    }
+                    if (!queuedEarlySet.has(segment)) {
+                      queuedEarlySet.add(segment);
+                      const synthPromise = prefetchedTts.get(segment);
+                      earlyFlushChain = earlyFlushChain.then(async () => {
+                        const { tts: chunkTts, synthesisMs } = await synthPromise;
+                        if (!askSettled) await new Promise((r) => setTimeout(r, 35));
+                        // Only flush early when ask() is still busy (e.g. dispatching or finishing tail JSON);
+                        // if ask() settled synchronously first, let the normal post-answer loop emit in classic order.
+                        if (askSettled || response.destroyed || response.writableEnded || !chunkTts?.audioBase64) return;
+                        prefetchedTtsHit = true;
+                        if (chunkTts.provider) earlyLastProvider = chunkTts.provider;
+                        const idx = earlyFlushedSegments.length;
+                        if (!firstTtsChunkMs) {
+                          firstTtsChunkMs = Date.now() - turnStartedAt;
+                          firstTtsSynthesisMs = synthesisMs;
+                        }
+                        earlyFlushedSegments.push(segment);
+                        writeNdjson({ type: "tts_chunk", index: idx, total: 0, early: true, text: segment, tts: chunkTts });
+                        earlyArchiveTasks.push(spritePhoneArchive.saveAudio({
+                          callId,
+                          turnId,
+                          role: "ai",
+                          index: idx,
+                          audioBase64: chunkTts.audioBase64,
+                          mimeType: chunkTts.mimeType || "audio/mp3",
+                        }));
+                      }).catch(() => {});
+                    }
                   }
                 }
               : null;
-            answer = await overviewService.assistant.ask({
+            try {
+              answer = await overviewService.assistant.ask({
               text: heardText,
               history: body.history,
               focus: body.focus,
@@ -2679,6 +2734,14 @@ export async function createAgentControlServer({
               onSpokenReply,
               onTrace: ({ step }) => { if (step === "compose") contextMs = Date.now() - llmStartedAt; },
             });
+            } finally {
+              askSettled = true;
+            }
+            await earlyFlushChain;
+            if (answer?._visualTask) {
+              deferredVisualTask = answer._visualTask;
+              delete answer._visualTask;
+            }
           }
 
           if (answer && !answer.proposal) {
@@ -2724,17 +2787,35 @@ export async function createAgentControlServer({
             return;
           }
 
+          const earlyFlushedRef = earlyFlushedSegments;
+          const earlyArchiveRef = earlyArchiveTasks;
+          const earlyProvRef = earlyLastProvider;
+          const visualTaskRef = deferredVisualTask;
+          const visualCardPromise = visualTaskRef
+            ? overviewService.assistant.composeAsyncVisualCard(visualTaskRef).catch(() => null)
+            : null;
+
           if (wantsNdjson) {
             writeNdjson({ type: "answer", turnId, heardText, asrEngine: asrResult?.engine || "", answer });
             if (wantTts && spokenText && !response.destroyed) {
               const ttsStartedAt = Date.now();
               const segments = splitSpeechSegments(spokenText);
               const total = segments.length;
-              prefetchedTtsHit = segments.some((segment) => prefetchedTts.has(segment));
-              const synthTasks = segments.map((segment) => prefetchedTts.get(segment) ?? synthesizeSegment(segment));
-              const archiveTasks = [];
-              let lastProvider = "none";
-              for (let i = 0; i < total; i += 1) {
+              prefetchedTtsHit = prefetchedTtsHit || segments.some((segment) => prefetchedTts.has(segment));
+              let matchedEarlyPrefix = 0;
+              while (
+                matchedEarlyPrefix < earlyFlushedRef.length
+                && matchedEarlyPrefix < total
+                && segments[matchedEarlyPrefix] === earlyFlushedRef[matchedEarlyPrefix]
+              ) {
+                matchedEarlyPrefix += 1;
+              }
+              const synthTasks = segments.map((segment, idx) =>
+                idx < matchedEarlyPrefix ? null : (prefetchedTts.get(segment) ?? synthesizeSegment(segment)),
+              );
+              const archiveTasks = [...earlyArchiveRef];
+              let lastProvider = earlyProvRef;
+              for (let i = matchedEarlyPrefix; i < total; i += 1) {
                 if (response.destroyed || response.writableEnded) break;
                 const { tts: chunkTts, synthesisMs } = await synthTasks[i];
                 if (chunkTts?.provider) lastProvider = chunkTts.provider;
@@ -2773,6 +2854,12 @@ export async function createAgentControlServer({
                 totalBytes: files.reduce((sum, file) => sum + (file?.bytes || 0), 0),
               }));
             }
+            if (visualCardPromise && !response.destroyed && !response.writableEnded) {
+              const vis = await visualCardPromise;
+              if (vis?.visualMarkdown && !response.destroyed && !response.writableEnded) {
+                writeNdjson({ type: "visual_card", turnId, visualMarkdown: vis.visualMarkdown });
+              }
+            }
             writeNdjson({ type: "done", turnId });
             response.end();
             return;
@@ -2806,6 +2893,11 @@ export async function createAgentControlServer({
               aiAudioPaths: savedAi ? [savedAi.path] : [],
               totalBytes: savedAi?.bytes || 0,
             });
+          }
+          if (visualCardPromise && answer) {
+            const vis = await visualCardPromise;
+            if (vis?.visualMarkdown) answer.text = `${answer.text || ""}\n\n${vis.visualMarkdown}`.trim();
+            delete answer.visualPending;
           }
           sendJson(response, 200, {
             ok: true,

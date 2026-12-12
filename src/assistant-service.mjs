@@ -635,7 +635,134 @@ export class AssistantService {
     return { candidates: (matched.length ? matched.map((h) => h.topic) : topics).slice(0, 2) };
   }
 
-    async #readCachedProviderInfo() {
+    buildUsageDashboardVisualSpec(usage) {
+    if (!usage || typeof usage !== "object") return null;
+    const blocks = [
+      {
+        type: "metrics",
+        items: [
+          { label: `近 ${usage.windowDays || 14} 天事件`, value: Number(usage.totalEvents || 0).toLocaleString("en-US"), tone: "good", hint: `活跃 ${usage.activeDays || 0} 天` },
+          { label: "有效交互操作", value: Number(usage.totalActionEvents || 0).toLocaleString("en-US"), tone: "accent", hint: `历史累计 ${Number(usage.totalEventsAllTime || usage.totalEvents || 0).toLocaleString("en-US")}` },
+          { label: "手机端占比", value: `${usage.deviceSplit?.mobilePct ?? 0}%`, delta: `${usage.deviceSplit?.mobile ?? 0} 次`, tone: "good" },
+          { label: "桌面端占比", value: `${usage.deviceSplit?.desktopPct ?? 0}%`, delta: `${usage.deviceSplit?.desktop ?? 0} 次` },
+        ],
+      },
+    ];
+    if ((usage.deviceSplit?.mobile || 0) + (usage.deviceSplit?.desktop || 0) > 0) {
+      blocks.push({
+        type: "chart",
+        chartType: "donut",
+        heading: "终端设备操作分布",
+        unit: " 次",
+        items: [
+          { label: "手机端", value: usage.deviceSplit.mobile || 0, color: "#38bdf8" },
+          { label: "桌面端", value: usage.deviceSplit.desktop || 0, color: "#a78bfa" },
+        ],
+      });
+    }
+    if (Array.isArray(usage.topActions) && usage.topActions.length) {
+      blocks.push({
+        type: "chart",
+        chartType: "hbar",
+        heading: "高频核心操作 Top",
+        unit: " 次",
+        items: usage.topActions.slice(0, 5).map((a) => ({ label: a.label || a.target, value: a.count || 0 })),
+      });
+    }
+    if (Array.isArray(usage.dailyCounts) && usage.dailyCounts.length >= 2) {
+      blocks.push({
+        type: "chart",
+        chartType: "line",
+        heading: "近期每日活跃趋势",
+        unit: " 条",
+        items: usage.dailyCounts.slice(-8).map((d) => ({ label: String(d.date || "").slice(5), value: d.count || 0 })),
+      });
+    }
+    return {
+      title: "RemoDeck 本机实时数据大盘",
+      subtitle: `最近 ${usage.windowDays || 14} 天 · 活跃 ${usage.activeDays || 0} 天`,
+      blocks,
+    };
+  }
+
+  buildParkStatusVisualSpec(overview) {
+    const topics = topicsOf(overview);
+    const liveCount = (overview?.radar?.liveThreads || []).length;
+    const pendingCount = (overview?.radar?.pendingThreads || []).length;
+    const harvestCount = Number(overview?.assistantBadges?.harvest || 0);
+    const tickets = Array.isArray(overview?.assistantTickets) ? overview.assistantTickets : [];
+    const rows = topics.slice(0, 8).map((tp) => [
+      tp.name || tp.id,
+      String((tp.activeThreads || []).filter((t) => t.live).length),
+      String((tp.activeThreads || []).length),
+      shortText(tp.nextStep || tp.summary?.progress || "待命", 28),
+    ]);
+    return {
+      title: "全局项目与在途任务看板",
+      subtitle: `共 ${topics.length} 个项目 · ${tickets.length} 项追踪任务`,
+      blocks: [
+        {
+          type: "metrics",
+          items: [
+            { label: "运行中会话", value: String(liveCount), tone: liveCount > 0 ? "good" : "accent" },
+            { label: "待拍板审批", value: String(pendingCount), tone: pendingCount > 0 ? "urgent" : "accent" },
+            { label: "待验收成果", value: String(harvestCount), tone: harvestCount > 0 ? "warn" : "accent" },
+            { label: "在途追踪任务", value: String(tickets.length) },
+          ],
+        },
+        ...(rows.length ? [{
+          type: "table",
+          heading: "核心项目实时状态",
+          columns: ["项目", "在跑", "活跃会话", "当前进展"],
+          rows,
+        }] : []),
+      ],
+    };
+  }
+
+  async composeAsyncVisualCard(visualTask = {}, { signal = null } = {}) {
+    if (!visualTask || signal?.aborted) return null;
+    const { intent = "", question = "", spokenReply = "", visualBrief = "", modelKey = "auto" } = visualTask;
+    let spec = null;
+    if (intent === "usage_dashboard") {
+      const usage = await this.#readCompactUsageSummary();
+      spec = this.buildUsageDashboardVisualSpec(usage);
+    } else if (intent === "park_status") {
+      const ov = await this.getOverview({ allowCached: true, maxCacheAgeMs: 20_000 }).catch(() => null);
+      if (ov) spec = this.buildParkStatusVisualSpec(ov);
+    } else if (intent === "custom" && typeof this.llm?.composeVisual === "function") {
+      const [usage, ov] = await Promise.all([
+        this.#readCompactUsageSummary(),
+        this.getOverview({ allowCached: true, maxCacheAgeMs: 20_000 }).catch(() => null),
+      ]);
+      const compactTopics = ov ? topicsOf(ov).slice(0, 6).map((t) => ({
+        id: t.id,
+        name: t.name,
+        liveThreads: (t.activeThreads || []).filter((th) => th.live).length,
+        activeThreads: (t.activeThreads || []).length,
+        nextStep: shortText(t.nextStep || t.summary?.progress || "", 60),
+      })) : [];
+      spec = await this.llm.composeVisual({
+        question,
+        spokenReply,
+        visualBrief,
+        park: {
+          ...(usage ? { usageSummary: usage } : {}),
+          ...(compactTopics.length ? { topics: compactTopics } : {}),
+        },
+        sources: Array.isArray(visualTask.sources) ? visualTask.sources.slice(0, 4) : [],
+        modelKey,
+        signal,
+      });
+    }
+    if (!spec) return null;
+    return {
+      spec,
+      visualMarkdown: "```ac-view\n" + JSON.stringify(spec) + "\n```",
+    };
+  }
+
+  async #readCachedProviderInfo() {
     if (typeof this.hub?.listProvidersAndProfiles !== "function") return null;
     const nowMs = this.now();
     if (this.#providersCache.value && (nowMs - this.#providersCache.at) < 45_000) {
@@ -1233,10 +1360,15 @@ export class AssistantService {
     let focusTopicId = topic?.id || "";
     let mood = first?.type === "harvest" ? "good" : first ? "worry" : "report";
     let clientEffect = null, proposal = null, executedAction = null, chatRes = null, clearedProposal = false;
+    const asksUsage = /大盘|埋点|使用情况|使用习惯|统计|点击|停留|占比|活跃|指标|telemetry|usage/i.test(text);
+    const usageSummary = (asksUsage || this.#usageCache.value)
+      ? await this.#readCompactUsageSummary()
+      : null;
+    let evidenceSources = [];
 
     if (hasModel) {
       let remaining = mode === "phone" ? 2200 : 5500;
-      const evidenceSources = records.map((r, i) => {
+      evidenceSources = records.map((r, i) => {
         const body = shortText(r.text, Math.max(0, Math.min(300, remaining)));
         remaining -= Array.from(body).length;
         return {
@@ -1250,10 +1382,6 @@ export class AssistantService {
         };
       });
       const conversation = (input.history || []).slice(-8).map((h) => ({ role: h.role, text: shortText(h.text, 400) })).filter((h) => h.text);
-      const asksUsage = /大盘|埋点|使用情况|使用习惯|统计|点击|停留|占比|活跃|指标|telemetry|usage/i.test(text);
-      const usageSummary = (asksUsage || this.#usageCache.value)
-        ? await this.#readCompactUsageSummary()
-        : null;
       if (asksUsage && usageSummary) {
         evidenceSources.unshift({
           id: `S${evidenceSources.length + 1}`,
@@ -1420,10 +1548,36 @@ export class AssistantService {
       actions.push({ label: first.type === "harvest" ? "收菜" : first.threadId ? "续做" : "稍后", type: "card_action",
         payload: { cardId: first.id, action: first.type === "harvest" ? "harvest" : first.threadId ? "continue" : "snooze" } });
     }
+    const alreadyHasVisual = /```(?:ac-view|remodeck-view|visual-card)\b/i.test(answerText);
+    const wantsVisualByQuery = /视觉|图表|面板|展台|大盘|画个图|画一个.*图|画张.*图|可视化|柱状图|折线图|饼图|雷达图|环形图/i.test(text);
+    let resolvedVisualIntent = !alreadyHasVisual ? (chatRes?.visualIntent || "") : "";
+    if (!alreadyHasVisual && !resolvedVisualIntent && wantsVisualByQuery) {
+      resolvedVisualIntent = asksUsage ? "usage_dashboard" : (/项目|任务|全局|进度/.test(text) ? "park_status" : (hasModel ? "custom" : ""));
+    }
+    let deferredVisualTask = null;
+    if (!alreadyHasVisual && resolvedVisualIntent) {
+      if (mode !== "phone" && resolvedVisualIntent === "usage_dashboard" && usageSummary) {
+        const spec = this.buildUsageDashboardVisualSpec(usageSummary);
+        if (spec) answerText += "\n\n```ac-view\n" + JSON.stringify(spec) + "\n```";
+      } else if (mode !== "phone" && resolvedVisualIntent === "park_status") {
+        const spec = this.buildParkStatusVisualSpec(overview);
+        if (spec) answerText += "\n\n```ac-view\n" + JSON.stringify(spec) + "\n```";
+      } else {
+        deferredVisualTask = {
+          intent: resolvedVisualIntent,
+          question: shortText(text, 400),
+          spokenReply,
+          visualBrief: chatRes?.visualBrief || "",
+          sources: evidenceSources.slice(0, 4),
+          modelKey,
+        };
+      }
+    }
     return {
       kind: "answer",
       text: answerText,
       spokenReply,
+      ...(deferredVisualTask ? { visualPending: true, _visualTask: deferredVisualTask } : {}),
       sources,
       links,
       actions: actions.slice(0, 3),
