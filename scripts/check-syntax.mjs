@@ -6,7 +6,7 @@ import * as acorn from "acorn";
 
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-const SKIP_DIRS = new Set(["node_modules", ".git", "vendor", "dist"]);
+const SKIP_DIRS = new Set(["node_modules", ".git", "vendor", "dist", "artifacts", "projects"]);
 
 const COMMON_GLOBALS = new Set([
   "Array", "ArrayBuffer", "BigInt", "Boolean", "DataView", "Date", "Error",

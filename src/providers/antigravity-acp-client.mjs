@@ -361,6 +361,7 @@ export class AntigravityAcpClient extends EventEmitter {
   #launch;
   #clientCapabilities;
   #agentName;
+  #promptTimeoutMs;
 
   constructor({
     appDataDir = "",
@@ -372,6 +373,7 @@ export class AntigravityAcpClient extends EventEmitter {
     launch = null,
     clientCapabilities = {},
     agentName = "Antigravity",
+    promptTimeoutMs = PROMPT_TIMEOUT_MS,
   } = {}) {
     super();
     this.#appDataDir = appDataDir;
@@ -383,6 +385,7 @@ export class AntigravityAcpClient extends EventEmitter {
     this.#launch = launch;
     this.#clientCapabilities = clientCapabilities;
     this.#agentName = agentName;
+    this.#promptTimeoutMs = Number(promptTimeoutMs) > 0 ? Number(promptTimeoutMs) : PROMPT_TIMEOUT_MS;
   }
 
   get skipPermissions() {
@@ -508,6 +511,7 @@ export class AntigravityAcpClient extends EventEmitter {
       return;
     }
     if (hasId && msg.method) {
+      this.touchSessionPrompt(msg.params?.sessionId);
       this.emit("serverRequest", msg);
       return;
     }
@@ -516,11 +520,23 @@ export class AntigravityAcpClient extends EventEmitter {
       if (sessionId && this.#replayingSessions.has(sessionId)) {
         return; // Suppress history replay notifications while session/load runs.
       }
+      this.touchSessionPrompt(sessionId);
       this.emit("sessionUpdate", msg.params);
       return;
     }
     if (msg.method) {
+      this.touchSessionPrompt(msg.params?.sessionId);
       this.emit("notification", msg);
+    }
+  }
+
+  touchSessionPrompt(sessionId) {
+    const cleanId = String(sessionId || "").trim();
+    if (!cleanId) return;
+    for (const entry of this.#pending.values()) {
+      if (entry.method === "session/prompt" && entry.sessionId === cleanId && typeof entry.resetTimer === "function") {
+        entry.resetTimer();
+      }
     }
   }
 
@@ -533,24 +549,49 @@ export class AntigravityAcpClient extends EventEmitter {
 
   #sendRequest(method, params, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
     const id = this.#nextId++;
+    const key = String(id);
+    const sessionId = String(params?.sessionId || "");
     return new Promise((resolveReq, rejectReq) => {
-      const timer = setTimeout(() => {
-        this.#pending.delete(String(id));
-        rejectReq(new Error(`${this.#agentName} ACP 请求超时 (${method})`));
-      }, timeoutMs);
-      timer.unref?.();
-      this.#pending.set(String(id), {
+      const onTimeout = () => {
+        if (!this.#pending.delete(key)) return;
+        if (method === "session/prompt" && sessionId) {
+          this.#loadedSessions.delete(sessionId);
+          try {
+            this.#writeLine({
+              jsonrpc: "2.0",
+              method: "session/cancel",
+              params: { sessionId, _meta: null },
+            });
+          } catch {}
+        }
+        rejectReq(Object.assign(new Error(`${this.#agentName} ACP 请求超时 (${method})`), {
+          code: "request_timeout",
+          method,
+        }));
+      };
+      const entry = {
         resolve: resolveReq,
         reject: rejectReq,
-        timer,
+        timer: null,
         method,
-        sessionId: String(params?.sessionId || ""),
-      });
+        sessionId,
+        resetTimer: null,
+      };
+      const armTimer = () => {
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.timer = setTimeout(onTimeout, timeoutMs);
+        entry.timer.unref?.();
+      };
+      if (method === "session/prompt") {
+        entry.resetTimer = armTimer;
+      }
+      armTimer();
+      this.#pending.set(key, entry);
       try {
         this.#writeLine({ jsonrpc: "2.0", id, method, params });
       } catch (error) {
-        clearTimeout(timer);
-        this.#pending.delete(String(id));
+        clearTimeout(entry.timer);
+        this.#pending.delete(key);
         rejectReq(error);
       }
     });
@@ -641,11 +682,11 @@ export class AntigravityAcpClient extends EventEmitter {
     return { reasoningEffort };
   }
 
-  async sendPrompt(sessionId, promptBlocks) {
+  async sendPrompt(sessionId, promptBlocks, timeoutMs = this.#promptTimeoutMs) {
     return this.request("session/prompt", {
       sessionId,
       prompt: promptBlocks,
-    }, PROMPT_TIMEOUT_MS);
+    }, timeoutMs);
   }
 
   async cancel(sessionId) {

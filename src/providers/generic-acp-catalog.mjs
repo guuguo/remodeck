@@ -47,8 +47,8 @@ export const BUILTIN_ACP_CLI_CATALOG = Object.freeze([
     envVar: "OPENCODE_BIN",
     acpArgs: ["acp"],
     loginArgs: ["auth", "login"],
-    npmPackage: "opencode-ai",
-    manualHint: "请执行 npm install -g opencode-ai",
+    npmPackage: "@opencode/cli",
+    manualHint: "请执行 npm install -g @opencode/cli",
     authDomains: [],
   }),
   Object.freeze({

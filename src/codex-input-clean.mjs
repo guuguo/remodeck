@@ -20,7 +20,7 @@ const CODEX_HEARTBEAT_START_RE = /^\s*(?:```(?:xml)?\s*\n)?<heartbeat\b/i;
 const CODEX_HEARTBEAT_BLOCK_RE = /(?:```(?:xml)?\s*\n)?<heartbeat\b[^>]*>([\s\S]*?)<\/heartbeat>(?:\s*```)?/i;
 const CODEX_HEARTBEAT_INCOMPLETE_RE = /(?:```(?:xml)?\s*\n)?<heartbeat\b[^>]*>([\s\S]*)$/i;
 const HTML_SPACE_ENTITY_RE = /(?:&#x0*20;|&#0*32;|&nbsp;)/gi;
-const RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
+const RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
 
 function stripWrappingQuotes(value = "") {
   const s = String(value || "").trim();

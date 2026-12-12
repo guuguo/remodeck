@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { formatCompositeThreadId } from "../composite-id.mjs";
+import { hasValidImageMagic } from "../file-preview.mjs";
 import { defaultDataDir } from "../instance-identity.mjs";
 import { isBypassPermissionMode, normalizePermissionMode } from "../permissions.mjs";
 import {
@@ -25,6 +26,53 @@ function isSessionLoadUnsupportedError(error) {
   if (Number(error.code) === -32601) return true;
   const msg = String(error.message || "");
   return /method not found|not implemented|unsupported|load.?session|session\/load/i.test(msg);
+}
+
+function isActiveAcpPromptError(error) {
+  return /already has an active acp prompt/i.test(String(error?.message || ""));
+}
+
+const ACP_INLINE_IMAGE_EXT_BY_SUBTYPE = {
+  png: ".png",
+  jpg: ".jpg",
+  jpeg: ".jpg",
+  webp: ".webp",
+  gif: ".gif",
+  "svg+xml": ".svg",
+};
+
+async function persistAcpUserImagePart(image, { cacheRoot = "", threadKey = "" } = {}) {
+  const rawUrl = typeof image === "string" ? image : (image?.dataUrl || image?.url || "");
+  const name = (typeof image === "object" && String(image?.name || "").trim()) || "图片";
+  if (!cacheRoot || !threadKey || rawUrl.length <= 64 * 1024) {
+    return { type: "image", url: rawUrl, ...(name !== "图片" ? { name } : {}) };
+  }
+  const match = rawUrl.match(/^data:image\/(png|jpe?g|webp|gif|svg\+xml);base64,([A-Za-z0-9+/=\s]+)$/i);
+  const ext = match ? ACP_INLINE_IMAGE_EXT_BY_SUBTYPE[match[1].toLowerCase()] : "";
+  if (!ext) return { type: "image", url: rawUrl };
+  const bytes = Buffer.from(match[2], "base64");
+  if (!bytes.length || !hasValidImageMagic(bytes.subarray(0, ext === ".svg" ? 4096 : 12), ext)) {
+    return { type: "image", url: rawUrl };
+  }
+  const scopeHash = createHash("sha256").update(String(threadKey)).digest("hex").slice(0, 16);
+  const digest = createHash("sha256").update(bytes).digest("hex").slice(0, 24);
+  const dir = resolve(cacheRoot, "inline", scopeHash);
+  const filePath = resolve(dir, `inline-${digest}${ext}`);
+  const exists = await stat(filePath).then((st) => st.isFile()).catch(() => false);
+  if (!exists) {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await writeFile(filePath, bytes, { mode: 0o600 });
+  }
+  return { type: "localImage", path: filePath, name };
+}
+
+function shouldRecycleClientOnPromptError(error) {
+  if (!error) return false;
+  return (
+    error.code === "request_timeout"
+    || /ACP 请求超时 \(session\/prompt\)/.test(String(error.message || ""))
+    || isActiveAcpPromptError(error)
+  );
 }
 
 function buildResumeContextPrompt(thread, latestText) {
@@ -64,6 +112,7 @@ export class GenericAcpClient extends AntigravityAcpClient {
     clientCapabilities = { fs: { readTextFile: true, writeTextFile: true }, terminal: true },
     authorize = async () => false,
     spawnImpl = spawn,
+    promptTimeoutMs,
   } = {}) {
     super({
       executable,
@@ -72,6 +121,7 @@ export class GenericAcpClient extends AntigravityAcpClient {
       agentName,
       launch: { args: [...args], cwd, env },
       clientCapabilities,
+      promptTimeoutMs,
     });
     this.#env = env;
     this.#authorize = authorize;
@@ -137,13 +187,16 @@ export class GenericAcpClient extends AntigravityAcpClient {
         });
         const proc = this.#spawn(launch.command, launch.args, launch.options);
         const terminalId = randomUUID();
-        const term = { proc, output: "", truncated: false, exitStatus: null };
-        const publish = () => this.emit("terminalOutput", {
-          terminalId,
-          command: [p.command, ...(p.args || [])].join(" "),
-          output: term.output,
-          exitStatus: term.exitStatus,
-        });
+        const term = { proc, output: "", truncated: false, exitStatus: null, sessionId: String(p.sessionId || "") };
+        const publish = () => {
+          if (term.sessionId) this.touchSessionPrompt(term.sessionId);
+          this.emit("terminalOutput", {
+            terminalId,
+            command: [p.command, ...(p.args || [])].join(" "),
+            output: term.output,
+            exitStatus: term.exitStatus,
+          });
+        };
         const limit = Math.max(1, Math.min(Number(p.outputByteLimit) || 64 * 1024, 1024 * 1024));
         const append = (chunk) => {
           term.output += chunk;
@@ -236,6 +289,11 @@ export class GenericAcpProvider {
   #writes = Promise.resolve();
   #threads = new Map();
   #clients = new Map();
+  #busyClients = new Set();
+  #idleClientTtlMs;
+  #maxClients;
+  #promptTimeoutMs;
+  #idleClientTimer;
   #runtimeSessionIds = new Map();
   #active = new Map();
   #operations = new Map();
@@ -253,6 +311,9 @@ export class GenericAcpProvider {
     resolveImpl = resolveExecutableCrossPlatform,
     spawnImpl = spawn,
     resolveMcpServers = null,
+    idleClientTtlMs = Number(env.AGENT_CONTROL_ACP_IDLE_TTL_MS ?? 10 * 60 * 1000),
+    maxClients = Number(env.AGENT_CONTROL_ACP_MAX_CLIENTS ?? 3),
+    promptTimeoutMs,
   } = {}) {
     if (!spec?.id) {
       throw new Error("GenericAcpProvider requires a valid spec.id");
@@ -265,6 +326,9 @@ export class GenericAcpProvider {
     this.#dataDir = dataDir;
     this.#resolveImpl = resolveImpl;
     this.#spawnImpl = spawnImpl;
+    this.#idleClientTtlMs = idleClientTtlMs;
+    this.#maxClients = maxClients;
+    this.#promptTimeoutMs = promptTimeoutMs;
     this.#resolveMcpServers = typeof resolveMcpServers === "function" ? resolveMcpServers : null;
     this.threadsFile = resolve(dataDir, `acp-threads-${this.id}.json`);
     this.setCallbacks({ onEvent, onServerRequest });
@@ -447,14 +511,32 @@ export class GenericAcpProvider {
     return this.#runtimeSessionIds.get(rawId) || rawId;
   }
 
+  #syncIdleClientTimer() {
+    if (!this.#clients.size || !(this.#idleClientTtlMs > 0)) {
+      clearInterval(this.#idleClientTimer);
+      this.#idleClientTimer = null;
+    } else if (!this.#idleClientTimer) {
+      this.#idleClientTimer = setInterval(() => {
+        const cutoff = Date.now() - this.#idleClientTtlMs;
+        for (const [rawId, entry] of this.#clients) {
+          if (!this.#active.has(rawId) && !this.#busyClients.has(rawId) && entry.lastUsedAt <= cutoff) {
+            void this.closeThreadClient(rawId);
+          }
+        }
+      }, Math.min(this.#idleClientTtlMs, 30_000));
+      this.#idleClientTimer.unref();
+    }
+  }
+
   async #client(thread) {
     const settings = JSON.stringify([thread.model, thread.reasoningEffort, thread.permissionMode]);
     const previous = this.#clients.get(thread.rawId);
-    if (previous?.settings === settings && previous.client.isConnected) return previous.client;
+    if (previous?.settings === settings && previous.client.isConnected) {
+      previous.lastUsedAt = Date.now();
+      return previous.client;
+    }
     if (previous) {
-      this.#clients.delete(thread.rawId);
-      this.#runtimeSessionIds.delete(thread.rawId);
-      await previous.client.close().catch(() => {});
+      await this.closeThreadClient(thread.rawId);
     }
 
     const profile = this.#profile();
@@ -473,6 +555,7 @@ export class GenericAcpProvider {
       env: this.#childEnv(),
       agentName: this.label,
       spawnImpl: this.#spawnImpl,
+      promptTimeoutMs: this.#promptTimeoutMs,
       authorize: (msg) => new Promise((done) => {
         const id = `operation-${randomUUID()}`;
         this.#operations.set(id, { done, rawId: thread.rawId, thread });
@@ -546,6 +629,7 @@ export class GenericAcpProvider {
       if (current?.client === client) {
         this.#clients.delete(thread.rawId);
         this.#runtimeSessionIds.delete(thread.rawId);
+        this.#syncIdleClientTimer();
       }
       for (const [opId, op] of [...this.#operations.entries()]) {
         if (op?.thread === thread || op?.rawId === thread.rawId) {
@@ -555,7 +639,16 @@ export class GenericAcpProvider {
       }
     });
 
-    this.#clients.set(thread.rawId, { client, settings });
+    this.#clients.set(thread.rawId, { client, settings, lastUsedAt: Date.now() });
+    this.#syncIdleClientTimer();
+    if (this.#maxClients > 0 && this.#clients.size > this.#maxClients) {
+      const oldest = [...this.#clients.entries()].sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
+      for (const [rawId] of oldest) {
+        if (this.#clients.size <= this.#maxClients) break;
+        if (rawId === thread.rawId || this.#active.has(rawId) || this.#busyClients.has(rawId)) continue;
+        await this.closeThreadClient(rawId);
+      }
+    }
     return client;
   }
 
@@ -703,15 +796,20 @@ export class GenericAcpProvider {
       firstUserText: text,
       turns: [],
     };
-    const client = await this.#client(thread);
+    this.#busyClients.add(thread.rawId);
+    let client;
     try {
+      client = await this.#client(thread);
       const created = await client.newSession({ cwd: thread.cwd, mcpServers: this.#sessionMcpServers() });
       this.#captureDiscoveredModels(created);
       if (!created?.sessionId) throw new Error(`${this.label} 未返回会话 ID`);
       const draft = thread.rawId;
       thread.rawId = created.sessionId;
+      this.#busyClients.add(thread.rawId);
+      this.#busyClients.delete(draft);
       this.#clients.set(thread.rawId, this.#clients.get(draft));
       this.#clients.delete(draft);
+      this.#clients.get(thread.rawId).lastUsedAt = Date.now();
       this.#runtimeSessionIds.set(thread.rawId, created.sessionId);
       await this.#configureSessionModel(client, created.sessionId, thread.model);
       this.#threads.set(thread.rawId, thread);
@@ -721,11 +819,70 @@ export class GenericAcpProvider {
         : { turn: null };
       return { thread: this.#summary(thread), turn: sent.turn };
     } catch (error) {
-      await client.close().catch(() => {});
+      await client?.close().catch(() => {});
       this.#clients.delete(thread.rawId);
       this.#runtimeSessionIds.delete(thread.rawId);
+      this.#syncIdleClientTimer();
       throw error;
+    } finally {
+      this.#busyClients.delete(thread.rawId);
+      const entry = this.#clients.get(thread.rawId);
+      if (entry) entry.lastUsedAt = Date.now();
     }
+  }
+
+  async #prepareSession(thread, { text = "", images = [], excludeTurn = null } = {}) {
+    const rawId = thread.rawId;
+    const client = await this.#client(thread);
+    await client.ensureReady();
+    const loadSupported = client.initializeResult?.agentCapabilities?.loadSession !== false;
+    const existingRuntime = this.#runtimeSessionIds.get(rawId);
+    let sessionIdToPrompt = rawId;
+    let usedFreshFallback = false;
+    if (existingRuntime) {
+      sessionIdToPrompt = existingRuntime;
+    } else if (loadSupported) {
+      try {
+        const loaded = await client.ensureSessionLoaded(rawId, { cwd: thread.cwd, mcpServers: this.#sessionMcpServers() });
+        this.#captureDiscoveredModels(loaded);
+        this.#runtimeSessionIds.set(rawId, rawId);
+        sessionIdToPrompt = rawId;
+      } catch (loadErr) {
+        if (!isSessionLoadUnsupportedError(loadErr)) throw loadErr;
+        const fresh = await client.newSession({ cwd: thread.cwd, mcpServers: this.#sessionMcpServers() });
+        this.#captureDiscoveredModels(fresh);
+        if (!fresh?.sessionId) throw loadErr;
+        this.#runtimeSessionIds.set(rawId, fresh.sessionId);
+        sessionIdToPrompt = fresh.sessionId;
+        usedFreshFallback = true;
+      }
+    } else {
+      const fresh = await client.newSession({ cwd: thread.cwd, mcpServers: this.#sessionMcpServers() });
+      this.#captureDiscoveredModels(fresh);
+      if (!fresh?.sessionId) throw new Error(`${this.label} 未返回会话 ID`);
+      this.#runtimeSessionIds.set(rawId, fresh.sessionId);
+      sessionIdToPrompt = fresh.sessionId;
+      usedFreshFallback = true;
+    }
+
+    await this.#configureSessionModel(client, sessionIdToPrompt, thread.model);
+
+    const priorTurns = excludeTurn
+      ? (thread.turns || []).filter((item) => item !== excludeTurn)
+      : (thread.turns || []);
+    const promptText = usedFreshFallback && priorTurns.length > 0
+      ? buildResumeContextPrompt({ turns: priorTurns }, text)
+      : String(text);
+    const prompt = [{ type: "text", text: promptText }];
+    for (const image of images) {
+      const url = typeof image === "string" ? image : image.dataUrl || image.url || "";
+      const match = url.match(/^data:([^;]+);base64,([\s\S]+)$/);
+      if (!match) {
+        throw Object.assign(new Error(`${this.label} 图片需要上传为内嵌图片`), { status: 400 });
+      }
+      prompt.push({ type: "image", mimeType: match[1], data: match[2] });
+    }
+    return { client, sessionIdToPrompt, prompt };
   }
 
   async sendTurn({
@@ -736,9 +893,13 @@ export class GenericAcpProvider {
     model = "",
     effort = "",
     permissionMode = "",
+    steer = false,
   } = {}) {
     this.#profile(profileId);
     await this.#load();
+    if (steer && this.#active.has(rawId)) {
+      await this.interrupt({ rawId, waitMs: 4_500, forceRelease: true }).catch(() => {});
+    }
     if (this.#active.has(rawId)) {
       throw Object.assign(new Error(`${this.label} 会话正在运行，请加入排队`), { status: 409, code: "thread_busy" });
     }
@@ -749,6 +910,11 @@ export class GenericAcpProvider {
     thread.reasoningEffort = effort || thread.reasoningEffort;
     thread.permissionMode = normalizePermissionMode(permissionMode || thread.permissionMode);
 
+    const compositeThreadId = formatCompositeThreadId(this.id, "default", rawId);
+    const previewCacheRoot = resolve(dirname(this.threadsFile), "image-previews");
+    const persistedImages = await Promise.all(
+      images.map((image) => persistAcpUserImagePart(image, { cacheRoot: previewCacheRoot, threadKey: compositeThreadId })),
+    );
     const turn = {
       id: `${this.id}-turn-${randomUUID()}`,
       status: "inProgress",
@@ -760,61 +926,20 @@ export class GenericAcpProvider {
         type: "userMessage",
         content: [
           { type: "text", text },
-          ...images.map((image) => ({ type: "image", url: typeof image === "string" ? image : image.dataUrl || image.url })),
+          ...persistedImages,
         ],
       }],
     };
-    const active = { turn, text: "", thought: "", phase: `${this.label} 执行中`, seq: 0, segment: 0 };
+    let resolveDone;
+    const done = new Promise((r) => { resolveDone = r; });
+    const active = { turn, text: "", thought: "", phase: `${this.label} 执行中`, seq: 0, segment: 0, done };
     this.#active.set(rawId, active);
 
     let client;
     let sessionIdToPrompt = rawId;
-    let usedFreshFallback = false;
+    let prompt;
     try {
-      client = await this.#client(thread);
-      await client.ensureReady();
-      const loadSupported = client.initializeResult?.agentCapabilities?.loadSession !== false;
-      const existingRuntime = this.#runtimeSessionIds.get(rawId);
-      if (existingRuntime) {
-        sessionIdToPrompt = existingRuntime;
-      } else if (loadSupported) {
-        try {
-          const loaded = await client.ensureSessionLoaded(rawId, { cwd: thread.cwd, mcpServers: this.#sessionMcpServers() });
-          this.#captureDiscoveredModels(loaded);
-          this.#runtimeSessionIds.set(rawId, rawId);
-          sessionIdToPrompt = rawId;
-        } catch (loadErr) {
-          if (!isSessionLoadUnsupportedError(loadErr)) throw loadErr;
-          const fresh = await client.newSession({ cwd: thread.cwd, mcpServers: this.#sessionMcpServers() });
-          this.#captureDiscoveredModels(fresh);
-          if (!fresh?.sessionId) throw loadErr;
-          this.#runtimeSessionIds.set(rawId, fresh.sessionId);
-          sessionIdToPrompt = fresh.sessionId;
-          usedFreshFallback = true;
-        }
-      } else {
-        const fresh = await client.newSession({ cwd: thread.cwd, mcpServers: this.#sessionMcpServers() });
-        this.#captureDiscoveredModels(fresh);
-        if (!fresh?.sessionId) throw new Error(`${this.label} 未返回会话 ID`);
-        this.#runtimeSessionIds.set(rawId, fresh.sessionId);
-        sessionIdToPrompt = fresh.sessionId;
-        usedFreshFallback = true;
-      }
-
-      await this.#configureSessionModel(client, sessionIdToPrompt, thread.model);
-
-      const promptText = usedFreshFallback && thread.turns.length > 0
-        ? buildResumeContextPrompt(thread, text)
-        : String(text);
-      const prompt = [{ type: "text", text: promptText }];
-      for (const image of images) {
-        const url = typeof image === "string" ? image : image.dataUrl || image.url || "";
-        const match = url.match(/^data:([^;]+);base64,([\s\S]+)$/);
-        if (!match) {
-          throw Object.assign(new Error(`${this.label} 图片需要上传为内嵌图片`), { status: 400 });
-        }
-        prompt.push({ type: "image", mimeType: match[1], data: match[2] });
-      }
+      ({ client, sessionIdToPrompt, prompt } = await this.#prepareSession(thread, { text, images }));
 
       thread.turns.push(turn);
       thread.updatedAt = turn.startedAt;
@@ -830,7 +955,13 @@ export class GenericAcpProvider {
         if (error && turn.status === "failed") turn.error = { message: error.message };
         thread.updatedAt = turn.completedAt;
         await this.#save();
-        this.#active.delete(rawId);
+        if (error && shouldRecycleClientOnPromptError(error) && this.#clients.get(rawId)?.client === client) {
+          await this.closeThreadClient(rawId);
+        }
+        if (this.#active.get(rawId) === active) this.#active.delete(rawId);
+        const entry = this.#clients.get(rawId);
+        if (entry) entry.lastUsedAt = Date.now();
+        resolveDone();
         this.#emit("turn_completed", rawId, {
           turnId: turn.id,
           status: turn.status,
@@ -839,16 +970,35 @@ export class GenericAcpProvider {
         });
       };
 
-      void client.sendPrompt(sessionIdToPrompt, prompt)
+      const runPrompt = async () => {
+        try {
+          return await client.sendPrompt(sessionIdToPrompt, prompt);
+        } catch (error) {
+          if (active.interrupted || active.seq > 0 || !isActiveAcpPromptError(error)) {
+            throw error;
+          }
+          if (this.#clients.get(rawId)?.client === client) {
+            await this.closeThreadClient(rawId);
+          }
+          if (active.interrupted) return { stopReason: "cancelled" };
+          ({ client, sessionIdToPrompt, prompt } = await this.#prepareSession(thread, { text, images, excludeTurn: turn }));
+          if (active.interrupted) return { stopReason: "cancelled" };
+          return client.sendPrompt(sessionIdToPrompt, prompt);
+        }
+      };
+
+      void runPrompt()
         .then((response) => finish(null, response), (error) => finish(error))
         .catch((error) => {
-          this.#active.delete(rawId);
+          if (this.#active.get(rawId) === active) this.#active.delete(rawId);
+          resolveDone();
           this.#emit("turn_completed", rawId, { turnId: turn.id, status: "failed", error: { message: error.message } });
         });
 
       return { thread: this.#summary(thread), turn: { id: turn.id, status: "inProgress", startedAt: turn.startedAt } };
     } catch (error) {
-      this.#active.delete(rawId);
+      if (this.#active.get(rawId) === active) this.#active.delete(rawId);
+      resolveDone();
       throw error;
     }
   }
@@ -868,7 +1018,7 @@ export class GenericAcpProvider {
     return { ok: true };
   }
 
-  async interrupt({ rawId } = {}) {
+  async interrupt({ rawId, waitMs = 0, forceRelease = false } = {}) {
     const active = this.#active.get(rawId);
     if (!active) return { ok: true, alreadyIdle: true };
     active.interrupted = true;
@@ -879,21 +1029,60 @@ export class GenericAcpProvider {
       }
     }
     const targetSessionId = this.#runtimeSessionIdFor(rawId);
-    await this.#clients.get(rawId)?.client.cancel(targetSessionId);
-    return { ok: true, turnId: active.turn.id };
+    const client = this.#clients.get(rawId)?.client;
+    await client?.cancel(targetSessionId).catch(() => {});
+    if (waitMs > 0 && this.#active.get(rawId) === active) {
+      let timer;
+      await Promise.race([
+        active.done,
+        new Promise((r) => {
+          timer = setTimeout(r, waitMs);
+          timer.unref?.();
+        }),
+      ]);
+      clearTimeout(timer);
+    }
+    let forceReleased = false;
+    if (forceRelease && this.#active.get(rawId) === active) {
+      forceReleased = (client?.abortSessionPrompt(targetSessionId, "中断等待超时，已强制释放会话") || 0) > 0;
+      if (this.#clients.get(rawId)?.client === client) {
+        await this.closeThreadClient(rawId);
+      }
+      let timer;
+      await Promise.race([
+        active.done,
+        new Promise((r) => {
+          timer = setTimeout(r, 200);
+          timer.unref?.();
+        }),
+      ]);
+      clearTimeout(timer);
+      if (this.#active.get(rawId) === active) {
+        this.#active.delete(rawId);
+      }
+    }
+    return { ok: true, turnId: active.turn.id, ...(forceRelease ? { forceReleased } : {}) };
   }
 
   async probeProfile(profileId = "default") {
-    this.#profile(profileId);
-    const thread = {
-      rawId: "probe",
+    const profile = this.#profile(profileId);
+    if (!profile.installed) {
+      throw Object.assign(
+        new Error(`未安装 ${this.label} CLI${this.spec.manualHint ? `，${this.spec.manualHint}` : ""}`),
+        { status: 503, code: "cli_not_installed" },
+      );
+    }
+    const args = Array.isArray(this.spec.acpArgs) ? this.spec.acpArgs : ["--acp"];
+    const client = new GenericAcpClient({
+      executable: profile.executable,
+      args,
       cwd: resolveUserHome(this.#env),
-      model: this.spec.defaultModel || "default",
-      reasoningEffort: "",
-      permissionMode: "safe",
-    };
+      env: this.#childEnv(),
+      agentName: this.label,
+      spawnImpl: this.#spawnImpl,
+      promptTimeoutMs: this.#promptTimeoutMs,
+    });
     const started = Date.now();
-    const client = await this.#client(thread);
     try {
       await client.ensureReady();
       const agentInfo = client.initializeResult?.agentInfo || null;
@@ -905,7 +1094,6 @@ export class GenericAcpProvider {
       };
     } finally {
       await client.close().catch(() => {});
-      this.#clients.delete("probe");
     }
   }
 
@@ -954,15 +1142,14 @@ export class GenericAcpProvider {
     if (!entry) return;
     this.#clients.delete(rawId);
     this.#runtimeSessionIds.delete(rawId);
+    this.#syncIdleClientTimer();
     await entry.client.close().catch(() => {});
   }
 
   async recycleIdleClients() {
-    for (const [rawId, entry] of [...this.#clients.entries()]) {
-      if (this.#active.has(rawId)) continue;
-      this.#clients.delete(rawId);
-      this.#runtimeSessionIds.delete(rawId);
-      await entry.client.close().catch(() => {});
+    for (const [rawId] of [...this.#clients.entries()]) {
+      if (this.#active.has(rawId) || this.#busyClients.has(rawId)) continue;
+      await this.closeThreadClient(rawId);
     }
   }
 
@@ -971,6 +1158,7 @@ export class GenericAcpProvider {
     this.#operations.clear();
     const entries = [...this.#clients.values()];
     this.#clients.clear();
+    this.#syncIdleClientTimer();
     this.#runtimeSessionIds.clear();
     await Promise.all(entries.map(({ client }) => client.close().catch(() => {})));
     await this.#writes.catch(() => {});

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { appendFileSync, existsSync, unlinkSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
@@ -119,6 +120,9 @@ rl.on("line", async (line) => {
 
   if (msg.method === "session/cancel") {
     const sid = msg.params?.sessionId;
+    if (process.env.MOCK_ACP_CANCEL_LOG) {
+      try { appendFileSync(process.env.MOCK_ACP_CANCEL_LOG, `${sid}\n`); } catch {}
+    }
     const sess = sessions.get(sid);
     if (sess?.cancel) sess.cancel();
     return;
@@ -134,7 +138,49 @@ rl.on("line", async (line) => {
     const sess = sessions.get(sid) || { cwd: process.cwd(), model: "mock-fast" };
     sessions.set(sid, sess);
 
+    if (process.env.MOCK_ACP_PID_LOG) {
+      try { appendFileSync(process.env.MOCK_ACP_PID_LOG, `${process.pid}\n`); } catch {}
+    }
+
+    if (sess.activePrompt) {
+      writeMsg({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32603, message: `Internal error: Session already has an active ACP prompt: ${sid}` },
+      });
+      return;
+    }
+
+    if (activePrompt.includes("[MOCK_ACP_STALE_ACTIVE]") && process.env.MOCK_ACP_STALE_ONCE_FILE && existsSync(process.env.MOCK_ACP_STALE_ONCE_FILE)) {
+      try { unlinkSync(process.env.MOCK_ACP_STALE_ONCE_FILE); } catch {}
+      writeMsg({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32603, message: `Internal error: Session already has an active ACP prompt: ${sid}` },
+      });
+      return;
+    }
+
+    sess.activePrompt = true;
     try {
+      if (activePrompt.includes("[MOCK_ACP_SILENT_HANG]")) {
+        sess.cancel = () => {};
+        await new Promise(() => {});
+        return;
+      }
+
+      if (activePrompt.includes("[MOCK_ACP_STREAM_SLOW]")) {
+        for (let i = 1; i <= 5; i += 1) {
+          await new Promise((r) => setTimeout(r, 45));
+          emitUpdate(sid, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: `进度${i} ` },
+          });
+        }
+        writeMsg({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+        return;
+      }
+
       emitUpdate(sid, {
         sessionUpdate: "agent_thought_chunk",
         content: { type: "text", text: "正在思考并分析请求…" },
@@ -206,6 +252,16 @@ rl.on("line", async (line) => {
         return;
       }
 
+      if (activePrompt.includes("[MOCK_ACP_HANG_CANCEL]")) {
+        emitUpdate(sid, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "卡住且忽略取消…" },
+        });
+        sess.cancel = () => {};
+        await new Promise(() => {});
+        return;
+      }
+
       if (activePrompt.includes("[MOCK_ACP_SLOW]")) {
         emitUpdate(sid, {
           sessionUpdate: "agent_message_chunk",
@@ -249,6 +305,8 @@ rl.on("line", async (line) => {
         id: msg.id,
         error: { code: -32000, message: error.message || "mock error" },
       });
+    } finally {
+      sess.activePrompt = false;
     }
   }
 });

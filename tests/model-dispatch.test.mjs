@@ -30,6 +30,7 @@ test("profile note persists in ThreadMetaStore and normalizes in profile health"
 
 test("ProviderHub.listDispatchModels reports availability, notes, defaultInfo, and recommendations", async () => {
   const dir = await mkdtemp(join(os.tmpdir(), "ac-dispatch-hub-"));
+  let hub = null;
   try {
     const store = createThreadMetaStore({ filePath: join(dir, "thread-meta.json") });
     await store.setProfileMeta("codex:primary", {
@@ -110,7 +111,7 @@ test("ProviderHub.listDispatchModels reports availability, notes, defaultInfo, a
       },
     };
 
-    const hub = new ProviderHub({
+    hub = new ProviderHub({
       providers: [mockCodex, mockClaude],
       metaStore: store,
       dataDir: dir,
@@ -142,6 +143,7 @@ test("ProviderHub.listDispatchModels reports availability, notes, defaultInfo, a
     assert.equal(onlyAvail.profiles.length, 2);
     assert.ok(onlyAvail.profiles.every((p) => p.available));
   } finally {
+    await hub?.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

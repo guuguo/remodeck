@@ -361,14 +361,23 @@ function buildClaudePromptContent(text, images = []) {
   const blocks = [];
   for (const image of images) {
     const src = typeof image === "string" ? image : (image?.dataUrl || image?.url || "");
-    const match = src.match(/^data:([^;]+);base64,(.+)$/);
+    const match = src.match(/^data:([^;]+);base64,([\s\S]+)$/);
     if (match) {
+      const mediaType = match[1].trim().toLowerCase();
+      if (mediaType === "image/svg+xml") {
+        const svgText = Buffer.from(match[2], "base64").toString("utf8").trim();
+        const safeName = String(image?.name || "image.svg").replace(/[\r\n"<>]/g, "_");
+        if (svgText) {
+          blocks.push({ type: "text", text: `<svg_attachment name="${safeName}">\n${svgText}\n</svg_attachment>` });
+        }
+        continue;
+      }
       blocks.push({
         type: "image",
         source: {
           type: "base64",
-          media_type: match[1],
-          data: match[2],
+          media_type: mediaType,
+          data: match[2].replace(/\s+/g, ""),
         },
       });
     }

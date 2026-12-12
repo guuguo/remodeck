@@ -282,5 +282,5 @@ export function isIgnorableTurnError(error) {
   const msg = extractErrorMessage(error);
   if (/ACP 请求超时 \(session\/prompt\)/.test(msg)) return true;
   if (NON_ACCOUNT_TURN_ERROR_RE.test(msg)) return true;
-  return /(?:interrupted|aborted|cancelled|canceled|已中断|already has an active writer|\bactive writer\b|thread is busy|正在运行|已被.*占用|被本地客户端占用)/i.test(msg);
+  return /(?:interrupted|aborted|cancelled|canceled|已中断|already has an active writer|\bactive writer\b|already has an active acp prompt|thread is busy|正在运行|已被.*占用|被本地客户端占用)/i.test(msg);
 }
