@@ -8,7 +8,8 @@ Summary: Adds Web AI browser bridge, thin MCP server, Computer Use Cua Driver se
 
 ### Added
 
-- **MCP projects, skills, and command permissions**: Select existing projects and search or select all skills. Enabling command execution also enables existing Gemini connections; turning it off blocks subsequent commands. Commands run as the host user and are disabled by default.
+- **MCP projects, skills, file-edit, and command permissions**: Select existing projects, search or select all skills, and control atomic workspace file editing (`remodeck_workspace_edit`, blocking `.env`, `.git`, and credential files) separately from host command execution. Existing Gemini connections follow both switches dynamically; both are disabled by default.
+- **Recent tasks and compact sidebar**: Find conversations across projects by recent activity or completion, with project capsules, directly in the sidebar or list view. Agent filters are in the display menu, and the search field stays visible in the project toolbar.
 - **Web AI Bridge**: Connect signed-in Gemini, AI Studio, and ChatGPT web tabs via the Chrome extension or userscript and manage web chats directly from the console.
 - **Thin MCP Server & Structured Handoff**: Added a lightweight read-only MCP server, structured cross-agent handoff, and built-in terminal presets for custom ACP CLIs. Gemini web can connect through the fixed relay using OAuth PKCE for read-only memory, task, and authorized project file access with token refresh.
 - **Desktop Computer Use Setup**: Added one-click Cua Driver installation and OS permission guidance in Settings so agents can safely inspect and operate native desktop windows.
@@ -24,6 +25,7 @@ Summary: Adds Web AI browser bridge, thin MCP server, Computer Use Cua Driver se
 
 ### Improved
 
+- Keep the Agent selector visible in the composer, showing the current Agent even when switching is disabled for an existing conversation; support inline thumbnails and full-size zoomable vector previews for `.svg` images (hardened with active-content sanitization and sandbox CSP), plus one-click compressed preview for oversized remote videos with automatic 7-day temp cache cleanup.
 - **Antigravity CLI Compatibility**: Preserve legacy model and effort configuration while honoring configuration capabilities returned by newer ACP servers, including Orchestrator Neon selection. Current `agy` ACP does not expose orchestrator effort controls; the UI explains this limitation, and unsupported selections are no longer recorded as applied. To customize planner and executor efforts, run the task in the `agy` terminal and adjust them with `/model`.
 - **Unified Settings Modal**: Consolidated multi-instance management, memory & skills, updates, and extensions/bridges into one unified Settings dialog.
 - **Voice Call Latency & Barge-In**: Improved sentence chunking, streaming speech playback, and barge-in cancellation so phone-mode replies start faster and interrupt cleanly.

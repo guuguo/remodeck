@@ -1,6 +1,6 @@
-import { renderUnifiedAccountRows } from "./unified-accounts.js?v=20261211sidebarc";
-import { accountTypeLabel, credentialSourceLabel, MISSING_KEY_HINT } from "./account-setup.js?v=20261211sidebarc";
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebarc";
+import { renderUnifiedAccountRows } from "./unified-accounts.js?v=20261211sidebard";
+import { accountTypeLabel, credentialSourceLabel, MISSING_KEY_HINT } from "./account-setup.js?v=20261211sidebard";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebard";
 
 export const PROVIDER_META = Object.freeze({
   all: { id: "all", label: "全部", short: "全部" },
@@ -662,8 +662,12 @@ export function resolveAntigravityModelSelection(modelId = "") {
 }
 
 export function compactModelBadgeLabel(rawModel = "") {
-  const clean = String(rawModel || "").trim();
-  if (!clean) return "默认";
+  const rawClean = String(rawModel || "").trim();
+  if (!rawClean) return "默认";
+  const slashIdx = rawClean.lastIndexOf("/");
+  const clean = slashIdx >= 0 && rawClean.slice(slashIdx + 1).trim()
+    ? rawClean.slice(slashIdx + 1).trim()
+    : rawClean;
   const lower = clean.toLowerCase();
   const effortSuffix = /\bxhigh\b/i.test(clean)
     ? " XH"
@@ -1920,6 +1924,7 @@ export function compactProfileChipText(profile) {
   if (!isGenericStripped) return stripped;
   if (profile.id === "desktop") return "桌面";
   if (profile.id === "cli") return "CLI";
+  if (profile.protocol === "acp" && !profile.account?.email && label) return label;
   const accountHandle = compactAccountHandle(profile);
   if (accountHandle) return accountHandle;
   if (stripped) return stripped;

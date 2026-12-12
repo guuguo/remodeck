@@ -1,6 +1,6 @@
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebarc";
-import { extractCodexGoalContext } from "./codex-goal-context.js?v=20261211sidebarc";
-import { extractCodexSkillContexts } from "./codex-skill-context.js?v=20261211sidebarc";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebard";
+import { extractCodexGoalContext } from "./codex-goal-context.js?v=20261211sidebard";
+import { extractCodexSkillContexts } from "./codex-skill-context.js?v=20261211sidebard";
 
 export function escapeHtml(value) {
   return String(value ?? "")
@@ -18,7 +18,7 @@ function sanitizeHref(rawHref) {
   return "#";
 }
 
-const CLIENT_RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
+const CLIENT_RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
 const CLIENT_PREVIEW_FILE_EXT_RE = /\.(?:png|jpe?g|webp|gif|md|mdx|txt|log|json|jsonl|ya?ml|toml|xml|svg|html?|css|scss|mjs|cjs|js|jsx|tsx?|py|sh|zsh|sql|csv|tsv|mp4|webm|mov|mp3|wav|m4a|ogg|pdf|go|rs|java|kt|swift|vue|svelte)$/i;
 
 function splitClientFileRefAndAnchor(rawRef = "") {
@@ -141,6 +141,10 @@ export function clearFailedThreadImages() {
 
 function buildThreadImageUrls(threadId, filePath) {
   const base = `./api/thread/image?threadId=${encodeURIComponent(threadId)}&path=${encodeURIComponent(filePath)}`;
+  if (/\.svg(?:$|[?#])/i.test(String(filePath || ""))) {
+    const raw = `${base}&raw=1`;
+    return { thumbSrc: raw, inlineSrc: raw, previewSrc: raw, rawSrc: raw };
+  }
   return {
     thumbSrc: `${base}&w=480&q=68`,
     inlineSrc: `${base}&w=960&q=70`,
@@ -252,11 +256,71 @@ export function formatClipboardFilesAsMarkdownLinks({
   return links.join(" ");
 }
 
+function decodeBase64Utf8(b64) {
+  const clean = String(b64 || "").replace(/\s+/g, "");
+  if (typeof globalThis.Buffer === "function") {
+    return globalThis.Buffer.from(clean, "base64").toString("utf8");
+  }
+  if (typeof atob === "function" && typeof TextDecoder !== "undefined") {
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  }
+  return "";
+}
+
+function encodeBase64Utf8(text) {
+  if (typeof globalThis.Buffer === "function") {
+    return globalThis.Buffer.from(String(text || ""), "utf8").toString("base64");
+  }
+  if (typeof btoa === "function" && typeof TextEncoder !== "undefined") {
+    const bytes = new TextEncoder().encode(String(text || ""));
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+  return "";
+}
+
+function sanitizeInlineSvgMarkup(svgText) {
+  const sample = String(svgText || "").replace(/^\uFEFF/, "").trimStart();
+  if (!sample || sample.includes("\x00") || /^(?:<!doctype\s+html\b|<html\b)/i.test(sample) || /<!entity\b/i.test(sample)) {
+    return "";
+  }
+  if (!/<svg(?=[\s>/])/i.test(sample)) return "";
+  return String(svgText || "")
+    .replace(/<!DOCTYPE\s+[^>\[<]*\[[\s\S]*?\]\s*>/gi, "")
+    .replace(/<!ENTITY\b[^>]*>/gi, "")
+    .replace(/<script\b[^>]*\/>/gi, "")
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, "")
+    .replace(/<handler\b[^>]*\/>/gi, "")
+    .replace(/<handler\b[\s\S]*?<\/handler\s*>/gi, "")
+    .replace(/<(?:iframe|object|embed|applet|base)\b[\s\S]*?<\/(?:iframe|object|embed|applet|base)\s*>/gi, "")
+    .replace(/<(?:iframe|object|embed|applet|base)\b[^>]*\/?>/gi, "")
+    .replace(/<meta\b[^>]*http-equiv\b[^>]*\/?>/gi, "")
+    .replace(/<(?:set|animate|animateTransform|animateMotion|animateColor)\b[^>]*\battributeName\s*=\s*(?:"\s*(?:on[a-z0-9_-]+|(?:xlink:)?href)\s*"|'\s*(?:on[a-z0-9_-]+|(?:xlink:)?href)\s*'|\s*(?:on[a-z0-9_-]+|(?:xlink:)?href)(?=[\s/>]))[^>]*\/?>/gi, "")
+    .replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/gi, "")
+    .replace(/(\s+(?:xlink:href|href|src|action|formaction)\s*=\s*)(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*'|\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^\s>]*)/gi, '$1"#"');
+}
+
 function sanitizeImageSrc(rawSrc) {
   const trimmed = String(rawSrc || "").trim();
   if (!trimmed) return "";
   if (/^https?:/i.test(trimmed)) return trimmed;
-  if (/^data:image\/(?:png|jpe?g|gif|webp|svg\+xml);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) {
+  const svgB64Match = trimmed.match(/^data:image\/svg\+xml;base64,([a-z0-9+/=\s]+)$/i);
+  if (svgB64Match) {
+    try {
+      const decoded = decodeBase64Utf8(svgB64Match[1]);
+      const cleaned = sanitizeInlineSvgMarkup(decoded);
+      if (!cleaned) return "";
+      const reencoded = encodeBase64Utf8(cleaned);
+      return reencoded ? `data:image/svg+xml;base64,${reencoded}` : "";
+    } catch {
+      return "";
+    }
+  }
+  if (/^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) {
     return trimmed.replace(/\s+/g, "");
   }
   return "";
@@ -941,7 +1005,7 @@ const CLIENT_HEARTBEAT_START_RE = /^\s*(?:```(?:xml)?\s*\n)?<heartbeat\b/i;
 const CLIENT_HEARTBEAT_BLOCK_RE = /(?:```(?:xml)?\s*\n)?<heartbeat\b[^>]*>([\s\S]*?)<\/heartbeat>(?:\s*```)?/i;
 const CLIENT_HEARTBEAT_INCOMPLETE_RE = /(?:```(?:xml)?\s*\n)?<heartbeat\b[^>]*>([\s\S]*)$/i;
 const CLIENT_HTML_SPACE_RE = /(?:&#x0*20;|&#0*32;|&nbsp;)/gi;
-const CLIENT_RASTER_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
+const CLIENT_RASTER_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
 const CLIENT_CLAUDE_SYS_PREFIX_RE = /\[SYSTEM NOTIFICATION - NOT USER INPUT\](?:[^\n]*\n?){0,6}?(?=\s*<task-notification\b|\s*$)/gi;
 const CLIENT_CLAUDE_TASK_NOTIF_RE = /<task-notification\b[^>]*>([\s\S]*?)<\/task-notification>/gi;
 const CLIENT_CLAUDE_CROSS_SESSION_RE = /(?:^|\n)[ \t]*(?:Another Claude session sent a message:\s*\n?)?<cross-session-message\b([^>]*)>([\s\S]*?)<\/cross-session-message>/gi;
@@ -2230,8 +2294,12 @@ function extractAgentOutputImagePaths(text = "", maxCount = 6) {
 }
 
 function shortModelName(rawModel = "") {
-  const clean = String(rawModel || "").trim();
-  if (!clean) return "";
+  const rawClean = String(rawModel || "").trim();
+  if (!rawClean) return "";
+  const slashIdx = rawClean.lastIndexOf("/");
+  const clean = slashIdx >= 0 && rawClean.slice(slashIdx + 1).trim()
+    ? rawClean.slice(slashIdx + 1).trim()
+    : rawClean;
   const lower = clean.toLowerCase();
   const effortSuffix = /\bxhigh\b/i.test(clean)
     ? " XH"

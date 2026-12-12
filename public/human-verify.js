@@ -1,4 +1,4 @@
-import { apiGet, apiPost } from "./api-client.js?v=20261211sidebarc";
+import { apiGet, apiPost } from "./api-client.js?v=20261211sidebard";
 
 function escapeHtml(text) {
   return String(text ?? "")

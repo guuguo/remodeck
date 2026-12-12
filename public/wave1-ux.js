@@ -1,5 +1,5 @@
-import { escapeHtml } from "./markdown.js?v=20261211sidebarc";
-import { MISSING_KEY_HINT } from "./account-setup.js?v=20261211sidebarc";
+import { escapeHtml } from "./markdown.js?v=20261211sidebard";
+import { MISSING_KEY_HINT } from "./account-setup.js?v=20261211sidebard";
 
 export const VIEW_PREF_KEY = "ac-board-view-mode-v3";
 export const PERMISSION_PREF_KEY = "agentControl.permissionMode.v1";

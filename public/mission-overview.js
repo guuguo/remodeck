@@ -1,8 +1,8 @@
-import { t } from "./i18n.js?v=20261211sidebarc";
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebarc";
-import { escapeHtml } from "./markdown.js?v=20261211sidebarc";
-import { formatCompactRelativeTime, projectBaseName } from "./project-board.js?v=20261211sidebarc";
-import { LANDMARK_BADGE_LABELS, ROOM_BLUEPRINTS, computeStudioProgression, partitionRoomTopicsForSlots, readTycoonVisualPrefs } from "./tycoon-3d.js?v=20261211sidebarc";
+import { t } from "./i18n.js?v=20261211sidebard";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebard";
+import { escapeHtml } from "./markdown.js?v=20261211sidebard";
+import { formatCompactRelativeTime, projectBaseName } from "./project-board.js?v=20261211sidebard";
+import { LANDMARK_BADGE_LABELS, ROOM_BLUEPRINTS, computeStudioProgression, partitionRoomTopicsForSlots, readTycoonVisualPrefs } from "./tycoon-3d.js?v=20261211sidebard";
 
 const DEFAULT_STAGES = [
   { index: 1, label: "立项" },
@@ -409,6 +409,7 @@ export function renderBoardViewSwitchHtml(active = "tycoon3d") {
       <div class="mo-view-subswitch" role="tablist" aria-label="列表分组方式">
         <button type="button" class="mo-subview-tab ${active === "overview" ? "is-active" : ""}" data-board-view-mode="overview" aria-selected="${active === "overview"}">按项目</button>
         <button type="button" class="mo-subview-tab ${active === "folders" ? "is-active" : ""}" data-board-view-mode="folders" aria-selected="${active === "folders"}">按目录</button>
+        <button type="button" class="mo-subview-tab ${active === "recent" ? "is-active" : ""}" data-board-view-mode="recent" aria-selected="${active === "recent"}">最近任务</button>
       </div>
     ` : ""}
   `;

@@ -112,7 +112,13 @@ test("Gemini-style OAuth PKCE over the real relay preserves cookie isolation and
     return (await response.json()).result;
   }
   assert.equal((await rpc("initialize", { protocolVersion: "2025-11-25" })).protocolVersion, "2025-11-25");
-  assert.ok((await rpc("tools/list")).tools.filter((tool) => tool.name !== "remodeck_command_execute").every((tool) => tool.annotations.readOnlyHint === true));
+  const listedTools = (await rpc("tools/list")).tools;
+  assert.ok(listedTools.filter((tool) => !["remodeck_command_execute", "remodeck_workspace_edit"].includes(tool.name)).every((tool) => tool.annotations.readOnlyHint === true));
+  const editTool = listedTools.find((tool) => tool.name === "remodeck_workspace_edit");
+  assert.equal(editTool.annotations.readOnlyHint, false);
+  assert.equal(editTool.annotations.destructiveHint, true);
+  assert.equal(editTool.annotations.openWorldHint, false);
+  assert.equal((await rpc("tools/call", { name: "remodeck_workspace_edit", arguments: { cwd: workspace, edits: [{ path: "README.md", oldText: "# Demo", newText: "# Blocked" }] } })).isError, true);
   assert.equal((await rpc("tools/call", { name: "remodeck_command_execute", arguments: { cwd: workspace, command: "node" } })).isError, true);
   const tools = (await rpc("tools/list")).tools.map((tool) => tool.name);
   assert.ok(tools.includes("remodeck_task_handoff"));

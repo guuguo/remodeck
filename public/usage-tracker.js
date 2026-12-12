@@ -147,6 +147,7 @@ function classifyByDataset(el) {
       tycoon3d: "切到 3D 梦工厂",
       overview: "切到 2D 概览",
       folders: "切到列表视图",
+      recent: "切到最近任务",
     };
     return {
       type: "view.switch",

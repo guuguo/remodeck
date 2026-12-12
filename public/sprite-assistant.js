@@ -1,6 +1,6 @@
-import { iconSvg } from "./icons.js?v=20261211sidebarc";
-import { apiUrl, apiPost, isDemoMode } from "./api-client.js?v=20261211sidebarc";
-import { t } from "./i18n.js?v=20261211sidebarc";
+import { iconSvg } from "./icons.js?v=20261211sidebard";
+import { apiUrl, apiPost, isDemoMode } from "./api-client.js?v=20261211sidebard";
+import { t } from "./i18n.js?v=20261211sidebard";
 
 export const SPRITE_PREFS_STORAGE_KEY = "agentControl.spritePrefs.v1";
 

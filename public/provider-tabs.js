@@ -4,7 +4,8 @@ import {
   getDynamicProviderIds,
   providerDisplayName,
   providerShortBadge,
-} from "./instance-switcher.js?v=20261211sidebarc";
+  sortProfilesByAvailability,
+} from "./instance-switcher.js?v=20261211sidebard";
 
 export const PROVIDER_TABS_PREF_KEY = "agentControl.hiddenProviderTabs.v1";
 const coreProviders = Object.keys(PROVIDER_META).filter((id) => id !== "all");
@@ -114,6 +115,7 @@ export function isComposerProviderEligibleProfile(profile) {
   if (profile.installed === false) return false;
   if (profile.online === false) return false;
   if (profile.health?.disabled) return false;
+  if (profile.needsLogin) return false;
   if (profile.quota?.status === "unavailable") return false;
   if (profile.authenticated === false) return false;
   if (profile.account?.signedIn === false) return false;
@@ -122,6 +124,34 @@ export function isComposerProviderEligibleProfile(profile) {
 
 export function isComposerProfileUsable(profile) {
   return isComposerProviderEligibleProfile(profile) && profile.health?.status !== "unavailable";
+}
+
+export function filterContinueTargetProfiles({
+  profiles = [],
+  visibleProfiles = null,
+  visibleProviders = null,
+  hiddenProviderTabs = [],
+} = {}) {
+  const safeProfiles = Array.isArray(profiles) ? profiles : [];
+  const scopedNonWeb = Array.isArray(visibleProfiles) ? visibleProfiles : safeProfiles;
+  const candidatePool = [
+    ...scopedNonWeb.filter((p) => p && p.provider !== "web"),
+    ...safeProfiles.filter((p) => p && p.provider === "web"),
+  ];
+  const providerOrder = Array.isArray(visibleProviders) && visibleProviders.length
+    ? visibleProviders
+    : [...new Set(candidatePool.map((p) => p.provider).filter(Boolean))];
+  const allowedProviders = filterComposerProviders(providerOrder, candidatePool, hiddenProviderTabs);
+  const result = [];
+  for (const provider of allowedProviders) {
+    const scoped = candidatePool.filter(
+      (p) => p.provider === provider && p.installed && isComposerProviderEligibleProfile(p),
+    );
+    if (!scoped.length) continue;
+    const usable = scoped.filter((p) => isComposerProfileUsable(p));
+    result.push(...sortProfilesByAvailability(usable.length ? usable : scoped));
+  }
+  return result;
 }
 
 export function filterComposerProviders(

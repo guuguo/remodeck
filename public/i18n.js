@@ -46,6 +46,27 @@ export function detectInitialLocale(storage = typeof localStorage !== "undefined
 
 // Keyed by exact Simplified Chinese source text so existing templates work without invasive rewrites.
 const DICTIONARY = {
+  "展示方式": {"en": "Display", "zh-TW": "展示方式", "ja": "表示方法", "ko": "표시 방식"},
+  "智能体筛选": {"en": "Agent filter", "zh-TW": "智慧體篩選", "ja": "エージェント絞り込み", "ko": "에이전트 필터"},
+  "搜索会话": {"en": "Search conversations", "zh-TW": "搜尋對話", "ja": "会話を検索", "ko": "대화 검색"},
+  "会话列表展示": {"en": "Conversation list display", "zh-TW": "對話列表展示", "ja": "会話一覧の表示", "ko": "대화 목록 표시"},
+  "会话列表展示与筛选": {"en": "Conversation display and filters", "zh-TW": "對話展示與篩選", "ja": "会話の表示と絞り込み", "ko": "대화 표시 및 필터"},
+  "最近任务": {"en": "Recent tasks", "zh-TW": "最近任務", "ja": "最近のタスク", "ko": "최근 작업"},
+  "最近工作": {"en": "Recent activity", "zh-TW": "最近工作", "ja": "最近の作業", "ko": "최근 활동"},
+  "最近完成": {"en": "Recently completed", "zh-TW": "最近完成", "ja": "最近完了", "ko": "최근 완료"},
+  "最近任务排序": {"en": "Recent task order", "zh-TW": "最近任務排序", "ja": "最近のタスクの並び順", "ko": "최근 작업 정렬"},
+  "跨项目查看最近工作与完成的任务，项目胶囊标明归属": {"en": "See recent activity and completed tasks across projects, with project labels.", "zh-TW": "跨專案查看最近工作與完成的任務，專案標籤標明歸屬", "ja": "プロジェクトのラベル付きで最近の作業と完了したタスクを横断表示", "ko": "프로젝트 라벨로 구분하여 최근 활동과 완료된 작업을 표시합니다"},
+  "显示当前已结束的会话，按最近更新时间排列": {"en": "Finished conversations, sorted by latest update.", "zh-TW": "顯示目前已結束的對話，按最近更新時間排列", "ja": "終了した会話を最終更新順に表示", "ko": "종료된 대화를 최근 업데이트 순서로 표시합니다"},
+  "跨项目按最近更新时间排列，工作中与刚完成的任务都在这里": {"en": "Tasks across projects, sorted by latest update, including ongoing and finished work.", "zh-TW": "跨專案按最近更新時間排列，工作中與剛完成的任務都在這裡", "ja": "進行中と完了したタスクをプロジェクト横断で最終更新順に表示", "ko": "진행 중이거나 완료된 작업을 프로젝트 전체에서 최근 업데이트 순서로 표시합니다"},
+  "暂无匹配的已结束任务": {"en": "No matching completed tasks", "zh-TW": "暫無符合的已結束任務", "ja": "一致する完了タスクはありません", "ko": "일치하는 완료된 작업이 없습니다"},
+  "暂无匹配的最近任务": {"en": "No matching recent tasks", "zh-TW": "暫無符合的最近任務", "ja": "一致する最近のタスクはありません", "ko": "일치하는 최근 작업이 없습니다"},
+  "暂无可用的 Agent": {"en": "No available Agents", "zh-TW": "暫無可用的 Agent", "ja": "利用可能なエージェントがありません", "ko": "사용 가능한 에이전트가 없습니다"},
+  "正在读取图片…": {"en": "Reading image…", "zh-TW": "正在讀取圖片…", "ja": "画像を読み込み中…", "ko": "이미지를 읽는 중…"},
+  "压缩预览": {"en": "Compressed preview", "zh-TW": "壓縮預覽", "ja": "圧縮プレビュー", "ko": "압축 미리보기"},
+  "切换原视频": {"en": "Switch to original video", "zh-TW": "切換原影片", "ja": "元の動画に切替", "ko": "원본 동영상으로 전환"},
+  "下载压缩版": {"en": "Download compressed", "zh-TW": "下載壓縮版", "ja": "圧縮版をダウンロード", "ko": "압축본 다운로드"},
+    "允许编辑项目文件": {"en": "Allow project file edits", "zh-TW": "允許編輯專案檔案", "ja": "プロジェクトファイルの編集を許可", "ko": "프로젝트 파일 편집 허용"},
+  "仅限在授权项目内新建或精确替换文本代码（单批原子提交，自动拦截 .env、.git 与密钥文件），无需开放任意系统命令。": {"en": "Only create or apply exact text edits inside authorized projects (atomic batches; blocks .env, .git, and credential files) without enabling arbitrary system commands.", "zh-TW": "僅限在授權專案內新建或精確替換文字程式碼（單批原子提交，自動攔截 .env、.git 與金鑰檔案），無需開放任意系統命令。", "ja": "認可されたプロジェクト内でのテキスト作成・厳密置換のみを許可します（アトミック一括適用、.env・.git・認証情報ファイルを自動ブロック）。任意のシステムコマンドを開放する必要はありません。", "ko": "승인된 프로젝트 내에서만 텍스트 파일 생성 및 정확한 치환을 허용합니다(원자적 일괄 적용, .env·.git·자격 증명 파일 자동 차단). 임의의 시스템 명령을 허용할 필요가 없습니다."},
   "问{name}：等你拍板的是哪一步？或者说‘分配任务…’": { en: "Ask about {name}: which decision is waiting? Or say “dispatch…”", "zh-TW": "問{name}：等你決定的是哪一步？或說「分配任务…」", "ja": "{name}について：どの判断待ち？または「割り当て…」", "ko": "{name}: 어떤 결정을 기다리나요? 또는 ‘배정…’" },
   "问{name}：这轮收菜的依据是什么？或者说‘分配任务…’": { en: "Ask about {name}: what is ready for review? Or say “dispatch…”", "zh-TW": "問{name}：這輪收菜的依據是什麼？或說「分配任务…」", "ja": "{name}について：今回の収穫の根拠は？または「割り当て…」", "ko": "{name}: 이번 결과의 근거는? 또는 ‘배정…’" },
   "问{name}：上次停在哪？或者说‘分配任务…’": { en: "Ask about {name}: where did it stop? Or say “dispatch…”", "zh-TW": "問{name}：上次停在哪？或說「分配任务…」", "ja": "{name}について：前回はどこまで？または「割り当て…」", "ko": "{name}: 지난번 어디서 멈췄나요? 또는 ‘배정…’" },
@@ -1079,15 +1100,36 @@ export function getLocale() {
   return globalThis[LOCALE_STATE_KEY];
 }
 
+const DYNAMIC_PATTERN_RULES = [
+  {
+    re: /^再显示\s*(\d+)\s*个任务$/,
+    format: {
+      "zh-CN": (m) => `再显示 ${m[1]} 个任务`,
+      "zh-TW": (m) => `再顯示 ${m[1]} 個任務`,
+      en: (m) => `Show ${m[1]} more tasks`,
+      ja: (m) => `さらに ${m[1]} 件のタスクを表示`,
+      ko: (m) => `작업 ${m[1]}개 더 보기`,
+    },
+  },
+];
+
 export function translateText(raw, locale = getLocale()) {
   if (!raw || typeof raw !== "string") return raw;
   const trimmed = raw.trim();
   if (!trimmed) return raw;
   const entry = DICTIONARY[trimmed];
-  if (!entry) return raw;
-  const translated = entry[locale] || entry.en;
-  if (!translated) return raw;
-  return raw.replace(trimmed, translated);
+  if (entry) {
+    const translated = entry[locale] || entry.en;
+    return translated ? raw.replace(trimmed, translated) : raw;
+  }
+  for (const rule of DYNAMIC_PATTERN_RULES) {
+    const match = trimmed.match(rule.re);
+    if (match) {
+      const fn = rule.format[locale] || rule.format.en;
+      return fn ? raw.replace(trimmed, fn(match)) : raw;
+    }
+  }
+  return raw;
 }
 
 export function t(key, vars = null, locale = getLocale()) {

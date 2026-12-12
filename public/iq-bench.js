@@ -1,8 +1,8 @@
-import { t } from "./i18n.js?v=20261211sidebarc";
-import { apiGet, apiPost, apiRequest } from "./api-client.js?v=20261211sidebarc";
-import { captureSubtreeUiState, restoreSubtreeUiState } from "./dom-preserve.js?v=20261211sidebarc";
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebarc";
-import { escapeHtml } from "./markdown.js?v=20261211sidebarc";
+import { t } from "./i18n.js?v=20261211sidebard";
+import { apiGet, apiPost, apiRequest } from "./api-client.js?v=20261211sidebard";
+import { captureSubtreeUiState, restoreSubtreeUiState } from "./dom-preserve.js?v=20261211sidebard";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebard";
+import { escapeHtml } from "./markdown.js?v=20261211sidebard";
 import {
   CLIENT_FALLBACK_MODELS,
   pickDefaultModelForProvider,
@@ -11,7 +11,7 @@ import {
   resolveDistinctProfileChipText,
   resolveModelsForProvider,
   sortProfilesByAvailability,
-} from "./instance-switcher.js?v=20261211sidebarc";
+} from "./instance-switcher.js?v=20261211sidebard";
 
 export const CANONICAL_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max", "ultra"]);
 

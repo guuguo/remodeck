@@ -9,7 +9,7 @@ import {
   pickPreferredChineseSpeechVoice,
   stripMarkdownForSpeech,
   uint8ArrayToBase64,
-} from "./voice-copilot.js?v=20261211sidebarc";
+} from "./voice-copilot.js?v=20261211sidebard";
 
 export const BARGE_IN_GRACE_MS = 450;
 export const BARGE_IN_MIN_RMS = 0.085;

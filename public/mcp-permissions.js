@@ -1,4 +1,4 @@
-import { escapeHtml } from "./markdown.js?v=20261211sidebarc";
+import { escapeHtml } from "./markdown.js?v=20261211sidebard";
 
 function checklist(kind, title, items, selected) {
   return `<fieldset class="mcp-permissions-group" data-mcp-group="${kind}">
@@ -23,6 +23,7 @@ export function renderMcpPermissions(config = {}) {
   return `${checklist("projects", "项目", projects, new Set(config.allowedRoots || []))}
     <details class="mcp-manual-roots"><summary>手动添加其他项目目录</summary><textarea id="mcpAllowedRootsInput" rows="2" aria-label="其他授权项目目录" placeholder="每行一个项目绝对路径">${escapeHtml(extraRoots.join("\n"))}</textarea></details>
     ${checklist("skills", "Skill", skills, new Set(config.allowedSkills || []))}
+    <label class="mcp-command-option"><input type="checkbox" id="mcpAllowWriteCheck" ${config.allowWorkspaceWrite ? "checked" : ""} /><span><strong>允许编辑项目文件</strong><small>仅限在授权项目内新建或精确替换文本代码（单批原子提交，自动拦截 .env、.git 与密钥文件），无需开放任意系统命令。</small></span></label>
     <label class="mcp-command-option"><input type="checkbox" id="mcpAllowCommandsCheck" ${config.allowCommandExecution ? "checked" : ""} /><span><strong>允许执行命令</strong><small>按当前系统用户权限运行，可修改文件、联网；工作目录选自授权项目，不是沙箱。单次最长 30 秒。</small></span></label>
     <p class="mcp-permissions-note">Skill 授权用于读取指令和参考文件。开启命令权限并保存后，已有连接也可执行命令；关闭后立即停止授权。Gemini 若缓存旧工具列表，请刷新关联应用。</p>`;
 }
@@ -54,6 +55,7 @@ export function collectMcpSelections(root) {
   return {
     allowedRoots: [...new Set([...checked("projects"), ...extra])],
     allowedSkills: checked("skills"),
+    allowWorkspaceWrite: Boolean(root.querySelector("#mcpAllowWriteCheck")?.checked),
     allowCommandExecution: Boolean(root.querySelector("#mcpAllowCommandsCheck")?.checked),
   };
 }

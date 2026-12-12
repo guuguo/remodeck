@@ -1,6 +1,6 @@
-import { apiGet, apiUrl, isDemoMode } from "./api-client.js?v=20261211sidebarc";
-import { appendSpriteTurn, parseSpriteNdjson } from "./sprite-assistant.js?v=20261211sidebarc";
-import { encodePcm16SamplesToWav, mergeQueuedVoiceTurns, uint8ArrayToBase64 } from "./voice-copilot.js?v=20261211sidebarc";
+import { apiGet, apiUrl, isDemoMode } from "./api-client.js?v=20261211sidebard";
+import { appendSpriteTurn, parseSpriteNdjson } from "./sprite-assistant.js?v=20261211sidebard";
+import { encodePcm16SamplesToWav, mergeQueuedVoiceTurns, uint8ArrayToBase64 } from "./voice-copilot.js?v=20261211sidebard";
 
 const VALID_PHONE_PHASES = new Set(["idle", "listening", "thinking", "speaking"]);
 const VALID_VIEW_MODES = new Set(["popover", "fullscreen", "phone"]);

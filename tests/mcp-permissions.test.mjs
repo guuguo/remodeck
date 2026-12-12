@@ -3,8 +3,9 @@ import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { listMcpSkillCatalog, readMcpSkill } from "../src/mcp-permissions.mjs";
+import { listMcpProjects, listMcpSkillCatalog, readMcpSkill } from "../src/mcp-permissions.mjs";
 import { runMcpCommand } from "../src/mcp-command.mjs";
 import { createRelayServer } from "../relay/relay-server.mjs";
 import { createAgentControlServer } from "../src/server.mjs";
@@ -82,12 +83,14 @@ test("Existing relay OAuth grants gain and lose command access through host sett
   await post(local("/api/projects/register"), { path: f.workspace });
   await post(local("/api/projects/register"), { path: f.other });
   const initial = await (await fetch(local("/api/mcp/config?reveal=1"))).json();
+  assert.equal(initial.allowWorkspaceWrite, false);
   assert.equal(initial.allowCommandExecution, false);
   assert.ok(initial.projects.some((project) => project.path === f.workspace));
   assert.ok(initial.projects.some((project) => project.path === f.other));
   const selected = initial.skills.find((skill) => skill.name === "demo-skill");
   const excluded = initial.skills.find((skill) => skill.name === "private-skill");
   assert.ok(selected);
+  assert.equal((await post(local("/api/mcp/config"), { allowWorkspaceWrite: true, allowedRoots: [] })).status, 400);
   assert.equal((await post(local("/api/mcp/config"), { allowCommandExecution: true, allowedRoots: [] })).status, 400);
   assert.equal((await post(local("/api/mcp/config"), { allowedSkills: [f.root] })).status, 400);
   const save = await post(local("/api/mcp/config"), { allowedRoots: [f.workspace, f.other], allowedSkills: [selected.path], allowWorkspaceRead: true, allowCommandExecution: false });
@@ -136,7 +139,9 @@ test("Existing relay OAuth grants gain and lose command access through host sett
     return (await response.json()).result;
   }
   const legacyTools = (await rpc("/mcp", legacy.access_token, "tools/list")).tools;
-  assert.equal(legacyTools.length, 13);
+  assert.equal(legacyTools.length, 14);
+  assert.equal(legacyTools.find((tool) => tool.name === "remodeck_workspace_edit").annotations.destructiveHint, true);
+  assert.equal(legacyTools.find((tool) => tool.name === "remodeck_workspace_edit").annotations.openWorldHint, false);
   assert.equal(legacyTools.find((tool) => tool.name === "remodeck_command_execute").annotations.destructiveHint, true);
   assert.ok(!legacyTools.some((tool) => tool.name === "remodeck_memory_set"));
   const call = (token, name, args = {}) => rpc("/mcp", token, "tools/call", { name, arguments: args });
@@ -147,7 +152,30 @@ test("Existing relay OAuth grants gain and lose command access through host sett
   assert.equal((await call(legacy.access_token, "remodeck_skill_read", { skillId: excluded.id })).isError, true);
   const command = { cwd: f.workspace, command: process.execPath, args: ["-e", "require('node:fs').writeFileSync('result.txt','executed');console.log('done')"] };
   assert.equal((await call(legacy.access_token, "remodeck_command_execute", command)).isError, true);
+  assert.equal((await call(legacy.access_token, "remodeck_workspace_edit", { cwd: f.workspace, edits: [{ path: "created.txt", newText: "hi" }] })).isError, true);
   await assert.rejects(() => readFile(resolve(f.workspace, "result.txt")));
+
+  // Enabling allowWorkspaceWrite alone allows atomic batch edits while keeping command execution blocked
+  await post(local("/api/mcp/config"), { allowWorkspaceWrite: true, allowCommandExecution: false });
+  assert.equal((await call(legacy.access_token, "remodeck_command_execute", command)).isError, true);
+  const editRes = JSON.parse((await call(legacy.access_token, "remodeck_workspace_edit", {
+    cwd: f.workspace,
+    edits: [
+      { path: "src/feature.mjs", newText: "export const a = 1;\nexport const b = 2;\n" },
+      { path: "src/feature.mjs", oldText: "export const b = 2;", newText: "export const b = 20;" },
+    ],
+  })).content[0].text);
+  assert.equal(editRes.ok, true);
+  assert.equal(editRes.filesChanged, 1);
+  assert.equal(editRes.editsApplied, 2);
+  assert.equal(await readFile(resolve(f.workspace, "src/feature.mjs"), "utf8"), "export const a = 1;\nexport const b = 20;\n");
+  // Sensitive & outside-workspace writes remain blocked
+  assert.equal((await call(legacy.access_token, "remodeck_workspace_edit", { cwd: f.workspace, edits: [{ path: ".env", newText: "X=1" }] })).isError, true);
+  assert.equal((await call(legacy.access_token, "remodeck_workspace_edit", { cwd: f.root, edits: [{ path: "escape.txt", newText: "X=1" }] })).isError, true);
+  await post(local("/api/mcp/config"), { allowWorkspaceWrite: false });
+  assert.equal((await call(legacy.access_token, "remodeck_workspace_edit", { cwd: f.workspace, edits: [{ path: "src/feature.mjs", oldText: "20", newText: "30" }] })).isError, true);
+  assert.equal(await readFile(resolve(f.workspace, "src/feature.mjs"), "utf8"), "export const a = 1;\nexport const b = 20;\n");
+
   await post(local("/api/mcp/config"), { allowCommandExecution: true });
   const executed = JSON.parse((await call(legacy.access_token, "remodeck_command_execute", command)).content[0].text);
   assert.equal(executed.exitCode, 0);
@@ -166,6 +194,7 @@ test("Permission UI escapes skill metadata and batch selection preserves indepen
   assert.ok(!html.includes("<img src=x>"));
   assert.ok(!html.includes("<script>bad"));
   assert.match(html, /mcp-projects-all/); assert.match(html, /mcp-skills-all/);
+  assert.ok(!html.match(/id="mcpAllowWriteCheck"[^>]*checked/));
   assert.ok(!html.match(/id="mcpAllowCommandsCheck"[^>]*checked/));
   const projects = [{ value: "/demo/a", checked: true }, { value: "/demo/b", checked: false }];
   const skills = [{ value: "/skills/a", checked: false }, { value: "/skills/b", checked: false }];
@@ -175,17 +204,56 @@ test("Permission UI escapes skill metadata and batch selection preserves indepen
     querySelectorAll(selector) { const all = selector.includes("mcp-projects") ? projects : skills; return selector.endsWith(":checked") ? all.filter((item) => item.checked) : all; },
     querySelector(selector) {
       if (selector === "#mcpAllowedRootsInput") return { value: "/manual/path\n/demo/a" };
-      if (selector === "#mcpAllowCommandsCheck") return { checked: true };
+      if (selector === "#mcpAllowWriteCheck") return { checked: true };
+      if (selector === "#mcpAllowCommandsCheck") return { checked: false };
       if (selector.includes("mcp-count")) return counts[selector.includes("projects") ? "projects" : "skills"];
       return { querySelectorAll: () => rows };
     },
   };
   applyMcpSelectionAction(root, "mcp-projects-all");
   applyMcpSelectionAction(root, "mcp-skills-all");
-  assert.deepEqual(collectMcpSelections(root), { allowedRoots: ["/demo/a", "/demo/b", "/manual/path"], allowedSkills: ["/skills/a", "/skills/b"], allowCommandExecution: true });
+  assert.deepEqual(collectMcpSelections(root), {
+    allowedRoots: ["/demo/a", "/demo/b", "/manual/path"],
+    allowedSkills: ["/skills/a", "/skills/b"],
+    allowWorkspaceWrite: true,
+    allowCommandExecution: false,
+  });
   filterMcpSelections(root, "projects", "alpha");
   assert.deepEqual(rows.map((row) => row.hidden), [false, true]);
   applyMcpSelectionAction(root, "mcp-skills-none");
   assert.deepEqual(collectMcpSelections(root).allowedSkills, []);
   assert.equal(counts.projects.textContent, "2/2");
+});
+
+test("MCP project catalog filters temporary session directories and sorts by most recently used", async (t) => {
+  const f = await fixture(t);
+  const codexTemp = resolve(f.root, "Documents/Codex/2026-07-07/new-chat");
+  await mkdir(codexTemp, { recursive: true });
+  const srcDir = await realpath(fileURLToPath(new URL("../src", import.meta.url)));
+  const publicDir = await realpath(fileURLToPath(new URL("../public", import.meta.url)));
+
+  const listed = await listMcpProjects({
+    registered: [
+      { path: f.workspace, name: "demo-app" },
+      { path: f.other, name: "alpha-unused" },
+    ],
+    threads: [
+      { cwd: codexTemp, updatedAt: 9_999_999_999 },
+      { cwd: f.workspace, updatedAt: 1_700_000_200 },
+      { cwd: publicDir, updatedAt: 1_700_000_500_000 },
+      { cwd: srcDir, updatedAt: "2026-12-11T10:00:00Z" },
+    ],
+  });
+
+  assert.equal(listed.some((item) => item.path === codexTemp), false);
+  assert.deepEqual(
+    listed.map((item) => item.path),
+    [srcDir, publicDir, f.workspace, f.other],
+  );
+
+  const withExplicitAllowed = await listMcpProjects({
+    allowedRoots: [codexTemp],
+    threads: [{ cwd: codexTemp, updatedAt: 1_700_000_100 }],
+  });
+  assert.deepEqual(withExplicitAllowed.map((item) => item.path), [codexTemp]);
 });

@@ -4,6 +4,8 @@ export const SMALL_PASSTHROUGH_BYTES = 220 * 1024;
 export const TARGET_IMAGE_BYTES = 420 * 1024;
 export const HARD_MAX_IMAGE_BYTES = 1536 * 1024;
 export const HARD_TOTAL_IMAGE_BYTES = 2600 * 1024;
+export const DIRECT_MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+export const DIRECT_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_SOURCE_FILE_BYTES = 25 * 1024 * 1024;
 
 const STANDARD_RASTER_MIME_RE = /^image\/(?:png|jpe?g|webp|gif)$/i;
@@ -18,7 +20,7 @@ const COMPRESSION_STEPS = [
 ];
 
 const LOCAL_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|svg|heic|heif|tiff?|avif)$/i;
-const COMPOSER_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
+const COMPOSER_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|svg)$/i;
 const GENERIC_CLIPBOARD_IMAGE_NAME_RE = /^(?:image|clipboard(?:\s*image)?|pasted(?:\s*image)?|blob)(?:\.[a-z0-9]{2,5})?$/i;
 const IMAGE_EXT_SRC = "(?:png|jpe?g|webp|gif|bmp|svg|heic|heif|tiff?|avif)";
 const LOCAL_PATH_ROOT_SRC = "(?:file:\\/\\/(?:localhost)?\\/|\\/|[A-Za-z]:[\\\\/])";
@@ -422,6 +424,7 @@ export function validateImageBatchBudget(existingImages = [], candidateByteLengt
   const maxCount = Number(limits.maxCount) || MAX_ATTACHED_IMAGES;
   const maxSingleBytes = Number(limits.maxSingleBytes) || HARD_MAX_IMAGE_BYTES;
   const maxTotalBytes = Number(limits.maxTotalBytes) || HARD_TOTAL_IMAGE_BYTES;
+  const compressed = limits.compressed !== false;
   const nextBytes = Math.max(0, Number(candidateByteLength) || 0);
 
   if (list.length >= maxCount) {
@@ -433,7 +436,9 @@ export function validateImageBatchBudget(existingImages = [], candidateByteLengt
   if (nextBytes > maxSingleBytes) {
     return {
       ok: false,
-      message: `单张图片压缩后仍达 ${formatByteSize(nextBytes)}（上限 ${formatByteSize(maxSingleBytes)}），请裁剪后发送`,
+      message: compressed
+        ? `单张图片压缩后仍达 ${formatByteSize(nextBytes)}（上限 ${formatByteSize(maxSingleBytes)}），请裁剪后发送`
+        : `单张图片大小达 ${formatByteSize(nextBytes)}（上限 ${formatByteSize(maxSingleBytes)}），请裁剪后发送`,
     };
   }
   const usedBytes = list.reduce(
@@ -539,9 +544,10 @@ export async function compressImageFileForUpload(file, options = {}) {
     throw new Error("图片文件过大（超过 25MB），请裁剪后重试");
   }
 
+  const compress = options.compress !== false;
   const maxDimension = Number(options.maxDimension) || DEFAULT_MAX_IMAGE_DIMENSION;
   const targetBytes = Number(options.targetBytes) || TARGET_IMAGE_BYTES;
-  const hardMaxBytes = Number(options.hardMaxBytes) || HARD_MAX_IMAGE_BYTES;
+  const hardMaxBytes = Number(options.hardMaxBytes) || (compress ? HARD_MAX_IMAGE_BYTES : DIRECT_MAX_IMAGE_BYTES);
   const rawName = String(file.name || "image.png");
   const mimeType = String(file.type || "").toLowerCase();
 
@@ -557,7 +563,11 @@ export async function compressImageFileForUpload(file, options = {}) {
       const dataUrl = await readFileAsDataUrl(file);
       const byteLength = estimateDataUrlBytes(dataUrl) || sourceBytes;
       if (byteLength > hardMaxBytes) {
-        throw new Error(`图片压缩后仍超过 ${formatByteSize(hardMaxBytes)}，请裁剪局部区域后再发送`);
+        throw new Error(
+          compress
+            ? `图片压缩后仍超过 ${formatByteSize(hardMaxBytes)}，请裁剪局部区域后再发送`
+            : `图片过大（超过 ${formatByteSize(hardMaxBytes)}），请裁剪局部区域后再发送`,
+        );
       }
       return {
         name: rawName,
@@ -575,6 +585,24 @@ export async function compressImageFileForUpload(file, options = {}) {
   }
 
   try {
+    const isPassthroughMime = FALLBACK_PASSTHROUGH_MIME_RE.test(mimeType)
+      || (!mimeType && /\.(?:png|jpe?g|gif|webp|svg)$/i.test(rawName));
+    if (!compress && isPassthroughMime) {
+      const dataUrl = await readFileAsDataUrl(file);
+      const byteLength = estimateDataUrlBytes(dataUrl) || sourceBytes;
+      if (byteLength > hardMaxBytes) {
+        throw new Error(`图片过大（超过 ${formatByteSize(hardMaxBytes)}），请裁剪局部区域后再发送`);
+      }
+      return {
+        name: rawName,
+        dataUrl,
+        byteLength,
+        width: decoded.width,
+        height: decoded.height,
+        compressed: false,
+      };
+    }
+
     const { width, height, scaled } = computeScaledDimensions(decoded.width, decoded.height, maxDimension);
     if (shouldKeepOriginalImageDataUrl({ mimeType, byteLength: sourceBytes, scaled })) {
       const dataUrl = await readFileAsDataUrl(file);

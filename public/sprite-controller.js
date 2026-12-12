@@ -1,7 +1,7 @@
-import { t } from "./i18n.js?v=20261211sidebarc";
-import { apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261211sidebarc";
-import { renderMarkdown } from "./markdown.js?v=20261211sidebarc";
-import { replaceHtmlPreservingUiState } from "./dom-preserve.js?v=20261211sidebarc";
+import { t } from "./i18n.js?v=20261211sidebard";
+import { apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261211sidebard";
+import { renderMarkdown } from "./markdown.js?v=20261211sidebard";
+import { replaceHtmlPreservingUiState } from "./dom-preserve.js?v=20261211sidebard";
 import {
   buildSpriteOpeningBriefing,
   buildSpriteTicketReply,
@@ -19,10 +19,10 @@ import {
   renderSpriteFullscreenHtml,
   renderSpritePhoneCallHtml,
   saveSpritePrefs,
-} from "./sprite-assistant.js?v=20261211sidebarc";
+} from "./sprite-assistant.js?v=20261211sidebard";
 export { resolveTopicSignalNavigation };
-import { createSpriteAudioPipeline } from "./sprite-audio-pipeline.js?v=20261211sidebarc";
-import { createSpritePhoneController } from "./sprite-phone-controller.js?v=20261211sidebarc";
+import { createSpriteAudioPipeline } from "./sprite-audio-pipeline.js?v=20261211sidebard";
+import { createSpritePhoneController } from "./sprite-phone-controller.js?v=20261211sidebard";
 
 const SPRITE_LAST_BRIEF_KEY = "agentControl.sprite.lastOpeningBrief.v1";
 

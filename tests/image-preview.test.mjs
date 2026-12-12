@@ -230,3 +230,384 @@ test("恢复图片按同一 wrapper 配对，不借用助手图、其他附件�
   const recovered = await recoverCodexImagePreview({ ...args, targetPath: resolve(root, "b.png") });
   assert.deepEqual(await readFile(recovered.filePath), png);
 });
+
+test("SVG 图片预览打通服务端 CSP、Markdown 内联与附图卡、大图缩放弹窗及大图落盘转存", async (t) => {
+  const { renderMarkdown, renderTurnHtml } = await import("../public/markdown.js");
+  const { isComposerImageFile } = await import("../public/image-attachment.js");
+  const { capOversizedThreadInlineImages, offloadOversizedThreadInlineImages } = await import("../src/provider-hub.mjs");
+
+  assert.equal(isComposerImageFile({ name: "diagram.svg", type: "" }), true);
+
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-svg-preview-"));
+  const home = resolve(root, "codex");
+  const workspace = resolve(root, "project");
+  const dataDir = resolve(root, "data");
+  await Promise.all([home, workspace].map((dir) => mkdir(dir, { recursive: true })));
+
+  const validSvg = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    "<!-- Generated diagram -->",
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120">',
+    "  <style>.box { fill: #2563eb; }</style>",
+    '  <rect class="box" x="10" y="10" width="220" height="100" rx="12" />',
+    "</svg>",
+  ].join("\n");
+  await writeFile(resolve(workspace, "arch.svg"), validSvg, "utf8");
+  await writeFile(resolve(workspace, "spoof.svg"), "<!DOCTYPE html><html><body><script>alert(1)</script></body></html>", "utf8");
+  await writeFile(resolve(workspace, "binary.svg"), Buffer.from([0x00, 0x3c, 0x73, 0x76, 0x67, 0x3e]));
+
+  const rolloutPath = resolve(home, "rollout.jsonl");
+  await writeFile(rolloutPath, `${JSON.stringify({ timestamp: "2026-12-11T01:00:00Z", type: "event_msg", payload: { type: "task_started", turn_id: "t-svg" } })}\n`);
+  const db = new DatabaseSync(resolve(home, "state_5.sqlite"));
+  db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, created_at INTEGER, updated_at INTEGER, source TEXT, model_provider TEXT, cwd TEXT, title TEXT, archived INTEGER, first_user_message TEXT, model TEXT, reasoning_effort TEXT, thread_source TEXT, preview TEXT, name TEXT, git_sha TEXT, git_branch TEXT, git_origin_url TEXT)");
+  db.prepare("INSERT INTO threads (id,rollout_path,created_at,updated_at,source,model_provider,cwd,title,archived,first_user_message,model,reasoning_effort,thread_source,preview,name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run("svg-thread", rolloutPath, 1700000000, 1700000001, "vscode", "openai", workspace, "SVG 预览", 0, "看图", "gpt-5.4", "medium", "user", "看图", "");
+  db.close();
+
+  const provider = new CodexProvider({
+    env: {
+      ...process.env,
+      HOME: root,
+      USERPROFILE: root,
+      CODEX_BIN: fileURLToPath(new URL("./helpers/mock-codex-cli.mjs", import.meta.url)),
+      AGENT_CONTROL_CODEX_HOMES: JSON.stringify([{ id: "default", home }]),
+    },
+  });
+  const server = await createAgentControlServer({
+    port: 0,
+    dataDir,
+    providers: [provider],
+    disableRelay: true,
+    disableTunnel: true,
+    disableUpdateCheck: true,
+    env: { ...process.env, HOME: root, AGENT_CONTROL_DISABLE_AUTOMATIONS: "1" },
+  });
+  t.after(async () => { await server.close(); await rm(root, { recursive: true, force: true }); });
+  await server.start();
+
+  const threadId = "codex:default:svg-thread";
+  const urlFor = (p) => `${server.url}/api/thread/image?${new URLSearchParams({ threadId, path: p, raw: "1" })}`;
+
+  const svgRes = await fetch(urlFor("arch.svg"));
+  assert.equal(svgRes.status, 200);
+  assert.match(svgRes.headers.get("content-type") || "", /image\/svg\+xml/);
+  const csp = svgRes.headers.get("content-security-policy") || "";
+  assert.match(csp, /sandbox;/);
+  assert.match(csp, /style-src 'unsafe-inline'/);
+  assert.equal(await svgRes.text(), validSvg);
+
+  assert.equal((await fetch(urlFor("spoof.svg"))).status, 403);
+  assert.equal((await fetch(urlFor("binary.svg"))).status, 403);
+
+  const mdHtml = renderMarkdown("![架构图](arch.svg)", { threadId });
+  assert.match(mdHtml, /class="md-inline-img"/);
+  assert.match(mdHtml, /path=arch\.svg&amp;raw=1/);
+
+  const turnHtml = renderTurnHtml({
+    id: "turn-svg-1",
+    status: "completed",
+    items: [{ id: "m1", type: "agentMessage", text: "已输出矢量图 `arch.svg`" }],
+  }, { threadId });
+  assert.match(turnHtml, /agent-output-images/);
+  assert.match(turnHtml, /data-preview-caption="arch\.svg"/);
+  assert.doesNotMatch(turnHtml, /w=1280/);
+
+  // openFilePreviewModal routes .svg directly into openImagePreviewModal with vector zoom controls enabled
+  const appSource = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  const extract = (marker) => {
+    const start = appSource.indexOf(marker);
+    assert.ok(start >= 0, `missing ${marker}`);
+    const endIdx = appSource.indexOf("\n}", start);
+    return appSource.slice(start, endIdx + 2);
+  };
+  const preStart = appSource.indexOf("const PREVIEW_RASTER_RE");
+  const preLine = appSource.slice(preStart, appSource.indexOf("\n", preStart));
+  const nodes = new Map();
+  const addedClasses = new Set();
+  const $ = (id) => {
+    if (!nodes.has(id)) {
+      nodes.set(id, {
+        hidden: true,
+        dataset: {},
+        style: {},
+        classList: {
+          add: (...c) => c.forEach((x) => addedClasses.add(x)),
+          remove: (...c) => c.forEach((x) => addedClasses.delete(x)),
+        },
+        setAttribute() {},
+        showModal() { this.open = true; },
+      });
+    }
+    return nodes.get(id);
+  };
+  const ctx = vm.createContext({
+    URL,
+    encodeURIComponent,
+    location: { href: "http://127.0.0.1:43310/", hostname: "127.0.0.1" },
+    isLoopbackHostname: () => true,
+    state: { activeThread: { id: threadId, cwd: workspace }, threads: [] },
+    $,
+  });
+  vm.runInContext(
+    [preLine, extract("function resolveImagePreviewLocalPath("), extract("function openImagePreviewModal("), extract("async function openFilePreviewModal(")].join("\n"),
+    ctx,
+  );
+  await ctx.openFilePreviewModal(threadId, "arch.svg");
+  assert.equal($("imagePreviewModal").open, true);
+  assert.equal(ctx.state.imagePreview.vectorImg, true);
+  assert.equal($("imagePreviewZoomInBtn").hidden, false);
+  assert.equal($("imagePreviewZoomOutBtn").hidden, false);
+  assert.equal($("imagePreviewLoadRawBtn").hidden, true);
+  assert.ok(addedClasses.has("is-svg-asset"));
+
+  // >1.6MB uncompressed local PNG and inline SVG offload to localImage instead of being stripped by capOversizedThreadInlineImages
+  const largePngBuf = Buffer.concat([png, Buffer.alloc(2 * 1024 * 1024, 0)]);
+  const largePngDataUrl = `data:image/png;base64,${largePngBuf.toString("base64")}`;
+  const svgDataUrl = `data:image/svg+xml;base64,${Buffer.from(validSvg + " ".repeat(20 * 1024)).toString("base64")}`;
+  const threadWithLargeInline = {
+    id: threadId,
+    turns: [{
+      id: "t1",
+      items: [{
+        type: "userMessage",
+        content: [
+          { type: "image", url: largePngDataUrl, name: "4k.png" },
+          { type: "image", url: svgDataUrl, name: "arch.svg" },
+        ],
+      }],
+    }],
+  };
+  const offloaded = await offloadOversizedThreadInlineImages(threadWithLargeInline, {
+    cacheDir: resolve(dataDir, "image-previews"),
+    threadKey: threadId,
+  });
+  const capped = capOversizedThreadInlineImages(offloaded);
+  const parts = capped.turns[0].items[0].content;
+  assert.equal(parts[0].type, "localImage");
+  assert.match(parts[0].path, /\.png$/);
+  assert.equal(parts[1].type, "localImage");
+  assert.match(parts[1].path, /\.svg$/);
+});
+
+test("SVG 双重防御：拦截 XXE 实体，并在服务端与内联 Markdown 中剥离脚本、事件属性及危险协议", async (t) => {
+  const { hasValidImageMagic, sanitizeSvgTextForPreview } = await import("../src/file-preview.mjs");
+  const { renderMarkdown } = await import("../public/markdown.js");
+
+  const xxeSvg = '<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg"><text>&xxe;</text></svg>';
+  assert.equal(hasValidImageMagic(Buffer.from(xxeSvg, "utf8"), ".svg"), false);
+
+  const dirtySvg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60" onload="alert(1)">',
+    '  <style>.ok { fill: #16a34a; }</style>',
+    '  <script>window.top.fetch("/api/mcp/config")</script>',
+    '  <iframe src="https://example.com/evil"></iframe>',
+    '  <set attributeName="onload" to="alert(2)" />',
+    '  <a href="javascript:alert(3)" xlink:href="data:text/html,<script>alert(4)</script>">',
+    '    <rect class="ok" x="4" y="4" width="112" height="52" onclick="evil()" />',
+    '  </a>',
+    '  <foreignObject x="10" y="10" width="80" height="30"><div xmlns="http://www.w3.org/1999/xhtml">Mermaid 节点</div></foreignObject>',
+    '</svg>',
+  ].join("\n");
+
+  const cleaned = sanitizeSvgTextForPreview(dirtySvg);
+  assert.doesNotMatch(cleaned, /<script\b/i);
+  assert.doesNotMatch(cleaned, /<iframe\b/i);
+  assert.doesNotMatch(cleaned, /\bonload\s*=/i);
+  assert.doesNotMatch(cleaned, /\bonclick\s*=/i);
+  assert.doesNotMatch(cleaned, /attributeName\s*=\s*"onload"/i);
+  assert.doesNotMatch(cleaned, /javascript:|data:text\/html/i);
+  assert.match(cleaned, /<style>\.ok \{ fill: #16a34a; \}<\/style>/);
+  assert.match(cleaned, /Mermaid 节点/);
+
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-svg-defense-"));
+  const home = resolve(root, "codex");
+  const workspace = resolve(root, "project");
+  const dataDir = resolve(root, "data");
+  await Promise.all([home, workspace].map((dir) => mkdir(dir, { recursive: true })));
+  await writeFile(resolve(workspace, "dirty.svg"), dirtySvg, "utf8");
+  await writeFile(resolve(workspace, "xxe.svg"), xxeSvg, "utf8");
+
+  const rolloutPath = resolve(home, "rollout.jsonl");
+  await writeFile(rolloutPath, `${JSON.stringify({ timestamp: "2026-12-11T01:00:00Z", type: "event_msg", payload: { type: "task_started", turn_id: "t-svg-def" } })}\n`);
+  const db = new DatabaseSync(resolve(home, "state_5.sqlite"));
+  db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, created_at INTEGER, updated_at INTEGER, source TEXT, model_provider TEXT, cwd TEXT, title TEXT, archived INTEGER, first_user_message TEXT, model TEXT, reasoning_effort TEXT, thread_source TEXT, preview TEXT, name TEXT, git_sha TEXT, git_branch TEXT, git_origin_url TEXT)");
+  db.prepare("INSERT INTO threads (id,rollout_path,created_at,updated_at,source,model_provider,cwd,title,archived,first_user_message,model,reasoning_effort,thread_source,preview,name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run("svg-def-thread", rolloutPath, 1700000000, 1700000001, "vscode", "openai", workspace, "SVG 防御", 0, "看图", "gpt-5.4", "medium", "user", "看图", "");
+  db.close();
+
+  const provider = new CodexProvider({
+    env: {
+      ...process.env,
+      HOME: root,
+      USERPROFILE: root,
+      CODEX_BIN: fileURLToPath(new URL("./helpers/mock-codex-cli.mjs", import.meta.url)),
+      AGENT_CONTROL_CODEX_HOMES: JSON.stringify([{ id: "default", home }]),
+    },
+  });
+  const server = await createAgentControlServer({
+    port: 0,
+    dataDir,
+    providers: [provider],
+    disableRelay: true,
+    disableTunnel: true,
+    disableUpdateCheck: true,
+    env: { ...process.env, HOME: root, AGENT_CONTROL_DISABLE_AUTOMATIONS: "1" },
+  });
+  t.after(async () => { await server.close(); await rm(root, { recursive: true, force: true }); });
+  await server.start();
+
+  const threadId = "codex:default:svg-def-thread";
+  const dirtyRes = await fetch(`${server.url}/api/thread/image?${new URLSearchParams({ threadId, path: "dirty.svg", raw: "1" })}`);
+  assert.equal(dirtyRes.status, 200);
+  const csp = dirtyRes.headers.get("content-security-policy") || "";
+  assert.match(csp, /sandbox;/);
+  assert.match(csp, /form-action 'none'/);
+  assert.match(csp, /frame-ancestors 'self'/);
+  assert.match(csp, /base-uri 'none'/);
+  assert.equal(dirtyRes.headers.get("referrer-policy"), "no-referrer");
+  const bodyText = await dirtyRes.text();
+  assert.doesNotMatch(bodyText, /<script\b|onload=|onclick=|javascript:/i);
+  assert.match(bodyText, /Mermaid 节点/);
+
+  const xxeRes = await fetch(`${server.url}/api/thread/image?${new URLSearchParams({ threadId, path: "xxe.svg", raw: "1" })}`);
+  assert.equal(xxeRes.status, 403);
+
+  // Markdown data:image/svg+xml;base64 inline sanitization
+  const dirtyB64 = Buffer.from(dirtySvg, "utf8").toString("base64");
+  const mdOut = renderMarkdown(`![内联图](data:image/svg+xml;base64,${dirtyB64})`);
+  const srcMatch = mdOut.match(/src="data:image\/svg\+xml;base64,([^"]+)"/);
+  assert.ok(srcMatch, "合法 SVG data URL 净化后仍可渲染");
+  const decodedMdSvg = Buffer.from(srcMatch[1], "base64").toString("utf8");
+  assert.doesNotMatch(decodedMdSvg, /<script\b|onload=|onclick=|javascript:/i);
+  assert.match(decodedMdSvg, /Mermaid 节点/);
+
+  const xxeB64 = Buffer.from(xxeSvg, "utf8").toString("base64");
+  const xxeMdOut = renderMarkdown(`![恶意图](data:image/svg+xml;base64,${xxeB64})`);
+  assert.doesNotMatch(xxeMdOut, /data:image\/svg\+xml/);
+});
+
+test("超大视频远程压缩预览：突破远程 80MB 直传限制，按需转码至临时文件并支持 Range 播放与 7 天过期清理", async (t) => {
+  const { chmod, truncate, utimes } = await import("node:fs/promises");
+  const { pruneVideoCacheDir, VIDEO_CACHE_TTL_MS } = await import("../src/file-preview.mjs");
+
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-video-compress-"));
+  const home = resolve(root, "codex");
+  const workspace = resolve(root, "project");
+  const dataDir = resolve(root, "data");
+  const videoCacheDir = resolve(root, "video-cache");
+  await Promise.all([home, workspace, videoCacheDir].map((dir) => mkdir(dir, { recursive: true })));
+
+  // Create a fast mock ffmpeg binary that writes a small synthetic MP4 output without real CPU encoding
+  const mockFfmpeg = resolve(root, "mock-ffmpeg.mjs");
+  const fakeMp4Payload = Buffer.from("00000018667479706d703432000000006d70343269736f6d", "hex");
+  await writeFile(
+    mockFfmpeg,
+    `#!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+const outPath = process.argv.at(-1);
+writeFileSync(outPath, Buffer.concat([Buffer.from(${JSON.stringify(fakeMp4Payload.toString("hex"))}, "hex"), Buffer.alloc(4096, 0x61)]));
+`,
+    "utf8",
+  );
+  await chmod(mockFfmpeg, 0o755);
+
+  // Create a 90 MB sparse video file (> 80 MB remote raw limit) instantaneously
+  const bigVideoPath = resolve(workspace, "demo-recording.mp4");
+  await writeFile(bigVideoPath, fakeMp4Payload);
+  await truncate(bigVideoPath, 90 * 1024 * 1024);
+
+  const rolloutPath = resolve(home, "rollout.jsonl");
+  await writeFile(rolloutPath, `${JSON.stringify({ timestamp: "2026-12-11T01:00:00Z", type: "event_msg", payload: { type: "task_started", turn_id: "t-vid" } })}\n`);
+  const db = new DatabaseSync(resolve(home, "state_5.sqlite"));
+  db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, created_at INTEGER, updated_at INTEGER, source TEXT, model_provider TEXT, cwd TEXT, title TEXT, archived INTEGER, first_user_message TEXT, model TEXT, reasoning_effort TEXT, thread_source TEXT, preview TEXT, name TEXT, git_sha TEXT, git_branch TEXT, git_origin_url TEXT)");
+  db.prepare("INSERT INTO threads (id,rollout_path,created_at,updated_at,source,model_provider,cwd,title,archived,first_user_message,model,reasoning_effort,thread_source,preview,name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run("vid-thread", rolloutPath, 1700000000, 1700000001, "vscode", "openai", workspace, "大视频预览", 0, "看视频", "gpt-5.4", "medium", "user", "看视频", "");
+  db.close();
+
+  const testEnv = {
+    ...process.env,
+    HOME: root,
+    USERPROFILE: root,
+    AGENT_CONTROL_DISABLE_AUTOMATIONS: "1",
+    AGENT_CONTROL_FFMPEG_BIN: mockFfmpeg,
+    CODEX_BIN: fileURLToPath(new URL("./helpers/mock-codex-cli.mjs", import.meta.url)),
+    AGENT_CONTROL_CODEX_HOMES: JSON.stringify([{ id: "default", home }]),
+  };
+  const provider = new CodexProvider({ env: testEnv });
+  const server = await createAgentControlServer({
+    port: 0,
+    dataDir,
+    videoCacheDir,
+    providers: [provider],
+    disableRelay: true,
+    disableTunnel: true,
+    disableUpdateCheck: true,
+    env: testEnv,
+  });
+  t.after(async () => { await server.close(); await rm(root, { recursive: true, force: true }); });
+  await server.start();
+
+  const threadId = "codex:default:vid-thread";
+  const remoteHeaders = { "x-ac-via-relay": "1" };
+
+  // 1. Over remote relay, mode=meta succeeds on 90 MB video while mode=raw is blocked with 403
+  const metaBeforeRes = await fetch(
+    `${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: "demo-recording.mp4" })}`,
+    { headers: remoteHeaders },
+  );
+  assert.equal(metaBeforeRes.status, 200);
+  const metaBefore = await metaBeforeRes.json();
+  assert.equal(metaBefore.kind, "video");
+  assert.equal(metaBefore.rawPreviewExceeded, true);
+  assert.equal(metaBefore.canCompressPreview, true);
+  assert.equal(metaBefore.compressedPreview?.ready, false);
+
+  const rawBlockedRes = await fetch(
+    `${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: "demo-recording.mp4", mode: "raw" })}`,
+    { headers: remoteHeaders },
+  );
+  assert.equal(rawBlockedRes.status, 403);
+
+  // 2. Click "压缩预览" -> POST /api/thread/video-compress generates cached lightweight MP4
+  const compRes = await fetch(`${server.url}/api/thread/video-compress`, {
+    method: "POST",
+    headers: { ...remoteHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify({ threadId, path: "demo-recording.mp4" }),
+  });
+  assert.equal(compRes.status, 200);
+  const compJson = await compRes.json();
+  assert.equal(compJson.status, "ready");
+  assert.equal(compJson.compressedSize, fakeMp4Payload.length + 4096);
+  assert.equal(compJson.cacheTtlDays, 7);
+
+  // 3. Subsequent mode=meta reports compressedPreview.ready = true, and mode=compressed supports HTTP Range 206
+  const metaAfter = await (await fetch(
+    `${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: "demo-recording.mp4" })}`,
+    { headers: remoteHeaders },
+  )).json();
+  assert.equal(metaAfter.compressedPreview?.ready, true);
+  assert.equal(metaAfter.compressedPreview?.size, fakeMp4Payload.length + 4096);
+
+  const rangeRes = await fetch(
+    `${server.url}/api/thread/file?${new URLSearchParams({ threadId, path: "demo-recording.mp4", mode: "compressed" })}`,
+    { headers: { ...remoteHeaders, Range: "bytes=0-11" } },
+  );
+  assert.equal(rangeRes.status, 206);
+  assert.match(rangeRes.headers.get("content-type") || "", /video\/mp4/);
+  assert.equal(Buffer.from(await rangeRes.arrayBuffer()).length, 12);
+
+  // 4. 7-day TTL cleanup removes expired cached MP4 & stale .tmp-* while retaining fresh cache
+  const expiredMp4 = resolve(videoCacheDir, "expired-old.mp4");
+  const staleTmp = resolve(videoCacheDir, "abandoned.tmp-999.mp4");
+  await writeFile(expiredMp4, "old");
+  await writeFile(staleTmp, "tmp");
+  const eightDaysAgo = new Date(Date.now() - VIDEO_CACHE_TTL_MS - 24 * 3600 * 1000);
+  await utimes(expiredMp4, eightDaysAgo, eightDaysAgo);
+  await utimes(staleTmp, eightDaysAgo, eightDaysAgo);
+
+  const pruned = await pruneVideoCacheDir(videoCacheDir);
+  assert.equal(pruned.deletedCount, 2);
+  assert.equal(pruned.remainingCount, 1);
+  await assert.rejects(stat(expiredMp4), { code: "ENOENT" });
+  await assert.rejects(stat(staleTmp), { code: "ENOENT" });
+});

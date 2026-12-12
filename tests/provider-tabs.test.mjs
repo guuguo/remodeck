@@ -6,6 +6,7 @@ import {
   PROVIDER_TABS_PREF_KEY,
   computeDefaultHiddenProviderTabs,
   filterComposerProviders,
+  filterContinueTargetProfiles,
   hasSavedProviderTabsPref,
   isComposerProfileUsable,
   isComposerProviderEligibleProfile,
@@ -200,4 +201,60 @@ test("离线网页 AI 默认显示且保留新建入口，显式隐藏仍生效"
     const online = profiles.map((p) => p.provider === "web" ? { ...p, installed: true, online: true } : p);
     assert.ok(resolveVisibleProviderOrder(online, visiblePrefs).includes("web"));
   }
+});
+
+test("filterContinueTargetProfiles 仅保留已显示且有可用账号的 Agent，并过滤隐藏与未登录项", async () => {
+  const profiles = [
+    { provider: "antigravity", id: "desktop", installed: true, online: true, account: { signedIn: true }, health: { status: "healthy" } },
+    { provider: "codex", id: "primary", installed: true, online: true, authenticated: true, account: { signedIn: true }, health: { status: "unavailable" } },
+    { provider: "codex", id: "disabled", installed: true, online: true, authenticated: true, account: { signedIn: true }, health: { status: "healthy", disabled: true } },
+    { provider: "codex", id: "unauthed", installed: true, online: true, needsLogin: true, authenticated: false, account: { signedIn: false }, health: { status: "unknown" } },
+    { provider: "claude", id: "alice-work", installed: true, online: true, authenticated: true, account: { signedIn: true }, health: { status: "healthy" } },
+    { provider: "claude", id: "default", installed: true, online: true, authenticated: true, account: { signedIn: true }, health: { status: "unavailable" } },
+    { provider: "claude", id: "hidden-by-pref", installed: true, online: true, authenticated: true, account: { signedIn: true }, health: { status: "healthy" } },
+    { provider: "grok", id: "signed", installed: true, online: true, authenticated: true, account: { signedIn: true }, health: { status: "healthy" } },
+    { provider: "grok", id: "default", installed: true, online: false, authenticated: false, account: { signedIn: false }, health: { status: "unknown" } },
+    { provider: "qoder", id: "default", installed: true, online: true, health: { status: "unknown" } },
+    { provider: "web", id: "gemini", installed: true, online: true, authenticated: true, account: { signedIn: true }, health: { status: "healthy" } },
+    { provider: "web", id: "offline", installed: false, online: false, authenticated: false, account: { signedIn: false }, health: { status: "unavailable" } },
+    { provider: "opencode", id: "default", installed: true, online: true, health: { status: "healthy" } },
+  ];
+  const visibleProfiles = profiles.filter((p) => !(p.provider === "claude" && p.id === "hidden-by-pref"));
+  const visibleProviders = ["antigravity", "codex", "claude", "grok", "qoder", "web", "opencode"];
+
+  const picked = filterContinueTargetProfiles({
+    profiles,
+    visibleProfiles,
+    visibleProviders,
+    hiddenProviderTabs: ["grok", "qoder"],
+  });
+  assert.deepEqual(
+    picked.map((p) => `${p.provider}:${p.id}`),
+    ["antigravity:desktop", "codex:primary", "claude:alice-work", "web:gemini", "opencode:default"],
+  );
+
+  // When web tab is explicitly hidden, web profiles are also excluded.
+  const withoutWeb = filterContinueTargetProfiles({
+    profiles,
+    visibleProfiles,
+    visibleProviders,
+    hiddenProviderTabs: ["grok", "qoder", "web"],
+  });
+  assert.deepEqual(
+    withoutWeb.map((p) => `${p.provider}:${p.id}`),
+    ["antigravity:desktop", "codex:primary", "claude:alice-work", "opencode:default"],
+  );
+
+  // Even when a provider tab is shown, unauthenticated / needsLogin profiles are excluded.
+  const withGrokShown = filterContinueTargetProfiles({
+    profiles,
+    visibleProfiles,
+    visibleProviders,
+    hiddenProviderTabs: ["qoder", "web"],
+  });
+  assert.ok(withGrokShown.some((p) => p.provider === "grok" && p.id === "signed"));
+  assert.ok(!withGrokShown.some((p) => p.provider === "grok" && p.id === "default"));
+
+  const appSource = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  assert.match(appSource, /function openContinueThreadModal\(threadId\)[\s\S]*?filterContinueTargetProfiles\(/);
 });

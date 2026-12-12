@@ -3,7 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="ac-ui-version" content="20261211sidebarc" />
+  <meta name="ac-ui-version" content="20261211sidebard" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#080b10" />
   <title>RemoDeck · 多智能体远程控制台</title>
   <link rel="icon" href="./favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
@@ -12,23 +14,26 @@
   <script>
     (function () {
       try {
-        var saved = localStorage.getItem("ac-theme-mode");
+        var isTouchMobile = window.matchMedia && window.matchMedia("(hover: none), (pointer: coarse)").matches;
+        var saved = isTouchMobile ? null : localStorage.getItem("ac-theme-mode");
         var mode = saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
         var prefersLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
         var resolved = mode === "system" ? (prefersLight ? "light" : "dark") : mode;
         document.documentElement.dataset.theme = resolved;
         document.documentElement.dataset.themeMode = mode;
-        document.documentElement.style.colorScheme = resolved;
+        document.documentElement.style.colorScheme = mode === "light" ? "only light" : resolved;
+        var themeMeta = document.querySelector('meta[name="theme-color"]');
+        if (themeMeta) themeMeta.setAttribute("content", resolved === "light" ? "#f4f6fa" : "#080b10");
       } catch {}
     })();
   </script>
-  <link rel="stylesheet" href="./app.css?v=20261211sidebarc" />
-  <link rel="stylesheet" href="./project-workspace.css?v=20261211sidebarc" />
-  <link rel="stylesheet" href="./tycoon-assistant.css?v=20261211sidebarc" />
-  <link rel="stylesheet" href="./sprite-assistant.css?v=20261211sidebarc" />
-  <link rel="stylesheet" href="./vendor/xterm.css?v=20261211sidebarc" />
-  <link rel="stylesheet" href="./terminal-drawer.css?v=20261211sidebarc" />
-  <link rel="stylesheet" href="./iq-bench.css?v=20261211sidebarc" />
+  <link rel="stylesheet" href="./app.css?v=20261211sidebard" />
+  <link rel="stylesheet" href="./project-workspace.css?v=20261211sidebard" />
+  <link rel="stylesheet" href="./tycoon-assistant.css?v=20261211sidebard" />
+  <link rel="stylesheet" href="./sprite-assistant.css?v=20261211sidebard" />
+  <link rel="stylesheet" href="./vendor/xterm.css?v=20261211sidebard" />
+  <link rel="stylesheet" href="./terminal-drawer.css?v=20261211sidebard" />
+  <link rel="stylesheet" href="./iq-bench.css?v=20261211sidebard" />
 </head>
 <body>
   <div id="appShell" class="app-shell">
@@ -84,39 +89,55 @@
         <div id="localAppsStrip" class="local-apps-strip" aria-label="本机扩展工作台" hidden></div>
       </div>
 
-      <div class="sidebar-filter-row">
-        <div id="providerTabs" class="provider-tabs" role="tablist" aria-label="按智能体筛选" title="右键或长按可设置显示哪些智能体">
-          <button type="button" class="provider-tab is-active" data-provider="all">全部</button>
-          <button type="button" class="provider-tab" data-provider="codex">Codex</button>
-          <button type="button" class="provider-tab" data-provider="claude">Claude</button>
-          <button type="button" class="provider-tab" data-provider="antigravity" title="Antigravity">Agy</button>
-          <button type="button" class="provider-tab" data-provider="grok">Grok</button>
-          <button type="button" class="provider-tab" data-provider="qoder">Qoder</button>
-          <button type="button" class="provider-tab" data-provider="zcode">ZCode</button>
-        </div>
-        <div id="providerTabsSettings" class="provider-tabs-settings" hidden>
-          <div id="providerTabsSettingsMenu" class="provider-tabs-settings-menu"></div>
-        </div>
-        <button type="button" id="sidebarBatchSelectBtn" class="batch-mode-toggle-btn" title="批量选择项目或会话（支持拖选、Shift 连选或长按进入）">多选</button>
-      </div>
-
-      <div class="sidebar-search-row">
-        <input type="search" id="sidebarSearchInput" class="sidebar-search-input" placeholder="搜索标题、对话内容或项目…" autocomplete="off" />
-        <button type="button" id="sidebarSearchClearBtn" class="sidebar-search-clear" title="清除搜索" hidden>×</button>
-      </div>
-      <div id="sidebarFollowUpBar" class="sidebar-followup-bar" hidden>
-        <button type="button" id="sidebarFollowUpFilterBtn" class="sidebar-followup-filter-btn" aria-pressed="false" title="点击仅看或恢复全部待跟进会话">
-          <span class="btn-icon-glyph" data-icon="flag" data-icon-size="12" aria-hidden="true"></span>
-          <span class="sidebar-followup-label">待跟进</span>
-          <span id="sidebarFollowUpCount" class="sidebar-followup-count">0</span>
-        </button>
-      </div>
-
       <div id="agentQuotaStrip" class="agent-quota-strip" aria-label="智能体可用额度" hidden></div>
 
       <div id="cliMaintenanceBanner" class="cli-maintenance-banner" hidden></div>
       <div id="threadWarnings" class="thread-warnings" hidden></div>
-      <div class="sidebar-project-entry"><span>项目</span><button type="button" data-add-project class="btn-secondary btn-xs">＋ 添加项目</button></div>
+      <div class="sidebar-project-entry" id="sidebarListToolbar">
+        <button type="button" id="sidebarListOptionsBtn" class="sidebar-list-options-btn" aria-expanded="false" aria-controls="sidebarListOptions" title="会话列表展示与筛选"><span id="sidebarListModeLabel">项目</span><span aria-hidden="true">▾</span><span id="sidebarListFilterHint" class="sidebar-list-filter-hint" hidden></span></button>
+        <div id="sidebarSearchRow" class="sidebar-search-row">
+          <input type="search" id="sidebarSearchInput" class="sidebar-search-input" aria-label="搜索会话" placeholder="搜索标题、对话内容或项目…" autocomplete="off" />
+          <button type="button" id="sidebarSearchClearBtn" class="sidebar-search-clear" title="清除搜索" hidden>×</button>
+        </div>
+
+        <div class="sidebar-list-tools">
+          <button type="button" data-add-project class="btn-secondary btn-xs sidebar-project-add" title="添加项目">＋ 添加项目</button>
+        </div>
+        <div id="sidebarListOptions" class="sidebar-list-options" hidden>
+          <strong class="sidebar-list-options-heading">展示方式</strong>
+          <div class="sidebar-list-mode-options" role="group" aria-label="会话列表展示">
+            <button type="button" data-sidebar-list-mode="projects" aria-pressed="true">按项目</button>
+            <button type="button" data-sidebar-list-mode="activity" aria-pressed="false">最近工作</button>
+            <button type="button" data-sidebar-list-mode="completed" aria-pressed="false">最近完成</button>
+          </div>
+          <strong class="sidebar-list-options-heading">智能体筛选</strong>
+          <div class="sidebar-filter-row">
+            <div id="providerTabs" class="provider-tabs" role="tablist" aria-label="按智能体筛选" title="右键或长按可设置显示哪些智能体">
+              <button type="button" class="provider-tab is-active" data-provider="all">全部</button>
+              <button type="button" class="provider-tab" data-provider="codex">Codex</button>
+              <button type="button" class="provider-tab" data-provider="claude">Claude</button>
+              <button type="button" class="provider-tab" data-provider="antigravity" title="Antigravity">Agy</button>
+              <button type="button" class="provider-tab" data-provider="grok">Grok</button>
+              <button type="button" class="provider-tab" data-provider="qoder">Qoder</button>
+              <button type="button" class="provider-tab" data-provider="zcode">ZCode</button>
+            </div>
+            <div id="providerTabsSettings" class="provider-tabs-settings" hidden>
+              <div id="providerTabsSettingsMenu" class="provider-tabs-settings-menu"></div>
+            </div>
+            <button type="button" id="sidebarBatchSelectBtn" class="batch-mode-toggle-btn" title="批量选择项目或会话（支持拖选、Shift 连选或长按进入）">多选</button>
+          </div>
+
+          <div id="sidebarFollowUpBar" class="sidebar-followup-bar" hidden>
+            <button type="button" id="sidebarFollowUpFilterBtn" class="sidebar-followup-filter-btn" aria-pressed="false" title="点击仅看或恢复全部待跟进会话">
+              <span class="btn-icon-glyph" data-icon="flag" data-icon-size="12" aria-hidden="true"></span>
+              <span class="sidebar-followup-label">待跟进</span>
+              <span id="sidebarFollowUpCount" class="sidebar-followup-count">0</span>
+            </button>
+          </div>
+
+
+        </div>
+      </div>
       <div id="threadList" class="thread-list"></div>
       <div id="sidebarBatchBar" class="batch-action-bar is-sidebar" hidden></div>
       <button id="sidebarAccountStatus" type="button" data-open-engine-connect class="sidebar-account-status">账号状态</button>
@@ -1215,7 +1236,7 @@
                 <h4>常规与会话</h4>
                 <p>管理界面语言、会话标题同步与本机统计偏好。</p>
               </div>
-              <section class="tunnel-card update-settings-card">
+              <section class="tunnel-card update-settings-card appearance-settings-card">
                 <h4>外观</h4>
                 <label class="settings-select-row"><span>主题</span><select id="themeModeSelect" class="update-inline-select"><option value="system">跟随系统</option><option value="light">日间</option><option value="dark">深色</option></select></label>
                 <button type="button" id="themeToggleBtn" class="btn-secondary btn-sm"><span id="themeToggleIcon" aria-hidden="true"></span><span>切换主题</span></button>
@@ -1373,9 +1394,9 @@
     </div>
   </dialog>
 
-  <script src="./vendor/xterm.js?v=20261211sidebarc"></script>
-  <script src="./vendor/xterm-addon-fit.js?v=20261211sidebarc"></script>
-  <script type="module" src="./i18n.js?v=20261211sidebarc"></script>
-  <script type="module" src="./app.js?v=20261211sidebarc"></script>
+  <script src="./vendor/xterm.js?v=20261211sidebard"></script>
+  <script src="./vendor/xterm-addon-fit.js?v=20261211sidebard"></script>
+  <script type="module" src="./i18n.js?v=20261211sidebard"></script>
+  <script type="module" src="./app.js?v=20261211sidebard"></script>
 </body>
 </html>

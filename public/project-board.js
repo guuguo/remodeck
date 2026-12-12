@@ -1,6 +1,6 @@
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebarc";
-import { compactThreadSourceChip, providerVisualMeta } from "./instance-switcher.js?v=20261211sidebarc";
-import { escapeHtml } from "./markdown.js?v=20261211sidebarc";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebard";
+import { compactThreadSourceChip, providerVisualMeta } from "./instance-switcher.js?v=20261211sidebard";
+import { escapeHtml } from "./markdown.js?v=20261211sidebard";
 
 export const SIDEBAR_STALE_PROJECT_AGE_SEC = 18 * 3600;
 export const SIDEBAR_STALE_THREAD_AGE_SEC = 12 * 3600;
@@ -255,7 +255,7 @@ export function projectBaseName(cwd) {
 }
 
 export function formatRelativeTimeShort(epochSeconds) {
-  const ts = Number(epochSeconds || 0);
+  const ts = toEpochSeconds(epochSeconds);
   if (!ts) return "";
   const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
   if (diff < 60) return "刚刚";
@@ -265,7 +265,7 @@ export function formatRelativeTimeShort(epochSeconds) {
 }
 
 export function formatCompactRelativeTime(epochSeconds) {
-  const ts = Number(epochSeconds || 0);
+  const ts = toEpochSeconds(epochSeconds);
   if (!ts) return "";
   const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
   if (diff < 60) return "刚刚";
@@ -505,6 +505,47 @@ export function buildProjectGroups(threads = [], {
   return result;
 }
 
+// Keep recent tasks independent of project/thread pins and follow-up priority.
+export function buildRecentTaskEntries(groups = [], { sort = "activity", recentCompletedByThread = null } = {}) {
+  return groups.flatMap((group) => (group.threads || []).map((thread) => ({
+    ...thread,
+    projectName: group.name || group.rawName || projectBaseName(group.cwd),
+    projectCwd: group.cwd,
+  }))).filter((thread) => sort !== "completed" || (
+    !thread.live && !(thread.pendingCount > 0) && !(thread.queuedCount > 0)
+    && !thread.goalState?.active && !isThreadFailed(thread, recentCompletedByThread)
+  )).sort((a, b) => toEpochSeconds(b.updatedAt) - toEpochSeconds(a.updatedAt)
+    || String(a.id || "").localeCompare(String(b.id || "")));
+}
+
+function renderRecentTasksHtml(groups, {
+  activeThreadId, selectionMode, selectedThreadIds, profiles, recentCompletedByThread, searchText,
+  recentTaskSort = "activity", recentTaskLimit = 30,
+}) {
+  const entries = buildRecentTaskEntries(groups, { sort: recentTaskSort, recentCompletedByThread });
+  const shown = entries.slice(0, recentTaskLimit);
+  const selectedSet = toSelectedIdSet(selectedThreadIds);
+  return `
+    <section class="board-section board-recent-tasks" aria-label="最近任务">
+      <div class="board-section-head">
+        <h3>${iconSvg("clock", { size: 14 })} <span>最近任务</span> (${entries.length})</h3>
+        <div class="mo-view-subswitch" role="group" aria-label="最近任务排序">
+          <button type="button" class="mo-subview-tab ${recentTaskSort === "activity" ? "is-active" : ""}" data-recent-task-sort="activity" aria-pressed="${recentTaskSort === "activity"}">最近工作</button>
+          <button type="button" class="mo-subview-tab ${recentTaskSort === "completed" ? "is-active" : ""}" data-recent-task-sort="completed" aria-pressed="${recentTaskSort === "completed"}">最近完成</button>
+        </div>
+      </div>
+      <p class="board-recent-hint">${recentTaskSort === "completed" ? "显示当前已结束的会话，按最近更新时间排列" : "跨项目按最近更新时间排列，工作中与刚完成的任务都在这里"}</p>
+      <div class="board-task-list">
+        ${shown.map((thread) => renderTaskSlotHtml(thread, activeThreadId, {
+          selectionMode, selectedSet, profiles, recentCompletedByThread, searchText,
+          projectName: thread.projectName, projectCwd: thread.projectCwd,
+        })).join("") || `<div class="board-empty-card">${recentTaskSort === "completed" ? "暂无匹配的已结束任务" : "暂无匹配的最近任务"}</div>`}
+      </div>
+      ${entries.length > shown.length ? `<div class="board-more-wrap"><button type="button" class="btn-secondary btn-sm" data-recent-tasks-more>再显示 ${Math.min(30, entries.length - shown.length)} 个任务</button></div>` : ""}
+    </section>
+  `;
+}
+
 export function suggestFocusProjects(projectGroups = [], maxCount = 5) {
   return (projectGroups || [])
     .filter((g) => !g.pinned && !g.isHomeDir)
@@ -693,12 +734,12 @@ function renderThreadCompactChipHtml(thread, chip) {
   return `<span class="thread-micro-tag is-text-only is-${escapeHtml(chip.tone)}" title="${escapeHtml(chip.title)}">${escapeHtml(text)}</span>`;
 }
 
-function renderTaskSlotHtml(thread, activeThreadId, { selectionMode = false, selectedSet = null, profiles = [], recentCompletedByThread = null, searchText = "" } = {}) {
+function renderTaskSlotHtml(thread, activeThreadId, { selectionMode = false, selectedSet = null, profiles = [], recentCompletedByThread = null, searchText = "", projectName = "", projectCwd = "" } = {}) {
   const isSelected = thread.id === activeThreadId;
   const isBatchChecked = Boolean(selectionMode && selectedSet?.has(thread.id));
   const hasQuery = Boolean(String(searchText || "").trim());
   const title = thread.title || "新会话";
-  const timeText = formatCompactRelativeTime(thread.updatedAt);
+  const timeText = formatCompactRelativeTime(toEpochSeconds(thread.updatedAt));
   const pendingCount = thread.pendingCount || 0;
   const blockingPending = thread.blockingPendingCount ?? pendingCount;
   const nonBlockingPending = pendingCount > 0 && blockingPending === 0 && Boolean(thread.live);
@@ -777,6 +818,7 @@ function renderTaskSlotHtml(thread, activeThreadId, { selectionMode = false, sel
           ${chipHtml}
           <span class="board-task-time">${escapeHtml(timeText)}</span>
         </div>
+        ${projectName ? `<div class="board-task-context"><span class="board-project-capsule" title="${escapeHtml(projectCwd)}">${iconSvg("folder", { size: 10 })}<span>${hasQuery ? renderHighlightedTextHtml(projectName, searchText) : escapeHtml(projectName)}</span></span></div>` : ""}
         ${preview ? `<div class="board-task-preview${(isError && !snippetText) ? " is-error" : (snippetText ? " is-search-hit" : (hasFollowUpPreview ? " is-followup" : ""))}">${previewHtml}</div>` : ""}
       </div>
     </button>
@@ -784,6 +826,7 @@ function renderTaskSlotHtml(thread, activeThreadId, { selectionMode = false, sel
 }
 
 function renderSidebarProjectGroupHtml(group, {
+  flat = false,
   activeThreadId = "",
   collapsedGroups = new Set(),
   expandedSidebarGroups = new Set(),
@@ -810,7 +853,7 @@ function renderSidebarProjectGroupHtml(group, {
 } = {}) {
   const cwd = group.cwd;
   const allItems = Array.isArray(group.threads) ? group.threads : [];
-  const collapsed = resolveProjectGroupCollapsed(group, {
+  const collapsed = !flat && resolveProjectGroupCollapsed(group, {
     activeThreadId,
     hasQuery,
     collapsedGroups,
@@ -868,11 +911,11 @@ function renderSidebarProjectGroupHtml(group, {
     ? defaultHiddenItems
     : defaultHiddenItems.slice(0, Math.min(extraExpandedCount, defaultHiddenItems.length));
   const revealedHiddenIds = new Set(revealedHiddenSlice.map((t) => t.id));
-  const visibleItems = hasQuery
+  const visibleItems = flat || hasQuery
     ? allItems
     : allItems.filter((t) => defaultVisibleIds.has(t.id) || revealedHiddenIds.has(t.id));
-  const hiddenCount = hasQuery ? 0 : Math.max(0, defaultHiddenItems.length - revealedHiddenSlice.length);
-  const expandedCount = hasQuery ? 0 : revealedHiddenSlice.length;
+  const hiddenCount = flat || hasQuery ? 0 : Math.max(0, defaultHiddenItems.length - revealedHiddenSlice.length);
+  const expandedCount = flat || hasQuery ? 0 : revealedHiddenSlice.length;
   const kindSuffix = `${allHiddenAreStale ? "较早" : ""}会话`;
 
   const selectedSet = toSelectedIdSet(selectedThreadIds);
@@ -979,10 +1022,11 @@ function renderSidebarProjectGroupHtml(group, {
               ${t.pinned ? `<span class="thread-pin-marker" title="已在当前项目置顶" aria-label="已在当前项目置顶">${iconSvg("pin", { size: 11 })}</span>` : ""}
               ${!subText && (tagsHtml || timeHtml) ? `<span class="thread-item-right">${tagsHtml}${timeHtml}</span>` : timeHtml}
             </span>
-            ${subText ? `
+            ${flat || subText ? `
               <span class="thread-item-secondary">
-                <span class="thread-item-sub ${subClass}" title="${escapeHtml((isError && !isSearchHitSub ? fullErr : "") || subText)}">${subHtml}</span>
-                ${tagsHtml ? `<span class="thread-item-tags">${tagsHtml}</span>` : ""}
+                ${flat ? `<span class="board-project-capsule" title="${escapeHtml(t.projectCwd || t.cwd)}">${iconSvg("folder", { size: 10 })}<span>${hasQuery ? renderHighlightedTextHtml(t.projectName, searchText) : escapeHtml(t.projectName)}</span></span>` : ""}
+                ${subText ? `<span class="thread-item-sub ${subClass}" title="${escapeHtml((isError && !isSearchHitSub ? fullErr : "") || subText)}">${subHtml}</span>` : ""}
+                ${subText && tagsHtml ? `<span class="thread-item-tags">${tagsHtml}</span>` : ""}
               </span>
             ` : ""}
           </button>
@@ -1016,6 +1060,8 @@ function renderSidebarProjectGroupHtml(group, {
     </div>
   `;
 
+  if (flat) return itemsHtml;
+
   return `
     <div class="${groupClasses}" data-cwd="${escapeHtml(cwd)}">
       <div class="project-group-head" data-toggle-cwd="${escapeHtml(cwd)}" title="${escapeHtml(cwd)}">
@@ -1043,6 +1089,8 @@ function renderSidebarProjectGroupHtml(group, {
 }
 
 export function renderSidebarThreadListHtml(groups = [], {
+  viewMode = "projects",
+  recentTaskLimit = 30,
   activeThreadId = "",
   collapsedGroups = new Set(),
   expandedSidebarGroups = new Set(),
@@ -1090,7 +1138,8 @@ export function renderSidebarThreadListHtml(groups = [], {
     minVisibleProjects,
   });
 
-  const renderGroup = (group) => renderSidebarProjectGroupHtml(group, {
+  const renderGroup = (group, flat = false) => renderSidebarProjectGroupHtml(group, {
+    flat,
     activeThreadId,
     collapsedGroups,
     expandedSidebarGroups,
@@ -1116,7 +1165,17 @@ export function renderSidebarThreadListHtml(groups = [], {
     allowOpenProjectWindow,
   });
 
-  const html = primaryGroups.map(renderGroup);
+  if (viewMode === "activity" || viewMode === "completed") {
+    const entries = buildRecentTaskEntries(groups, { sort: viewMode, recentCompletedByThread });
+    if (!entries.length) return `<div class="thread-empty">${statusMsg ? escapeHtml(statusMsg) : "暂无匹配的会话"}</div>`;
+    return `<div class="sidebar-recent-list">
+      ${statusMsg ? `<div class="thread-empty">${escapeHtml(statusMsg)}</div>` : ""}
+      ${renderGroup({ cwd: "", threads: entries.slice(0, recentTaskLimit) }, true)}
+      ${entries.length > recentTaskLimit ? `<button type="button" class="sidebar-more-btn" data-sidebar-recent-more>再显示 ${Math.min(30, entries.length - recentTaskLimit)} 个任务</button>` : ""}
+    </div>`;
+  }
+
+  const html = primaryGroups.map((group) => renderGroup(group));
   if (staleGroups.length > 0) {
     if (showStaleProjects) {
       html.push(`
@@ -1129,7 +1188,7 @@ export function renderSidebarThreadListHtml(groups = [], {
             <span class="stale-projects-count">${staleGroups.length}</span>
           </button>
           <div class="sidebar-stale-groups">
-            ${staleGroups.map(renderGroup).join("")}
+            ${staleGroups.map((group) => renderGroup(group)).join("")}
           </div>
         </div>
       `);
@@ -1285,7 +1344,11 @@ export function renderProjectBoardHtml({
   recentCompletedByThread = null,
   allowOpenProjectWindow = true,
   onboardingHtml = "",
+  viewMode = "folders",
+  recentTaskSort = "activity",
+  recentTaskLimit = 30,
 } = {}) {
+  const isRecentView = viewMode === "recent";
   const hasQuery = Boolean(String(searchText || "").trim());
   const statusMsg = hasQuery ? formatSearchStatusMessage(searchLoading, searchIndexStatus) : "";
   const pinnedGroups = groups.filter((g) => g.pinned);
@@ -1385,10 +1448,11 @@ export function renderProjectBoardHtml({
           </div>
           <div class="mo-view-subswitch" role="tablist" aria-label="列表分组方式">
             <button type="button" class="mo-subview-tab" data-board-view-mode="overview" aria-selected="false">按项目</button>
-            <button type="button" class="mo-subview-tab is-active" data-board-view-mode="folders" aria-selected="true">按目录</button>
+            <button type="button" class="mo-subview-tab ${!isRecentView ? "is-active" : ""}" data-board-view-mode="folders" aria-selected="${!isRecentView}">按目录</button>
+            <button type="button" class="mo-subview-tab ${isRecentView ? "is-active" : ""}" data-board-view-mode="recent" aria-selected="${isRecentView}">最近任务</button>
           </div>
         </div>
-        <p>关注项目固定置顶；单项目下可直接并行管理多个智能体任务</p>
+        <p>${isRecentView ? "跨项目查看最近工作与完成的任务，项目胶囊标明归属" : "关注项目固定置顶；单项目下可直接并行管理多个智能体任务"}</p>
       </div>
       <div class="board-toolbar-actions">
         <button type="button" class="btn-secondary btn-sm ${selectionMode ? "is-active" : ""}" data-board-action="toggle-batch-select">${iconSvg("check", { size: 13 })} ${selectionMode ? "退出多选" : "批量归档"}</button>
@@ -1411,11 +1475,14 @@ export function renderProjectBoardHtml({
     </div>
     ${statusMsg && groups.length ? `<div class="board-search-status">${escapeHtml(statusMsg)}</div>` : ""}
 
-    ${onboardingHtml || ""}
+    ${isRecentView ? "" : (onboardingHtml || "")}
     ${errorAlertHtml}
     ${pendingAlertHtml}
     ${followUpAlertHtml}
-    ${suggestionsHtml}
+    ${isRecentView ? renderRecentTasksHtml(groups, {
+      activeThreadId, selectionMode, selectedThreadIds, profiles, recentCompletedByThread, searchText,
+      recentTaskSort, recentTaskLimit,
+    }) : `${suggestionsHtml}
 
     ${!groups.length ? `
       <div class="board-empty-card">
@@ -1475,6 +1542,7 @@ export function renderProjectBoardHtml({
         ` : ""}
       </section>
     ` : ""}
+    `}
   `;
 }
 

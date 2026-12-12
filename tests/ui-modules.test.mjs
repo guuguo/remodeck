@@ -40,7 +40,10 @@ import {
   renderCustomSelectTriggerInnerHtml,
 } from "../public/custom-select.js";
 import {
+  DIRECT_MAX_IMAGE_BYTES,
+  DIRECT_TOTAL_IMAGE_BYTES,
   composePromptWithAttachedFiles,
+  compressImageFileForUpload,
   computeScaledDimensions,
   estimateDataUrlBytes,
   formatByteSize,
@@ -3164,6 +3167,56 @@ test("image-attachment calculates bytes, scales oversized images cleanly, keeps 
   const tooMany = validateImageBatchBudget(Array.from({ length: 6 }, () => ({ byteLength: 100 * 1024 })), 100 * 1024);
   assert.equal(tooMany.ok, false);
   assert.match(tooMany.message, /最多附加 6 张/);
+
+  const directOk = validateImageBatchBudget(
+    [{ byteLength: 5 * 1024 * 1024 }],
+    5 * 1024 * 1024,
+    { maxSingleBytes: DIRECT_MAX_IMAGE_BYTES, maxTotalBytes: DIRECT_TOTAL_IMAGE_BYTES, compressed: false },
+  );
+  assert.equal(directOk.ok, true);
+
+  const directSingleTooBig = validateImageBatchBudget(
+    [],
+    DIRECT_MAX_IMAGE_BYTES + 1024,
+    { maxSingleBytes: DIRECT_MAX_IMAGE_BYTES, maxTotalBytes: DIRECT_TOTAL_IMAGE_BYTES, compressed: false },
+  );
+  assert.equal(directSingleTooBig.ok, false);
+  assert.doesNotMatch(directSingleTooBig.message, /压缩后/);
+});
+
+test("compressImageFileForUpload skips compression when compress is false", async () => {
+  const prevCreateImageBitmap = globalThis.createImageBitmap;
+  const prevFileReader = globalThis.FileReader;
+  const rawBytes = Buffer.alloc(2 * 1024 * 1024, 0x55);
+  const expectedDataUrl = `data:image/png;base64,${rawBytes.toString("base64")}`;
+
+  globalThis.createImageBitmap = async () => ({
+    width: 3840,
+    height: 2160,
+    close() {},
+  });
+  globalThis.FileReader = class MockFileReader {
+    readAsDataURL() {
+      this.result = expectedDataUrl;
+      queueMicrotask(() => this.onload?.());
+    }
+  };
+
+  try {
+    const result = await compressImageFileForUpload(
+      { name: "4k-shot.png", type: "image/png", size: rawBytes.length },
+      { compress: false },
+    );
+    assert.equal(result.compressed, false);
+    assert.equal(result.name, "4k-shot.png");
+    assert.equal(result.width, 3840);
+    assert.equal(result.height, 2160);
+    assert.equal(result.dataUrl, expectedDataUrl);
+    assert.equal(result.byteLength, rawBytes.length);
+  } finally {
+    globalThis.createImageBitmap = prevCreateImageBitmap;
+    globalThis.FileReader = prevFileReader;
+  }
 });
 
 test("provider-hub summarizes queued images, strips huge base64 from SSE broadcasts, and caps oversized legacy history", () => {
@@ -5834,20 +5887,28 @@ test("light theme mode defaults to system preference and toggles manually in app
   const appSource = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
 
   assert.match(html, /id="brandHomeBtn"/);
+  assert.match(html, /<meta\s+name="color-scheme"\s+content="dark light"\s*\/>/);
+  assert.match(html, /<meta\s+name="theme-color"\s+content="#080b10"\s*\/>/);
+  assert.match(html, /appearance-settings-card/);
   assert.match(html, /id="themeModeSelect"/);
   assert.match(html, /id="themeToggleBtn"/);
   assert.match(html, /id="sseStatusDot"/);
   assert.match(html, /id="themeToggleIcon"/);
   assert.match(html, /prefers-color-scheme:\s*light/);
+  assert.match(html, /\(hover: none\), \(pointer: coarse\)/);
   assert.match(html, /ac-theme-mode/);
 
   assert.match(css, /:root\[data-theme="light"\]/);
   assert.match(css, /color-scheme:\s*light;/);
+  assert.match(css, /@media \(hover: none\), \(pointer: coarse\)[\s\S]*?\.appearance-settings-card\s*\{\s*display:\s*none !important;\s*\}/);
   assert.match(wsCss, /:root\[data-theme="light"\]/);
 
   assert.match(appSource, /const THEME_STORAGE_KEY\s*=\s*"ac-theme-mode"/);
+  assert.match(appSource, /function isThemeLockedToSystem\(\)/);
   assert.match(appSource, /function toggleThemeMode\(/);
   assert.match(appSource, /matchMedia\("\(prefers-color-scheme: light\)"\)/);
+  assert.match(appSource, /matchMedia\("\(hover: none\), \(pointer: coarse\)"\)/);
+  assert.match(appSource, /safeMode === "light" \? "only light" : resolved/);
 
   const { iconSvg } = await import("../public/icons.js");
   const sunSvg = iconSvg("sun", { size: 12 });

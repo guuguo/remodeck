@@ -1,5 +1,5 @@
-import { escapeHtml } from "./markdown.js?v=20261211sidebarc";
-import { createSpriteBrain } from "./sprite-brain.js?v=20261211sidebarc";
+import { escapeHtml } from "./markdown.js?v=20261211sidebard";
+import { createSpriteBrain } from "./sprite-brain.js?v=20261211sidebard";
 
 // Keep new assistant copy local: the shared locale dictionary is owned separately.
 const assistantLocale = () => globalThis.window?.AgentControlI18n?.getLocale?.() || "zh-CN";
@@ -5549,7 +5549,7 @@ export function createTycoon3DWorld(containerEl, {
   // -------------------------------------------------------------- init
   async function initEngine() {
     try {
-      THREE = await import("./vendor/three.module.min.js?v=20261211sidebarc");
+      THREE = await import("./vendor/three.module.min.js?v=20261211sidebard");
       if (disposed) return;
 
       renderer = new THREE.WebGLRenderer({

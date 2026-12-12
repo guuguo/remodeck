@@ -1,11 +1,11 @@
-import { renderMcpPermissions, collectMcpSelections, applyMcpSelectionAction, filterMcpSelections, updateMcpSelectionCounts } from "./mcp-permissions.js?v=20261211sidebarc";
-import { bindCommandPalette } from "./command-palette.js?v=20261211sidebarc";
-import { accountTypeLabel, credentialSourceLabel, apiTemplate, authorizeProfileWrite, createAccount, createAuthStatusPoller, humanizeApiError, isRemoteHost, normalizeApiInput } from "./account-setup.js?v=20261211sidebarc";
-import { bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261211sidebarc";
-import { LAST_AGENT_KEY, migrateWave1Preferences, renderHomeLaunchHtml, renderHistoryProjectSeedHtml, renderDirectoryBrowserHtml, selectDefaultAgent } from "./wave1-ux.js?v=20261211sidebarc";
-import { t } from "./i18n.js?v=20261211sidebarc";
-import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261211sidebarc";
-import { createSharedEventSource } from "./shared-events.js?v=20261211sidebarc";
+import { bindCommandPalette } from "./command-palette.js?v=20261211sidebard";
+import { renderMcpPermissions, collectMcpSelections, applyMcpSelectionAction, filterMcpSelections, updateMcpSelectionCounts } from "./mcp-permissions.js?v=20261211sidebard";
+import { accountTypeLabel, credentialSourceLabel, apiTemplate, authorizeProfileWrite, createAccount, createAuthStatusPoller, humanizeApiError, isRemoteHost, normalizeApiInput } from "./account-setup.js?v=20261211sidebard";
+import { bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261211sidebard";
+import { LAST_AGENT_KEY, migrateWave1Preferences, renderHomeLaunchHtml, renderHistoryProjectSeedHtml, renderDirectoryBrowserHtml, selectDefaultAgent } from "./wave1-ux.js?v=20261211sidebard";
+import { t } from "./i18n.js?v=20261211sidebard";
+import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261211sidebard";
+import { createSharedEventSource } from "./shared-events.js?v=20261211sidebard";
 import {
   findTaskForThread,
   getTaskAncestors,
@@ -13,16 +13,17 @@ import {
   renderTaskStripHtml,
   renderTaskTreeModalHtml,
   shouldShowTaskStrip,
-} from "./task-tree.js?v=20261211sidebarc";
-import { initHumanVerifyOverlay } from "./human-verify.js?v=20261211sidebarc";
+} from "./task-tree.js?v=20261211sidebard";
+import { initHumanVerifyOverlay } from "./human-verify.js?v=20261211sidebard";
 import {
   autoPreviewThreadImages,
   isLocalOrLanHostname,
   isLoopbackHostname,
-} from "./image-preview-policy.js?v=20261211sidebarc";
+} from "./image-preview-policy.js?v=20261211sidebard";
 import {
   computeDefaultHiddenProviderTabs,
   filterComposerProviders,
+  filterContinueTargetProfiles,
   hasSavedProviderTabsPref,
   isComposerProfileUsable,
   loadHiddenProviderTabs,
@@ -30,20 +31,20 @@ import {
   renderProviderTabsHtml,
   renderProviderTabsSettingsHtml,
   visibleProviderFilter,
-} from "./provider-tabs.js?v=20261211sidebarc";
+} from "./provider-tabs.js?v=20261211sidebard";
 import {
   getNextExecutionSort,
   renderExecutionStatsHtml,
   resolveActiveTrendSeriesKeys,
   updateExecutionTrendHover,
-} from "./execution-stats.js?v=20261211sidebarc";
-import { hydrateMermaidBlocks, prepareMermaidSvgForPreview } from "./mermaid-renderer.js?v=20261211sidebarc";
+} from "./execution-stats.js?v=20261211sidebard";
+import { hydrateMermaidBlocks, prepareMermaidSvgForPreview } from "./mermaid-renderer.js?v=20261211sidebard";
 import {
   buildReleaseVersionTabs,
   renderReleaseHeadline,
   renderReleaseNotesCardHtml,
   resolveReleaseNotesBucket,
-} from "./release-notes.js?v=20261211sidebarc";
+} from "./release-notes.js?v=20261211sidebard";
 import {
   extractGoalDirective,
   renderQueuedTurnsPanelHtml,
@@ -51,14 +52,16 @@ import {
   shouldAllowSendButtonClick,
   shouldSubmitPromptOnEnter,
   submitComposerRequest,
-} from "./composer-mode.js?v=20261211sidebarc";
+} from "./composer-mode.js?v=20261211sidebard";
 import {
   closeCustomSelectMenu,
   initComposerCustomSelects,
   syncAllCustomSelects,
-} from "./custom-select.js?v=20261211sidebarc";
-import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebarc";
+} from "./custom-select.js?v=20261211sidebard";
+import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261211sidebard";
 import {
+  DIRECT_MAX_IMAGE_BYTES,
+  DIRECT_TOTAL_IMAGE_BYTES,
   cleanClipboardTextForPastedImages,
   composePromptWithAttachedFiles,
   compressImageFileForUpload,
@@ -70,7 +73,7 @@ import {
   stripAttachedImagePaths,
   stripCoveredFileNamesFromText,
   validateImageBatchBudget,
-} from "./image-attachment.js?v=20261211sidebarc";
+} from "./image-attachment.js?v=20261211sidebard";
 import {
   CLAUDE_API_PRESETS,
   CODEX_API_PRESETS,
@@ -110,8 +113,8 @@ import {
   sortProfilesByAvailability,
   summarizeTelemetryMobileBadge,
   syncDynamicProviderMeta,
-} from "./instance-switcher.js?v=20261211sidebarc";
-import { bindFollowIntent, codexErrorActivity, humanizeLiveActivity, mergeLiveActivity, summarizeToolUseActivity } from "./live-state.js?v=20261211sidebarc";
+} from "./instance-switcher.js?v=20261211sidebard";
+import { bindFollowIntent, codexErrorActivity, humanizeLiveActivity, mergeLiveActivity, summarizeToolUseActivity } from "./live-state.js?v=20261211sidebard";
 import {
   cleanStreamingAgentText,
   dedupeAdjacentTurns,
@@ -128,12 +131,13 @@ import {
   renderMessageCopyButton,
   renderTurnHtml,
   turnEndsWithProcessGroup,
-} from "./markdown.js?v=20261211sidebarc";
+} from "./markdown.js?v=20261211sidebard";
 import {
   SIDEBAR_MANUAL_HOLD_MS,
   THREAD_EXPAND_STEP,
   applyBatchRangeSelection,
   buildProjectGroups,
+  buildRecentTaskEntries,
   compactThreadErrorSummary,
   computeProjectGroupSelectionState,
   isSameProjectCwd,
@@ -147,34 +151,34 @@ import {
   renderSidebarThreadListHtml,
   resolveBatchDragRowId,
   resolveProjectGroupCollapsed,
-} from "./project-board.js?v=20261211sidebarc";
+} from "./project-board.js?v=20261211sidebard";
 import {
   collectNewThreadCwdOptions,
   formatCwdParts,
   looksLikeDirectoryPath,
   normalizeDraftCwdInput,
   renderNewThreadCwdListHtml,
-} from "./new-thread-cwd.js?v=20261211sidebarc";
-import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261211sidebarc";
-import { createTycoon3DWorld } from "./tycoon-3d.js?v=20261211sidebarc";
+} from "./new-thread-cwd.js?v=20261211sidebard";
+import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261211sidebard";
+import { createTycoon3DWorld } from "./tycoon-3d.js?v=20261211sidebard";
 import {
   createInitialSpriteState,
   createSpriteController,
   resolveTopicSignalNavigation,
-} from "./sprite-controller.js?v=20261211sidebarc";
+} from "./sprite-controller.js?v=20261211sidebard";
 import {
   captureSubtreeUiState,
   replaceHtmlPreservingUiState,
   restoreSubtreeUiState,
-} from "./dom-preserve.js?v=20261211sidebarc";
-import { clearUserInputQuestion, collectUserInputAnswers, syncServerRequestCards, syncUserInputQuestion } from "./server-request-ui.js?v=20261211sidebarc";
+} from "./dom-preserve.js?v=20261211sidebard";
+import { clearUserInputQuestion, collectUserInputAnswers, syncServerRequestCards, syncUserInputQuestion } from "./server-request-ui.js?v=20261211sidebard";
 import {
   applySlashCommandSelection,
   filterSlashCommands,
   parseSlashTrigger,
   prepareSlashCommandInput,
   renderSlashMenuHtml,
-} from "./slash-commands.js?v=20261211sidebarc";
+} from "./slash-commands.js?v=20261211sidebard";
 import {
   downsampleFloat32ToInt16,
   encodePcm16SamplesToWav,
@@ -186,12 +190,12 @@ import {
   saveChatReplyTtsPref,
   stripMarkdownForSpeech,
   uint8ArrayToBase64,
-} from "./voice-copilot.js?v=20261211sidebarc";
-import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261211sidebarc";
-import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261211sidebarc";
-import { createIqBenchController } from "./iq-bench.js?v=20261211sidebarc";
-import { createUsageTracker } from "./usage-tracker.js?v=20261211sidebarc";
-import { buildUsageAgentPrompt, renderUsageModalHtml } from "./usage-modal.js?v=20261211sidebarc";
+} from "./voice-copilot.js?v=20261211sidebard";
+import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261211sidebard";
+import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261211sidebard";
+import { createIqBenchController } from "./iq-bench.js?v=20261211sidebard";
+import { createUsageTracker } from "./usage-tracker.js?v=20261211sidebard";
+import { buildUsageAgentPrompt, renderUsageModalHtml } from "./usage-modal.js?v=20261211sidebard";
 
 const $ = (id) => document.getElementById(id);
 let terminalDrawerController = null;
@@ -594,6 +598,13 @@ const state = {
   mobileTelemetryOpen: false,
   searchText: "",
   sidebarSearchText: "",
+  sidebarListMode: (() => {
+    try {
+      const saved = localStorage.getItem("ac-sidebar-list-mode");
+      return ["activity", "completed"].includes(saved) ? saved : "projects";
+    } catch { return "projects"; }
+  })(),
+  sidebarRecentTaskLimit: 30,
   sidebarRemoteSearch: createRemoteSearchBucket(),
   boardRemoteSearch: createRemoteSearchBucket(),
   showArchived: false,
@@ -613,14 +624,16 @@ const state = {
     try {
       if (isDemoMode()) {
         const demoView = new URLSearchParams(location.search).get("view");
-        return demoView === "folders" || demoView === "overview" || demoView === "tycoon3d" ? demoView : "tycoon3d";
+        return ["folders", "overview", "tycoon3d", "recent"].includes(demoView) ? demoView : "tycoon3d";
       }
       const saved = localStorage.getItem("ac-board-view-mode-v3");
-      return saved === "folders" || saved === "overview" || saved === "tycoon3d" ? saved : "folders";
+      return ["folders", "overview", "tycoon3d", "recent"].includes(saved) ? saved : "folders";
     } catch {
       return "tycoon3d";
     }
   })(),
+  recentTaskSort: "activity",
+  recentTaskLimit: 30,
   missionOverview: null,
   missionOverviewLoading: false,
   missionOverviewDirty: false,
@@ -884,7 +897,7 @@ function currentUiView() {
   if (state.sprite?.viewMode === "phone") return "sprite_phone";
   if (state.sprite?.viewMode === "fullscreen") return "sprite_fullscreen";
   if (isBoardViewActive()) {
-    return state.boardViewMode === "folders"
+    return ["folders", "recent"].includes(state.boardViewMode)
       ? "folders"
       : (state.boardViewMode === "overview" ? "overview" : "tycoon3d");
   }
@@ -1783,7 +1796,7 @@ function syncProfileSelectors() {
     : (compProviders[0] || defaultProviderValue());
   providerSelect.dataset.initialized = "1";
   providerSelect.disabled = hasActiveThread;
-  providerSelect.hidden = hasActiveThread;
+  providerSelect.hidden = false;
   const targetNewProvider = prevNewProvider || defaultProviderValue();
   newProviderSelect.value = visibleProviders.includes(targetNewProvider)
     ? targetNewProvider
@@ -2440,7 +2453,7 @@ function syncComposerProfileSelect() {
     select.value = defaultProfileForProvider(provider);
   }
   select.disabled = hasActiveThread;
-  select.hidden = list.length === 0;
+  select.hidden = list.length <= 1;
 
   const pillsEl = $("composerProfilePills");
   if (pillsEl) {
@@ -2774,6 +2787,35 @@ function getBatchScopeProjectGroups(scope = "auto") {
   return getProjectGroups({ searchText: sidebarSearch, remoteSearch: activeSidebarRemote });
 }
 
+function getBatchScopeThreads(scope = "auto") {
+  const useBoard = scope === "board" || (scope === "auto" && isBoardViewActive());
+  const groups = getBatchScopeProjectGroups(useBoard ? "board" : "sidebar");
+  if (useBoard && state.boardViewMode === "recent") {
+    return buildRecentTaskEntries(groups, {
+      sort: state.recentTaskSort,
+      recentCompletedByThread: state.recentCompletedByThread,
+    });
+  }
+  if (!useBoard && (state.sidebarListMode === "activity" || state.sidebarListMode === "completed")) {
+    return buildRecentTaskEntries(groups, {
+      sort: state.sidebarListMode,
+      recentCompletedByThread: state.recentCompletedByThread,
+    });
+  }
+  return groups.flatMap((g) => g.threads || []);
+}
+
+function isBatchIdleThread(thread) {
+  return Boolean(
+    thread
+      && !thread.live
+      && !(thread.pendingCount > 0)
+      && !(thread.queuedCount > 0)
+      && !thread.goalState?.active
+      && !isThreadFailed(thread, state.recentCompletedByThread),
+  );
+}
+
 function collectVisibleBatchThreadIds(containerEl, itemSelector, dataKey) {
   if (!containerEl?.querySelectorAll) return [];
   return [...containerEl.querySelectorAll(itemSelector)]
@@ -2866,8 +2908,8 @@ function renderBatchActionBars() {
     return;
   }
   if (sidebarBar) {
-    const sidebarThreads = getBatchScopeProjectGroups("sidebar").flatMap((g) => g.threads || []);
-    const sidebarIdleCount = sidebarThreads.filter((t) => !t.live && !(t.pendingCount > 0)).length;
+    const sidebarThreads = getBatchScopeThreads("sidebar");
+    const sidebarIdleCount = sidebarThreads.filter((t) => isBatchIdleThread(t)).length;
     sidebarBar.hidden = false;
     sidebarBar.innerHTML = renderBatchActionBarHtml({
       selectedCount: state.batchSelect.selectedIds.size,
@@ -2880,8 +2922,8 @@ function renderBatchActionBars() {
   const onBoard = isBoardViewActive();
   if (boardBar) {
     if (onBoard) {
-      const boardThreads = getBatchScopeProjectGroups("board").flatMap((g) => g.threads || []);
-      const boardIdleCount = boardThreads.filter((t) => !t.live && !(t.pendingCount > 0)).length;
+      const boardThreads = getBatchScopeThreads("board");
+      const boardIdleCount = boardThreads.filter((t) => isBatchIdleThread(t)).length;
       boardBar.hidden = false;
       boardBar.innerHTML = renderBatchActionBarHtml({
         selectedCount: state.batchSelect.selectedIds.size,
@@ -3050,9 +3092,9 @@ function handleBatchActionClick(action, { scope = "auto" } = {}) {
     return;
   }
   if (action === "select-all" || action === "select-idle") {
-    const visibleThreads = getBatchScopeProjectGroups(scope).flatMap((g) => g.threads || []);
+    const visibleThreads = getBatchScopeThreads(scope);
     const targets = action === "select-idle"
-      ? visibleThreads.filter((t) => !t.live && !(t.pendingCount > 0))
+      ? visibleThreads.filter((t) => isBatchIdleThread(t))
       : visibleThreads;
     for (const t of targets) {
       if (t?.id) state.batchSelect.selectedIds.add(t.id);
@@ -3555,10 +3597,15 @@ function openContinueThreadModal(threadId) {
   modal.dataset.threadId = threadId;
   $("continueThreadSource").textContent = `接续：${thread.title || thread.name || "原会话"}`;
   $("continueThreadError").hidden = true;
-  const profiles = state.profiles.filter((profile) => profile.installed && !profile.health?.disabled);
+  const profiles = filterContinueTargetProfiles({
+    profiles: state.profiles,
+    visibleProfiles: visibleProfilesForSelection(),
+    visibleProviders: visibleProviderOrderForSelection(),
+    hiddenProviderTabs: state.hiddenProviderTabs,
+  });
   $("continueAgentSelect").innerHTML = profiles.length ? profiles.map((profile) =>
     `<option value="${escapeHtml(`${profile.provider}:${profile.id}`)}">${escapeHtml(`${providerDisplayName(profile.provider)} · ${profile.label || profile.id}`)}</option>`,
-  ).join("") : '<option value="">暂无已安装的 Agent</option>';
+  ).join("") : '<option value="">暂无可用的 Agent</option>';
   const preferred = profiles.find((profile) => profile.provider !== thread.provider) || profiles[0];
   if (preferred) $("continueAgentSelect").value = `${preferred.provider}:${preferred.id}`;
   $("continueModelSelect").innerHTML = '<option value="">默认模型</option>';
@@ -3742,6 +3789,21 @@ function renderSidebarFollowUpBar() {
   btnEl.setAttribute("aria-pressed", state.followUpOnlyFilter && count > 0 ? "true" : "false");
 }
 
+function syncSidebarListControls() {
+  const mode = state.sidebarListMode;
+  const label = $("sidebarListModeLabel");
+  if (label) label.textContent = t(mode === "activity" ? "最近工作" : (mode === "completed" ? "最近完成" : "项目"));
+  for (const button of document.querySelectorAll("[data-sidebar-list-mode]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.sidebarListMode === mode));
+  }
+  const hint = $("sidebarListFilterHint");
+  if (hint) {
+    const filter = state.providerFilter !== "all" ? providerDisplayName(state.providerFilter) : "";
+    hint.textContent = [filter, state.followUpOnlyFilter ? t("待跟进") : ""].filter(Boolean).join(" · ");
+    hint.hidden = !hint.textContent;
+  }
+}
+
 function renderThreadList() {
   if (state.batchSelect.dragging) return;
   const listEl = $("threadList");
@@ -3756,6 +3818,7 @@ function renderThreadList() {
   const nowMs = Date.now();
   pruneExpiredSidebarPrefs(nowMs);
   renderSidebarFollowUpBar();
+  syncSidebarListControls();
   const sidebarSearch = String(state.sidebarSearchText || "");
   const activeRemote = isRemoteSearchAligned(state.sidebarRemoteSearch, sidebarSearch)
     ? state.sidebarRemoteSearch
@@ -3766,6 +3829,8 @@ function renderThreadList() {
     followUpOnly: state.followUpOnlyFilter,
   });
   const sidebarHtml = renderSidebarThreadListHtml(groups, {
+    viewMode: state.sidebarListMode,
+    recentTaskLimit: state.sidebarRecentTaskLimit,
     activeThreadId: state.activeThreadId,
     collapsedGroups: state.collapsedGroups,
     expandedSidebarGroups: state.expandedSidebarGroups,
@@ -4166,6 +4231,9 @@ function renderProjectBoard() {
       profiles: state.profiles,
       recentCompletedByThread: state.recentCompletedByThread,
       allowOpenProjectWindow: !state.scopedProjectCwd,
+      viewMode: state.boardViewMode,
+      recentTaskSort: state.recentTaskSort,
+      recentTaskLimit: state.recentTaskLimit,
       onboardingHtml: renderHomeLaunchHtml({ profiles: state.profiles, hostName: state.hostName || "本机", profileId: currentComposerProfileId(), seedHtml: renderHistoryProjectSeedHtml({ installState: state.installState, storage: localStorage, registeredProjects: state.registeredProjects, profiles: state.profiles, seedCandidates: state.seedCandidates }), cwd: state.newThreadCwd || state.scopedProjectCwd, provider: currentComposerProvider(), providerLabel: providerDisplayName(currentComposerProvider()), model: $("modelSelect")?.selectedOptions?.[0]?.textContent?.trim() || getNewThreadPrefs(currentComposerProvider()).model || $("modelSelect")?.value || "" }),
     });
     replaceHtmlPreservingUiState(boardEl, nextBoardHtml);
@@ -5958,7 +6026,7 @@ function renderComposerImages() {
   wrap.innerHTML = `${imageChipsHtml}${fileChipsHtml}`;
 }
 
-const PREVIEW_RASTER_RE = /\.(?:png|jpe?g|webp|gif)$/i;
+const PREVIEW_RASTER_RE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
 
 function resolveImagePreviewLocalPath(src) {
   try {
@@ -6012,7 +6080,10 @@ function openImagePreviewModal(src, caption = "", rawSrc = "") {
     const paramPath = parsedUrl.searchParams.get("path");
     if (paramPath && localPath) revealPath = paramPath;
   } catch {}
-  state.imagePreview = { svgMode: false, src, rawSrc: resolvedRaw, caption, showingRaw: !isCompressedUrl, scale: 1, tx: 0, ty: 0, revealThreadId, revealPath };
+  const isSvgAsset = /^data:image\/svg\+xml\b/i.test(src)
+    || /\.svg(?:$|[?#])/i.test(String(caption || ""))
+    || /[?&]path=[^&]*\.svg(?:%23|%3F|$|&)/i.test(resolvedRaw || src);
+  state.imagePreview = { svgMode: false, vectorImg: isSvgAsset, src, rawSrc: resolvedRaw, caption, showingRaw: !isCompressedUrl, scale: 1, tx: 0, ty: 0, revealThreadId, revealPath };
   modal.classList.remove("is-svg-preview");
 
   if (svgHost) {
@@ -6022,6 +6093,8 @@ function openImagePreviewModal(src, caption = "", rawSrc = "") {
     svgHost.classList.remove("is-zoomed", "is-dragging");
   }
   img.hidden = false;
+  if (isSvgAsset) img.classList?.add?.("is-svg-asset");
+  else img.classList?.remove?.("is-svg-asset");
 
   for (const target of [img, capEl]) {
     if (!target) continue;
@@ -6036,11 +6109,11 @@ function openImagePreviewModal(src, caption = "", rawSrc = "") {
   const zoomOutBtn = $("imagePreviewZoomOutBtn");
   const zoomInBtn = $("imagePreviewZoomInBtn");
   if (zoomBtn) {
-    zoomBtn.hidden = true;
+    zoomBtn.hidden = !isSvgAsset;
     zoomBtn.textContent = "100%";
   }
-  if (zoomOutBtn) zoomOutBtn.hidden = true;
-  if (zoomInBtn) zoomInBtn.hidden = true;
+  if (zoomOutBtn) zoomOutBtn.hidden = !isSvgAsset;
+  if (zoomInBtn) zoomInBtn.hidden = !isSvgAsset;
   if (capEl) capEl.textContent = caption || "图片预览";
   if (metaEl) {
     metaEl.hidden = src.startsWith("data:");
@@ -6170,8 +6243,59 @@ function renderFilePreviewBody(meta, { threadId = "", rawMode = false } = {}) {
     return;
   }
   if (meta.kind === "video") {
-    const src = `./api/thread/file?threadId=${encodeURIComponent(threadId)}&path=${encodeURIComponent(meta.requestPath || meta.displayPath || meta.name)}&mode=raw`;
-    bodyEl.innerHTML = `<div class="file-preview-media-wrap"><video class="file-preview-video" controls playsinline preload="metadata" src="${escapeHtml(src)}"></video></div>`;
+    const fp = state.filePreview?.threadId === threadId ? state.filePreview : null;
+    const reqPath = meta.requestPath || meta.displayPath || meta.name;
+    const hasCompressed = Boolean(meta.compressedPreview?.ready);
+    const rawExceeded = Boolean(meta.rawPreviewExceeded);
+    const compressing = Boolean(fp?.compressingVideo);
+    const elapsedText = compressing && Number(fp?.compressElapsedSec) > 0
+      ? `（已耗时 ${fp.compressElapsedSec}s）`
+      : "";
+    const ttlDays = Number(meta.cacheTtlDays) || 7;
+    const errHtml = fp?.compressError
+      ? `<div class="file-preview-error is-inline">${escapeHtml(fp.compressError)}</div>`
+      : "";
+
+    if (rawExceeded && !hasCompressed) {
+      const limitLabel = formatByteSize(meta.rawMaxBytes || 80 * 1024 * 1024);
+      const sizeLabel = formatByteSize(meta.size || 0);
+      const actionHtml = compressing
+        ? `<div class="file-preview-video-status">正在生成轻量压缩预览${escapeHtml(elapsedText)}，完成后将自动播放…</div>`
+        : (meta.canCompressPreview !== false
+          ? `<button type="button" class="btn-primary btn-sm" data-video-compress-btn="1">压缩预览</button>`
+          : `<div class="file-preview-video-status">主机未检测到视频转码工具（ffmpeg），暂无法远程压缩。</div>`);
+      bodyEl.innerHTML = `
+        <div class="file-preview-video-gate">
+          <div class="file-preview-video-gate-title">原视频体积较大（${escapeHtml(sizeLabel)}），超出远程直传预览上限（${escapeHtml(limitLabel)}）</div>
+          <div class="file-preview-video-gate-desc">点击下方按钮可在主机临时目录压缩为轻量视频后流畅预览，临时缓存保留 ${ttlDays} 天后自动清理。</div>
+          ${errHtml}
+          <div class="file-preview-video-gate-actions">${actionHtml}</div>
+        </div>
+      `;
+      return;
+    }
+
+    const playingCompressed = Boolean(hasCompressed && (rawExceeded || fp?.videoMode !== "raw"));
+    const modeParam = playingCompressed ? "compressed" : "raw";
+    const src = `./api/thread/file?threadId=${encodeURIComponent(threadId)}&path=${encodeURIComponent(reqPath)}&mode=${modeParam}`;
+    let barHtml = "";
+    if (playingCompressed) {
+      const compSize = formatByteSize(meta.compressedPreview?.size || 0);
+      const origSize = formatByteSize(meta.size || 0);
+      const switchBtn = !rawExceeded
+        ? `<button type="button" class="btn-secondary btn-xs" data-video-toggle-mode="raw">切换原视频</button>`
+        : "";
+      barHtml = `<div class="file-preview-video-bar"><span class="file-preview-video-note">压缩预览（${escapeHtml(compSize)} / 原视频 ${escapeHtml(origSize)} · 临时缓存 ${ttlDays} 天自动清理）</span>${switchBtn}</div>`;
+    } else if (compressing) {
+      barHtml = `<div class="file-preview-video-bar"><span class="file-preview-video-note">正在生成轻量压缩预览${escapeHtml(elapsedText)}…</span></div>`;
+    } else if (hasCompressed) {
+      const compSize = formatByteSize(meta.compressedPreview?.size || 0);
+      barHtml = `<div class="file-preview-video-bar"><span class="file-preview-video-note">当前播放原视频（${escapeHtml(formatByteSize(meta.size || 0))}）</span><button type="button" class="btn-secondary btn-xs" data-video-toggle-mode="compressed">切换压缩预览（${escapeHtml(compSize)}）</button></div>`;
+    } else if (meta.canCompressPreview) {
+      barHtml = `<div class="file-preview-video-bar"><span class="file-preview-video-note">原视频 ${escapeHtml(formatByteSize(meta.size || 0))}，远程加载较慢时可压缩为轻量版本（缓存 ${ttlDays} 天自动清理）</span><button type="button" class="btn-secondary btn-xs" data-video-compress-btn="1">压缩预览</button></div>`;
+    }
+    const autoPlayAttr = fp?.justCompressed ? " autoplay" : "";
+    bodyEl.innerHTML = `<div class="file-preview-media-wrap is-video">${barHtml}${errHtml}<video class="file-preview-video" controls playsinline preload="metadata"${autoPlayAttr} src="${escapeHtml(src)}"></video></div>`;
     return;
   }
   if (meta.kind === "audio") {
@@ -6203,6 +6327,85 @@ function renderFilePreviewBody(meta, { threadId = "", rawMode = false } = {}) {
   }
 }
 
+function syncFilePreviewDownloadButton(fp) {
+  const dlBtn = $("filePreviewDownloadBtn");
+  if (!dlBtn) return;
+  const meta = fp?.meta;
+  if (!meta || meta.kind === "directory") {
+    dlBtn.hidden = true;
+    return;
+  }
+  const cleanThreadId = fp.threadId || "";
+  const cleanPath = fp.path || meta.requestPath || meta.displayPath || meta.name || "";
+  if (meta.kind === "video" && meta.rawPreviewExceeded) {
+    if (meta.compressedPreview?.ready) {
+      dlBtn.hidden = false;
+      dlBtn.textContent = "下载压缩版";
+      dlBtn.setAttribute("href", `./api/thread/file?threadId=${encodeURIComponent(cleanThreadId)}&path=${encodeURIComponent(cleanPath)}&mode=compressed&download=1`);
+    } else {
+      dlBtn.hidden = true;
+    }
+    return;
+  }
+  dlBtn.hidden = false;
+  dlBtn.textContent = "下载";
+  dlBtn.setAttribute("href", `./api/thread/file?threadId=${encodeURIComponent(cleanThreadId)}&path=${encodeURIComponent(cleanPath)}&mode=raw&download=1`);
+}
+
+async function compressActivePreviewVideo() {
+  const fp = state.filePreview;
+  if (!fp || !fp.meta || fp.meta.kind !== "video" || fp.compressingVideo) return;
+  const targetThreadId = fp.threadId;
+  const targetPath = fp.path;
+  const modal = $("filePreviewModal");
+  fp.compressingVideo = true;
+  fp.compressElapsedSec = 0;
+  fp.compressError = "";
+  const startedAt = Date.now();
+  renderFilePreviewBody(fp.meta, { threadId: targetThreadId, rawMode: fp.rawMode });
+
+  const isStillSamePreview = () => Boolean(
+    state.filePreview === fp
+    && fp.threadId === targetThreadId
+    && fp.path === targetPath
+    && (!modal || modal.open !== false),
+  );
+
+  try {
+    while (isStillSamePreview()) {
+      const res = await apiPost("api/thread/video-compress", {
+        threadId: targetThreadId,
+        path: targetPath,
+      });
+      if (!isStillSamePreview()) return;
+      if (res?.status === "processing") {
+        fp.compressElapsedSec = Math.max(1, Math.round((Number(res.elapsedMs) || (Date.now() - startedAt)) / 1000));
+        renderFilePreviewBody(fp.meta, { threadId: targetThreadId, rawMode: fp.rawMode });
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      fp.compressingVideo = false;
+      fp.compressError = "";
+      fp.meta.compressedPreview = {
+        ready: true,
+        size: Number(res?.compressedSize) || 0,
+        mimeType: res?.mimeType || "video/mp4",
+      };
+      fp.videoMode = "compressed";
+      fp.justCompressed = true;
+      syncFilePreviewDownloadButton(fp);
+      renderFilePreviewBody(fp.meta, { threadId: targetThreadId, rawMode: fp.rawMode });
+      fp.justCompressed = false;
+      return;
+    }
+  } catch (error) {
+    if (!isStillSamePreview()) return;
+    fp.compressingVideo = false;
+    fp.compressError = formatActionError(error, "视频压缩失败");
+    renderFilePreviewBody(fp.meta, { threadId: targetThreadId, rawMode: fp.rawMode });
+  }
+}
+
 async function openFilePreviewModal(threadId, filePath, lineAnchor = null) {
   const cleanThreadId = String(threadId || "").trim();
   const cleanPath = String(filePath || "").trim();
@@ -6210,7 +6413,8 @@ async function openFilePreviewModal(threadId, filePath, lineAnchor = null) {
 
   if (PREVIEW_RASTER_RE.test(cleanPath)) {
     const base = `./api/thread/image?threadId=${encodeURIComponent(cleanThreadId)}&path=${encodeURIComponent(cleanPath)}`;
-    openImagePreviewModal(`${base}&w=1280&q=75`, cleanPath, `${base}&raw=1`);
+    const isSvgPath = /\.svg(?:$|[?#])/i.test(cleanPath);
+    openImagePreviewModal(isSvgPath ? `${base}&raw=1` : `${base}&w=1280&q=75`, cleanPath, `${base}&raw=1`);
     return;
   }
 
@@ -6258,14 +6462,25 @@ async function openFilePreviewModal(threadId, filePath, lineAnchor = null) {
       startLine: Number(res?.startLine) || (Number(lineAnchor) || null),
       endLine: Number(res?.endLine) || (Number(lineAnchor) || null),
     };
-    state.filePreview = { threadId: cleanThreadId, path: cleanPath, meta, rawMode: false };
+    const initialVideoMode = meta.compressedPreview?.ready ? "compressed" : "raw";
+    state.filePreview = {
+      threadId: cleanThreadId,
+      path: cleanPath,
+      meta,
+      rawMode: false,
+      videoMode: initialVideoMode,
+      compressingVideo: false,
+      compressElapsedSec: 0,
+      compressError: "",
+      justCompressed: false,
+    };
     if (nameEl && meta.name) nameEl.textContent = meta.name;
     if (pathEl) {
       const shown = meta.displayPath || cleanPath;
       pathEl.textContent = meta.startLine ? `${shown}#L${meta.startLine}` : shown;
     }
     const isDir = meta.kind === "directory";
-    if (dlBtn) dlBtn.hidden = isDir;
+    syncFilePreviewDownloadButton(state.filePreview);
     if (metaEl) {
       if (isDir) {
         metaEl.textContent = `文件夹 · 共 ${Number(meta.entryCount) || 0} 项`;
@@ -9047,7 +9262,7 @@ function connectEvents() {
   }
   syncConnectionDots("connecting");
   if (isDemoMode()) {
-    import("./demo-fixtures.js?v=20261211sidebarc").then(({ createDemoEventSource }) => {
+    import("./demo-fixtures.js?v=20261211sidebard").then(({ createDemoEventSource }) => {
       const demoEs = createDemoEventSource();
       bindEventSourceListeners(demoEs);
     });
@@ -13029,12 +13244,12 @@ function setBoardViewMode(mode) {
     let lastList = "overview";
     try {
       const saved = localStorage.getItem("ac-board-list-mode");
-      if (saved === "folders" || saved === "overview") lastList = saved;
+      if (["folders", "overview", "recent"].includes(saved)) lastList = saved;
     } catch {}
     requested = lastList;
   }
-  const next = requested === "folders"
-    ? "folders"
+  const next = ["folders", "recent"].includes(requested)
+    ? requested
     : (requested === "overview" ? "overview" : "tycoon3d");
   state.boardViewMode = next;
   try {
@@ -13738,8 +13953,16 @@ const THEME_STORAGE_KEY = "ac-theme-mode";
 const themeColorQuery = typeof window !== "undefined" && typeof window.matchMedia === "function"
   ? window.matchMedia("(prefers-color-scheme: light)")
   : null;
+const mobileThemeLockQuery = typeof window !== "undefined" && typeof window.matchMedia === "function"
+  ? window.matchMedia("(hover: none), (pointer: coarse)")
+  : null;
+
+function isThemeLockedToSystem() {
+  return Boolean(mobileThemeLockQuery?.matches);
+}
 
 function loadThemeMode() {
+  if (isThemeLockedToSystem()) return "system";
   try {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
     if (saved === "light" || saved === "dark" || saved === "system") return saved;
@@ -13757,9 +13980,12 @@ function resolveEffectiveTheme(mode = loadThemeMode()) {
 }
 
 function applyThemeMode(mode = loadThemeMode(), { persist = false } = {}) {
-  const safeMode = mode === "light" || mode === "dark" || mode === "system" ? mode : "system";
+  const lockedToSystem = isThemeLockedToSystem();
+  const safeMode = lockedToSystem
+    ? "system"
+    : (mode === "light" || mode === "dark" || mode === "system" ? mode : "system");
   const resolved = resolveEffectiveTheme(safeMode);
-  if (persist) {
+  if (persist && !lockedToSystem) {
     try {
       if (safeMode === "system") localStorage.removeItem(THEME_STORAGE_KEY);
       else localStorage.setItem(THEME_STORAGE_KEY, safeMode);
@@ -13769,7 +13995,11 @@ function applyThemeMode(mode = loadThemeMode(), { persist = false } = {}) {
   if (root) {
     root.dataset.theme = resolved;
     root.dataset.themeMode = safeMode;
-    root.style.colorScheme = resolved;
+    root.style.colorScheme = safeMode === "light" ? "only light" : resolved;
+  }
+  const themeColorMeta = document.querySelector?.('meta[name="theme-color"]');
+  if (themeColorMeta) {
+    themeColorMeta.setAttribute("content", resolved === "light" ? "#f4f6fa" : "#080b10");
   }
   if ($("themeModeSelect")) $("themeModeSelect").value = safeMode;
   const btn = $("themeToggleBtn");
@@ -13799,6 +14029,10 @@ function applyThemeMode(mode = loadThemeMode(), { persist = false } = {}) {
 }
 
 function toggleThemeMode() {
+  if (isThemeLockedToSystem()) {
+    applyThemeMode("system");
+    return;
+  }
   const current = loadThemeMode();
   const sysTheme = getSystemTheme();
   const opposite = sysTheme === "light" ? "dark" : "light";
@@ -13836,7 +14070,7 @@ function bindEvents() {
       { label: "3D", run: () => { setBoardViewMode("tycoon3d"); openProjectBoardView(); } },
       { label: "智能体与账号", run: () => openInstanceManagerModal() },
       { label: "添加项目", run: () => openAddProject() },
-      { label: "切换主题", run: () => toggleThemeMode() },
+      ...(!isThemeLockedToSystem() ? [{ label: "切换主题", run: () => toggleThemeMode() }] : []),
       { label: "设置", run: () => openSettingsModal() },
     ],
   });
@@ -13857,6 +14091,16 @@ function bindEvents() {
       themeColorQuery.addEventListener("change", onSystemThemeChange);
     } else if (typeof themeColorQuery.addListener === "function") {
       themeColorQuery.addListener(onSystemThemeChange);
+    }
+  }
+  if (mobileThemeLockQuery) {
+    const onMobileThemeLockChange = () => {
+      applyThemeMode(loadThemeMode());
+    };
+    if (typeof mobileThemeLockQuery.addEventListener === "function") {
+      mobileThemeLockQuery.addEventListener("change", onMobileThemeLockChange);
+    } else if (typeof mobileThemeLockQuery.addListener === "function") {
+      mobileThemeLockQuery.addListener(onMobileThemeLockChange);
     }
   }
   initComposerCustomSelects([
@@ -14848,6 +15092,36 @@ function bindEvents() {
     }
   });
 
+  const setSidebarListOptionsOpen = (open) => {
+    $("sidebarListOptions").hidden = !open;
+    $("sidebarListOptionsBtn").setAttribute("aria-expanded", String(open));
+    if (!open) setProviderTabsSettingsOpen(false);
+  };
+  $("sidebarListOptionsBtn")?.addEventListener("click", () => {
+    setSidebarListOptionsOpen($("sidebarListOptions").hidden);
+  });
+  $("sidebarListOptions")?.addEventListener("click", (event) => {
+    if (event.target.closest("#sidebarBatchSelectBtn")) {
+      setSidebarListOptionsOpen(false);
+      return;
+    }
+    const button = event.target.closest("[data-sidebar-list-mode]");
+    if (!button) return;
+    state.sidebarListMode = button.dataset.sidebarListMode;
+    state.sidebarRecentTaskLimit = 30;
+    try { localStorage.setItem("ac-sidebar-list-mode", state.sidebarListMode); } catch {}
+    setSidebarListOptionsOpen(false);
+    renderThreadList();
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!event.target.closest("#sidebarListToolbar")) setSidebarListOptionsOpen(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !$("sidebarListOptions").hidden) {
+      setSidebarListOptionsOpen(false);
+      $("sidebarListOptionsBtn").focus();
+    }
+  });
   const sidebarSearchInput = $("sidebarSearchInput");
   const sidebarSearchClearBtn = $("sidebarSearchClearBtn");
   const syncSidebarSearchUi = () => {
@@ -14868,6 +15142,7 @@ function bindEvents() {
   sidebarSearchInput?.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && state.sidebarSearchText) {
       e.preventDefault();
+      e.stopPropagation();
       state.sidebarSearchText = "";
       syncSidebarSearchUi();
       scheduleRemoteSearch("sidebar", "");
@@ -14984,6 +15259,18 @@ function bindEvents() {
       return;
     }
     if (handleSpriteDelegatedClick(e)) return;
+    const recentSortBtn = e.target.closest("[data-recent-task-sort]");
+    if (recentSortBtn) {
+      state.recentTaskSort = recentSortBtn.dataset.recentTaskSort === "completed" ? "completed" : "activity";
+      state.recentTaskLimit = 30;
+      renderProjectBoard();
+      return;
+    }
+    if (e.target.closest("[data-recent-tasks-more]")) {
+      state.recentTaskLimit += 30;
+      renderProjectBoard();
+      return;
+    }
     const viewSwitchBtn = e.target.closest("[data-board-view-mode]");
     if (viewSwitchBtn) {
       setBoardViewMode(viewSwitchBtn.dataset.boardViewMode);
@@ -15581,6 +15868,11 @@ function bindEvents() {
     if (newBtn) {
       e.stopPropagation();
       void openNewThreadModal({ cwd: newBtn.dataset.newInCwd, provider: defaultNewThreadProvider() });
+      return;
+    }
+    if (e.target.closest("[data-sidebar-recent-more]")) {
+      state.sidebarRecentTaskLimit += 30;
+      renderThreadList();
       return;
     }
     const staleBtn = e.target.closest("[data-sidebar-stale-projects]");
@@ -16485,14 +16777,15 @@ function bindEvents() {
       const info = state.imagePreview;
       const svgHostEl = $("imagePreviewSvgHost");
       const isSvg = Boolean(info?.svgMode);
+      const isVector = isSvg || Boolean(info?.vectorImg);
       const targetEl = isSvg ? svgHostEl : imgEl;
       if (!info || !targetEl) return;
-      const minScale = isSvg ? 0.5 : 1;
-      const maxScale = isSvg ? 8 : 6;
+      const minScale = isVector ? 0.5 : 1;
+      const maxScale = isVector ? 8 : 6;
       const scale = Math.max(minScale, Math.min(maxScale, info.scale || 1));
       info.scale = scale;
 
-      if (!isSvg && scale <= 1.01) {
+      if (!isVector && scale <= 1.01) {
         info.scale = 1;
         info.tx = 0;
         info.ty = 0;
@@ -16504,7 +16797,7 @@ function bindEvents() {
         return;
       }
 
-      const atRestSvg = isSvg
+      const atRestSvg = isVector
         && Math.abs(scale - 1) <= 0.01
         && Math.abs(info.tx || 0) < 0.5
         && Math.abs(info.ty || 0) < 0.5;
@@ -16524,16 +16817,16 @@ function bindEvents() {
         zoomBtn.hidden = false;
         zoomBtn.textContent = `${Math.round(info.scale * 100)}%`;
       }
-      if (zoomOutBtn) zoomOutBtn.hidden = !isSvg;
-      if (zoomInBtn) zoomInBtn.hidden = !isSvg;
+      if (zoomOutBtn) zoomOutBtn.hidden = !isVector;
+      if (zoomInBtn) zoomInBtn.hidden = !isVector;
     };
 
     const zoomAtPoint = (nextScaleRaw, clientX, clientY) => {
       const info = state.imagePreview;
       if (!info || !stage) return;
-      const isSvg = Boolean(info.svgMode);
+      const isVector = Boolean(info.svgMode || info.vectorImg);
       const oldScale = info.scale || 1;
-      const nextScale = Math.max(isSvg ? 0.5 : 1, Math.min(isSvg ? 8 : 6, nextScaleRaw));
+      const nextScale = Math.max(isVector ? 0.5 : 1, Math.min(isVector ? 8 : 6, nextScaleRaw));
       if (Math.abs(nextScale - oldScale) < 0.001) return;
       const rect = stage.getBoundingClientRect();
       const ox = clientX - (rect.left + rect.width / 2);
@@ -16576,7 +16869,7 @@ function bindEvents() {
     stage?.addEventListener("wheel", (e) => {
       const info = state.imagePreview;
       if (!info) return;
-      if (e.ctrlKey || e.metaKey || info.svgMode) {
+      if (e.ctrlKey || e.metaKey || info.svgMode || info.vectorImg) {
         e.preventDefault();
         const factor = Math.exp(-e.deltaY * 0.008);
         zoomAtPoint((info.scale || 1) * factor, e.clientX, e.clientY);
@@ -16606,7 +16899,7 @@ function bindEvents() {
           startScale: info.scale || 1,
           lastMid: mid,
         };
-      } else if (e.touches.length === 1 && (info.svgMode || (info.scale || 1) > 1.01)) {
+      } else if (e.touches.length === 1 && (info.svgMode || info.vectorImg || (info.scale || 1) > 1.01)) {
         panState = { x: e.touches[0].clientX, y: e.touches[0].clientY, tx: info.tx || 0, ty: info.ty || 0 };
       }
     }, { passive: false });
@@ -16639,7 +16932,7 @@ function bindEvents() {
 
     stage?.addEventListener("mousedown", (e) => {
       const info = state.imagePreview;
-      if (e.button !== 0 || !info || (!info.svgMode && (info.scale || 1) <= 1.01)) return;
+      if (e.button !== 0 || !info || (!info.svgMode && !info.vectorImg && (info.scale || 1) <= 1.01)) return;
       e.preventDefault();
       panState = { x: e.clientX, y: e.clientY, tx: info.tx || 0, ty: info.ty || 0 };
     });
@@ -16668,6 +16961,7 @@ function bindEvents() {
         imgEl.onload = null;
         imgEl.onerror = null;
         imgEl.removeAttribute("src");
+        imgEl.classList?.remove?.("is-svg-asset");
         imgEl.hidden = false;
       }
       const currentSvgHost = $("imagePreviewSvgHost");
@@ -16975,6 +17269,24 @@ function bindEvents() {
 
   $("messagesViewport")?.addEventListener("dblclick", handleMermaidDblClick);
   $("filePreviewBody")?.addEventListener("click", async (e) => {
+    const compressBtn = e.target?.closest?.("[data-video-compress-btn]");
+    if (compressBtn) {
+      e.preventDefault();
+      void compressActivePreviewVideo();
+      return;
+    }
+    const modeBtn = e.target?.closest?.("[data-video-toggle-mode]");
+    if (modeBtn && state.filePreview?.meta?.kind === "video") {
+      e.preventDefault();
+      const nextMode = modeBtn.getAttribute("data-video-toggle-mode") === "raw" ? "raw" : "compressed";
+      state.filePreview.videoMode = nextMode;
+      state.filePreview.justCompressed = false;
+      renderFilePreviewBody(state.filePreview.meta, {
+        threadId: state.filePreview.threadId,
+        rawMode: state.filePreview.rawMode,
+      });
+      return;
+    }
     if (handleMermaidInteraction(e)) return;
     await handleCopyButtonClick(e);
   });
@@ -17925,6 +18237,7 @@ function bindEvents() {
     }
   });
   window.addEventListener("ac:locale-change", () => {
+    syncSidebarListControls();
     if ($("updateModal")?.open) renderUpdateModal();
     if (state.missionOverview && !state.scopedProjectCwd) {
       void loadMissionOverview({ trigger: "view", force: false });
@@ -18856,13 +19169,23 @@ let imageQueueChain = Promise.resolve();
 
 function addComposerImageFile(file) {
   if (!file) return Promise.resolve();
+  const isClaudeTarget = (state.activeThread?.provider || currentComposerProvider()) === "claude";
+  const compress = typeof location === "undefined"
+    ? true
+    : (!isLocalOrLanHostname(location.hostname) || (isClaudeTarget && Number(file.size) > 3.6 * 1024 * 1024));
   state.imageProcessingCount += 1;
-  setComposerStatus("pending", "正在压缩优化图片…");
+  setComposerStatus("pending", compress ? "正在压缩优化图片…" : "正在读取图片…");
   renderComposerControls();
 
   const task = imageQueueChain.then(async () => {
-    const compressedItem = await compressImageFileForUpload(file);
-    const budget = validateImageBatchBudget(state.images, compressedItem.byteLength);
+    const compressedItem = await compressImageFileForUpload(file, { compress });
+    const budget = validateImageBatchBudget(
+      state.images,
+      compressedItem.byteLength,
+      compress
+        ? undefined
+        : { maxSingleBytes: DIRECT_MAX_IMAGE_BYTES, maxTotalBytes: DIRECT_TOTAL_IMAGE_BYTES, compressed: false },
+    );
     if (!budget.ok) {
       throw new Error(budget.message || "图片数量或总大小超出限制");
     }
