@@ -360,3 +360,57 @@ test("Workspace security rejects .env/.git roots, case-insensitive .GIT, symlink
     assert.equal(callRes.json?.result?.isError, true, `${name} should reject ${JSON.stringify(args)}`);
   }
 });
+
+test("editWorkspaceFiles applies multi-file batches atomically, supports >512KB files & CRLF, and leaves disk untouched on any failed hunk", async (t) => {
+  const { readFile, symlink } = await import("node:fs/promises");
+  const { editWorkspaceFiles, readWorkspaceFile, searchWorkspaceCode } = await import("../src/readonly-workspace.mjs");
+
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-ws-edit-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const largeLines = Array.from({ length: 18_000 }, (_, idx) => `export const line_${idx} = "value_${idx}_${"x".repeat(28)}";`);
+  const largePath = resolve(root, "public/bundle.js");
+  await mkdir(resolve(root, "public"), { recursive: true });
+  await writeFile(largePath, largeLines.join("\n"), "utf8");
+  await writeFile(resolve(root, "win.txt"), "first\r\nsecond\r\nthird\r\n", "utf8");
+  await writeFile(resolve(root, "dup.txt"), "repeat\nmiddle\nrepeat\n", "utf8");
+  await symlink(resolve(root, "win.txt"), resolve(root, "symlink.txt"));
+
+  // >512KB file (~950KB) can now be read by bounded line range, searched, and edited
+  const slice = await readWorkspaceFile(root, "public/bundle.js", { startLine: 17_995, endLine: 18_000 });
+  assert.equal(slice.startLine, 17_995);
+  assert.match(slice.content, /line_17999/);
+  const searched = await searchWorkspaceCode(root, "line_17998", { dir: "public" });
+  assert.equal(searched.matches.length, 1);
+
+  // Batch atomicity: valid edit[0] + ambiguous edit[1] must reject and leave public/bundle.js & new file untouched
+  await assert.rejects(
+    () => editWorkspaceFiles(root, [
+      { path: "public/bundle.js", oldText: 'line_10 = "value_10_' + "x".repeat(28) + '"', newText: 'line_10 = "mutated"' },
+      { path: "created-should-rollback.txt", newText: "should not exist" },
+      { path: "dup.txt", oldText: "repeat", newText: "changed" },
+    ]),
+    /匹配到多处（第 1, 3 行）/,
+  );
+  assert.match(await readFile(largePath, "utf8"), /line_10 = "value_10_/);
+  await assert.rejects(() => readFile(resolve(root, "created-should-rollback.txt"), "utf8"), { code: "ENOENT" });
+
+  // Rejects overwriting existing file with empty oldText, editing symlinks, or writing .env / .git
+  await assert.rejects(() => editWorkspaceFiles(root, [{ path: "win.txt", newText: "clobber" }]), /目标文件已存在/);
+  await assert.rejects(() => editWorkspaceFiles(root, [{ path: "symlink.txt", oldText: "first", newText: "bad" }]), /符号链接/);
+  await assert.rejects(() => editWorkspaceFiles(root, [{ path: ".env.local", newText: "KEY=1" }]), /敏感文件/);
+  await assert.rejects(() => editWorkspaceFiles(root, [{ path: "../outside.txt", newText: "escape" }]), /工作区之外/);
+
+  // Successful multi-file batch including >512KB file, CRLF file with LF oldText, and new nested file creation
+  const receipt = await editWorkspaceFiles(root, [
+    { path: "public/bundle.js", oldText: 'line_17999 = "value_17999_' + "x".repeat(28) + '"', newText: 'line_17999 = "updated"' },
+    { path: "win.txt", oldText: "first\nsecond", newText: "alpha\nbeta" },
+    { path: "nested/new-module.mjs", newText: "export default 42;\n" },
+  ]);
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.filesChanged, 3);
+  assert.equal(receipt.editsApplied, 3);
+  assert.equal(await readFile(resolve(root, "win.txt"), "utf8"), "alpha\r\nbeta\r\nthird\r\n");
+  assert.equal(await readFile(resolve(root, "nested/new-module.mjs"), "utf8"), "export default 42;\n");
+  assert.match(await readFile(largePath, "utf8"), /line_17999 = "updated"/);
+});

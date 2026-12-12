@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { middleTruncate, redactDynamicSecrets } from "./secret-redactor.mjs";
@@ -21,7 +22,9 @@ const IGNORED_DIRS = new Set([
 
 const SENSITIVE_NAME_RE = /(credential|secret|storage_state|cookie|token\.json|auth\.json)/i;
 const SENSITIVE_EXT_RE = /\.(?:pem|key|p12|pfx|jks)$/i;
-const MAX_READABLE_FILE_BYTES = 512 * 1024;
+const MAX_READABLE_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_BATCH_EDITS = 40;
+const MAX_BATCH_WRITE_BYTES = 2 * 1024 * 1024;
 
 function toPosixRel(relPath = "") {
   return String(relPath || "").replace(/\\/g, "/").replace(/^\.\//, "");
@@ -341,6 +344,231 @@ export async function searchWorkspaceCode(root, query, { dir = ".", filePattern 
     totalMatches,
     truncated,
     redactedCount,
+  };
+}
+
+function countLinesUpTo(text, index) {
+  let line = 1;
+  for (let i = 0; i < index && i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
+function findMatchIndices(haystack, needle, maxCollect = 6) {
+  const indices = [];
+  if (!needle) return indices;
+  let pos = 0;
+  while (pos <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, pos);
+    if (idx === -1) break;
+    indices.push(idx);
+    if (indices.length >= maxCollect) break;
+    pos = idx + 1;
+  }
+  return indices;
+}
+
+export async function editWorkspaceFiles(root, edits = []) {
+  if (!Array.isArray(edits) || edits.length === 0) {
+    throw makeWorkspaceError("请提供非空的 edits 数组", "invalid_edits", 400);
+  }
+  if (edits.length > MAX_BATCH_EDITS) {
+    throw makeWorkspaceError(`单次最多执行 ${MAX_BATCH_EDITS} 项编辑（当前 ${edits.length} 项）`, "too_many_edits", 400);
+  }
+
+  let totalNewBytes = 0;
+  const stagedByAbs = new Map();
+
+  for (let i = 0; i < edits.length; i += 1) {
+    const item = edits[i];
+    if (!item || typeof item !== "object") {
+      throw makeWorkspaceError(`edits[${i}] 格式无效`, "invalid_edit_item", 400);
+    }
+    const rawPath = String(item.path || "").trim();
+    if (!rawPath) {
+      throw makeWorkspaceError(`edits[${i}] 缺少相对文件路径 path`, "missing_path", 400);
+    }
+    if (typeof item.newText !== "string") {
+      throw makeWorkspaceError(`edits[${i}] (${rawPath}) 缺少字符串 newText`, "invalid_new_text", 400);
+    }
+    const hasOldText = item.oldText !== undefined && item.oldText !== null && item.oldText !== "";
+    if (hasOldText && typeof item.oldText !== "string") {
+      throw makeWorkspaceError(`edits[${i}] (${rawPath}) 的 oldText 必须是字符串`, "invalid_old_text", 400);
+    }
+    if (item.newText.includes("\u0000") || (hasOldText && item.oldText.includes("\u0000"))) {
+      throw makeWorkspaceError(`edits[${i}] (${rawPath}) 不支持写入二进制空字节`, "binary_file_blocked", 400);
+    }
+    totalNewBytes += Buffer.byteLength(item.newText, "utf8");
+    if (totalNewBytes > MAX_BATCH_WRITE_BYTES) {
+      throw makeWorkspaceError(`单批写入内容超过上限（${MAX_BATCH_WRITE_BYTES} bytes）`, "payload_too_large", 400);
+    }
+
+    const safe = await resolveSafeWorkspacePath(root, rawPath);
+    if (safe.relPath === ".") {
+      throw makeWorkspaceError(`edits[${i}] 请提供具体文件路径而非根目录`, "invalid_file_path", 400);
+    }
+
+    let staged = stagedByAbs.get(safe.absPath);
+    if (!staged) {
+      const lst = await lstat(safe.absPath).catch((err) => {
+        if (err?.code === "ENOENT") return null;
+        throw err;
+      });
+      if (lst) {
+        if (lst.isSymbolicLink()) {
+          throw makeWorkspaceError(`edits[${i}] (${safe.relPath}) 禁止直接修改符号链接文件`, "symlink_blocked", 403);
+        }
+        if (lst.isDirectory()) {
+          throw makeWorkspaceError(`edits[${i}] (${safe.relPath}) 目标是目录而非文件`, "is_directory", 400);
+        }
+        if (!lst.isFile()) {
+          throw makeWorkspaceError(`edits[${i}] (${safe.relPath}) 不是普通文件`, "invalid_file_type", 400);
+        }
+        if (lst.size > MAX_READABLE_FILE_BYTES) {
+          throw makeWorkspaceError(`edits[${i}] (${safe.relPath}) 文件过大（${lst.size} bytes，上限 ${MAX_READABLE_FILE_BYTES} bytes）`, "file_too_large", 400);
+        }
+        const buf = await readFile(safe.absPath);
+        if (looksBinary(buf)) {
+          throw makeWorkspaceError(`edits[${i}] (${safe.relPath}) 不支持编辑二进制文件`, "binary_file_blocked", 400);
+        }
+        const originalContent = buf.toString("utf8");
+        staged = {
+          absPath: safe.absPath,
+          relPath: safe.relPath,
+          existedOnDisk: true,
+          existsNow: true,
+          mode: lst.mode & 0o777,
+          originalContent,
+          currentContent: originalContent,
+          edits: 0,
+          ranges: [],
+        };
+      } else {
+        staged = {
+          absPath: safe.absPath,
+          relPath: safe.relPath,
+          existedOnDisk: false,
+          existsNow: false,
+          mode: 0o644,
+          originalContent: "",
+          currentContent: "",
+          edits: 0,
+          ranges: [],
+        };
+      }
+      stagedByAbs.set(safe.absPath, staged);
+    }
+
+    if (!hasOldText) {
+      if (staged.existsNow) {
+        throw makeWorkspaceError(
+          `edits[${i}] (${safe.relPath}): oldText 为空仅用于新建文件，但目标文件已存在；修改已有文件请提供精确的 oldText（本次未写入任何文件）`,
+          "file_already_exists",
+          409,
+        );
+      }
+      staged.existsNow = true;
+      staged.currentContent = item.newText;
+      staged.edits += 1;
+      const endLine = item.newText ? item.newText.split(/\r?\n/).length : 1;
+      staged.ranges.push({ startLine: 1, endLine });
+      continue;
+    }
+
+    if (!staged.existsNow) {
+      throw makeWorkspaceError(
+        `edits[${i}] (${safe.relPath}): 文件不存在；若需新建文件请省略 oldText（本次未写入任何文件）`,
+        "file_not_found",
+        404,
+      );
+    }
+
+    let effectiveOld = item.oldText;
+    let effectiveNew = item.newText;
+    let matches = findMatchIndices(staged.currentContent, effectiveOld);
+    if (matches.length === 0 && staged.currentContent.includes("\r\n") && !effectiveOld.includes("\r\n") && effectiveOld.includes("\n")) {
+      const crlfOld = effectiveOld.replace(/\n/g, "\r\n");
+      const crlfMatches = findMatchIndices(staged.currentContent, crlfOld);
+      if (crlfMatches.length > 0) {
+        effectiveOld = crlfOld;
+        effectiveNew = effectiveNew.replace(/\r?\n/g, "\r\n");
+        matches = crlfMatches;
+      }
+    }
+
+    if (matches.length === 0) {
+      throw makeWorkspaceError(
+        `edits[${i}] (${safe.relPath}): 未找到匹配的 oldText，请先读取最新文件行内容确认（本次未写入任何文件）`,
+        "old_text_not_found",
+        409,
+      );
+    }
+    if (matches.length > 1) {
+      const lines = matches.slice(0, 5).map((idx) => countLinesUpTo(staged.currentContent, idx));
+      const suffix = matches.length > 5 ? " 等" : "";
+      throw makeWorkspaceError(
+        `edits[${i}] (${safe.relPath}): oldText 匹配到多处（第 ${lines.join(", ")}${suffix} 行），请补充上下文使其唯一（本次未写入任何文件）`,
+        "ambiguous_old_text",
+        409,
+      );
+    }
+
+    const matchIdx = matches[0];
+    const startLine = countLinesUpTo(staged.currentContent, matchIdx);
+    const replacementLines = effectiveNew.split(/\r?\n/).length;
+    const endLine = startLine + Math.max(0, replacementLines - 1);
+    staged.currentContent = staged.currentContent.slice(0, matchIdx)
+      + effectiveNew
+      + staged.currentContent.slice(matchIdx + effectiveOld.length);
+    staged.edits += 1;
+    staged.ranges.push({ startLine, endLine });
+  }
+
+  // Phase 2: Commit validated changes atomically per file, with rollback if any I/O fails.
+  const committed = [];
+  const results = [];
+  try {
+    for (const staged of stagedByAbs.values()) {
+      await mkdir(dirname(staged.absPath), { recursive: true });
+      await resolveSafeWorkspacePath(root, staged.relPath);
+      const tmpPath = `${staged.absPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      try {
+        await writeFile(tmpPath, staged.currentContent, { encoding: "utf8", mode: staged.mode });
+        await rename(tmpPath, staged.absPath);
+      } catch (err) {
+        await rm(tmpPath, { force: true }).catch(() => {});
+        throw err;
+      }
+      committed.push(staged);
+      results.push({
+        path: staged.relPath,
+        action: staged.existedOnDisk ? "modified" : "created",
+        edits: staged.edits,
+        totalLines: staged.currentContent ? staged.currentContent.split(/\r?\n/).length : 0,
+        ranges: staged.ranges,
+      });
+    }
+  } catch (commitErr) {
+    for (const prev of committed.reverse()) {
+      try {
+        if (!prev.existedOnDisk) {
+          await rm(prev.absPath, { force: true });
+        } else {
+          const rollbackTmp = `${prev.absPath}.${process.pid}.rollback.tmp`;
+          await writeFile(rollbackTmp, prev.originalContent, { encoding: "utf8", mode: prev.mode });
+          await rename(rollbackTmp, prev.absPath);
+        }
+      } catch {}
+    }
+    throw commitErr;
+  }
+
+  return {
+    ok: true,
+    filesChanged: results.length,
+    editsApplied: edits.length,
+    results,
   };
 }
 

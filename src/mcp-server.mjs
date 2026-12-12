@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/prom
 import { dirname, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { HANDOFF_TOKEN_BUDGET, compactHandoff, formatStructuredHandoffMarkdown } from "./fork-store.mjs";
-import { isSensitiveRelativePath, listWorkspaceFiles, readWorkspaceFile, searchWorkspaceCode } from "./readonly-workspace.mjs";
+import { editWorkspaceFiles, isSensitiveRelativePath, listWorkspaceFiles, readWorkspaceFile, searchWorkspaceCode } from "./readonly-workspace.mjs";
 import { middleTruncate, redactDynamicSecretsText } from "./secret-redactor.mjs";
 import { buildTaskTree } from "./task-store.mjs";
 import { listAllowedMcpSkills, readMcpSkill } from "./mcp-permissions.mjs";
@@ -69,6 +69,7 @@ function defaultMcpConfig() {
     token: generateMcpToken(),
     allowMemoryWrite: true,
     allowWorkspaceRead: false,
+    allowWorkspaceWrite: false,
     allowedRoots: [],
     allowedSkills: [],
     allowCommandExecution: false,
@@ -83,6 +84,7 @@ function normalizeMcpConfig(raw = {}) {
     token: String(raw.token || "").trim() || base.token,
     allowMemoryWrite: raw.allowMemoryWrite !== false,
     allowWorkspaceRead: Boolean(raw.allowWorkspaceRead),
+    allowWorkspaceWrite: Boolean(raw.allowWorkspaceWrite),
     allowedRoots: normalizeAllowedRoots(raw.allowedRoots),
     allowedSkills: normalizeAllowedRoots(raw.allowedSkills),
     allowCommandExecution: Boolean(raw.allowCommandExecution),
@@ -124,6 +126,7 @@ export async function saveMcpConfig(dataDir, patch = {}) {
       ...(typeof patch.enabled === "boolean" ? { enabled: patch.enabled } : {}),
       ...(typeof patch.allowMemoryWrite === "boolean" ? { allowMemoryWrite: patch.allowMemoryWrite } : {}),
       ...(typeof patch.allowWorkspaceRead === "boolean" ? { allowWorkspaceRead: patch.allowWorkspaceRead } : {}),
+      ...(typeof patch.allowWorkspaceWrite === "boolean" ? { allowWorkspaceWrite: patch.allowWorkspaceWrite } : {}),
       ...(patch.allowedRoots !== undefined ? { allowedRoots: patch.allowedRoots } : {}),
       ...(patch.allowedSkills !== undefined ? { allowedSkills: patch.allowedSkills } : {}),
       ...(typeof patch.allowCommandExecution === "boolean" ? { allowCommandExecution: patch.allowCommandExecution } : {}),
@@ -322,6 +325,32 @@ const EXTENDED_MCP_TOOLS = Object.freeze([
     }, required: ["skillId"], additionalProperties: false },
   },
   {
+    name: "remodeck_workspace_edit",
+    description: "Atomically create or edit text files inside an authorized local workspace via exact text replacements (blocks .env, .git, and credential files). Requires the owner's file-edit switch.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string", description: "Authorized project directory from remodeck_workspace_roots" },
+        edits: {
+          type: "array",
+          description: "Atomic batch of 1-40 edits; all succeed or no files are modified",
+          items: {
+            type: "object",
+            properties: {
+              path: { type: "string", description: "Relative file path inside cwd" },
+              oldText: { type: "string", description: "Exact unique text to replace (omit or '' only when creating a new file)" },
+              newText: { type: "string", description: "Replacement text (or full content for a new file)" },
+            },
+            required: ["path", "newText"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["cwd", "edits"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "remodeck_command_execute",
     description: "Run an executable with arguments in an authorized project's cwd. Requires the owner's command-execution switch; existing OAuth connections follow the host settings. Runs as the host user, can change files or use the network, and is not sandboxed. Use only for commands explicitly requested by the user.",
     inputSchema: { type: "object", properties: {
@@ -413,6 +442,7 @@ export function createMcpDispatcher({
   getHub = () => null,
   getConfig = async () => loadMcpConfig(dataDir),
   readOnly = false,
+  allowEdits = !readOnly,
   allowCommands = !readOnly,
   commandEnv = process.env,
 } = {}) {
@@ -421,7 +451,7 @@ export function createMcpDispatcher({
       const config = await getConfig();
       switch (name) {
       case "remodeck_workspace_roots":
-        return toolOk({ roots: config?.allowWorkspaceRead || (allowCommands && config.allowCommandExecution) ? config.allowedRoots || [] : [] });
+        return toolOk({ roots: config?.allowWorkspaceRead || (allowEdits && config.allowWorkspaceWrite) || (allowCommands && config.allowCommandExecution) ? config.allowedRoots || [] : [] });
       case "remodeck_skill_list": {
         const query = String(args.query || "").toLowerCase();
         const skills = await listAllowedMcpSkills(config);
@@ -429,6 +459,12 @@ export function createMcpDispatcher({
       }
       case "remodeck_skill_read":
         return toolOk(await readMcpSkill(config, args));
+      case "remodeck_workspace_edit": {
+        if (!config.allowWorkspaceWrite) return toolErr("本机未开启项目文件编辑。请在 MCP 设置中勾选「允许编辑项目文件」。");
+        if (!allowEdits) return toolErr("此客户端以只读模式运行，不能编辑文件。");
+        const realCwd = await assertAuthorizedWorkspaceRoot(args.cwd, config, { requireRead: false });
+        return toolOk(await editWorkspaceFiles(realCwd, args.edits));
+      }
       case "remodeck_command_execute": {
         if (!config.allowCommandExecution) return toolErr("本机未开启命令执行。请在 MCP 设置中明确勾选。");
         if (!allowCommands) return toolErr("此客户端以只读模式运行，不能执行命令。");
@@ -683,7 +719,7 @@ export function createMcpDispatcher({
         return { jsonrpc: "2.0", id, result: { tools: (readOnly
           ? tools.filter((tool) => !["remodeck_memory_set", "remodeck_task_log"].includes(tool.name)) : tools)
           .map((tool) => {
-            const write = ["remodeck_command_execute", "remodeck_memory_set", "remodeck_task_log"].includes(tool.name);
+            const write = ["remodeck_workspace_edit", "remodeck_command_execute", "remodeck_memory_set", "remodeck_task_log"].includes(tool.name);
             return { ...tool, annotations: { readOnlyHint: !write, destructiveHint: write, openWorldHint: tool.name === "remodeck_command_execute" } };
           }) } };
       }

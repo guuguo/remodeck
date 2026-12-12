@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isLooseTaskCwd } from "./task-placement.mjs";
+import { isNonProjectDiscoveryCwd } from "./mission-overview-service.mjs";
 import { normalizeProjectPath } from "./project-path.mjs";
 import { listWorkspaceFiles, readWorkspaceFile } from "./readonly-workspace.mjs";
 
@@ -72,13 +73,59 @@ export async function readMcpSkill(config, { skillId: id, path = "SKILL.md", sta
   return { skillId: skill.id, name: skill.name, ...file, ...(references ? { files: references } : {}) };
 }
 
+function toEpochSeconds(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value > 1e11 ? Math.floor(value / 1000) : Math.floor(value);
+  }
+  if (typeof value === "string" && value.trim()) {
+    const asNum = Number(value);
+    if (Number.isFinite(asNum) && asNum > 0) return asNum > 1e11 ? Math.floor(asNum / 1000) : Math.floor(asNum);
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed / 1000);
+  }
+  return 0;
+}
+
 export async function listMcpProjects({ registered = [], threads = [], allowedRoots = [] } = {}) {
   const projects = new Map();
-  for (const item of [...registered, ...allowedRoots.map((path) => ({ path })), ...threads.filter((thread) => !isLooseTaskCwd(thread.cwd)).map((thread) => ({ path: thread.cwd }))]) {
-    if (!item.path) continue;
-    const normalized = normalizeProjectPath(item.path);
-    if (!(await stat(normalized.path).catch(() => null))?.isDirectory()) continue;
-    if (!projects.has(normalized.pathKey)) projects.set(normalized.pathKey, { path: normalized.path, name: item.name || basename(normalized.path) });
+  const threadUsageByRawCwd = new Map();
+  for (const thread of threads) {
+    const cwd = String(thread?.cwd || "").trim();
+    if (!cwd) continue;
+    const usedAt = Math.max(toEpochSeconds(thread?.updatedAt), toEpochSeconds(thread?.createdAt));
+    const prev = threadUsageByRawCwd.get(cwd) ?? -1;
+    if (usedAt > prev) threadUsageByRawCwd.set(cwd, usedAt);
   }
-  return [...projects.values()].sort((a, b) => a.name.localeCompare(b.name));
+
+  const lastUsedByKey = new Map();
+  const threadItems = [];
+  for (const [cwd, usedAt] of threadUsageByRawCwd.entries()) {
+    const normalized = normalizeProjectPath(cwd);
+    if (!normalized.pathKey) continue;
+    const prev = lastUsedByKey.get(normalized.pathKey) ?? 0;
+    if (usedAt > prev) lastUsedByKey.set(normalized.pathKey, usedAt);
+    if (isLooseTaskCwd(normalized.path) || isNonProjectDiscoveryCwd(normalized.path)) continue;
+    threadItems.push({ path: normalized.path, normalized });
+  }
+
+  const explicitItems = [
+    ...registered.map((item) => ({ path: item?.path, name: item?.name })),
+    ...allowedRoots.map((path) => ({ path })),
+  ];
+
+  for (const item of [...explicitItems, ...threadItems]) {
+    if (!item.path) continue;
+    const normalized = item.normalized || normalizeProjectPath(item.path);
+    if (!normalized.pathKey || projects.has(normalized.pathKey)) continue;
+    if (!(await stat(normalized.path).catch(() => null))?.isDirectory()) continue;
+    projects.set(normalized.pathKey, {
+      path: normalized.path,
+      name: item.name || basename(normalized.path),
+      lastUsedAt: lastUsedByKey.get(normalized.pathKey) || 0,
+    });
+  }
+
+  return [...projects.values()]
+    .sort((a, b) => (b.lastUsedAt - a.lastUsedAt) || a.name.localeCompare(b.name) || a.path.localeCompare(b.path))
+    .map(({ path, name }) => ({ path, name }));
 }
