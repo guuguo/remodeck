@@ -1,7 +1,7 @@
-import { iconSvg } from "./icons.js?v=20261212a";
-import { apiUrl, apiPost, isDemoMode } from "./api-client.js?v=20261212a";
-import { t } from "./i18n.js?v=20261212a";
-import { extractVisualEntriesFromState, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261212a";
+import { iconSvg } from "./icons.js?v=20261216f";
+import { apiUrl, apiPost, isDemoMode } from "./api-client.js?v=20261216f";
+import { t } from "./i18n.js?v=20261216f";
+import { extractVisualEntriesFromState, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261216f";
 
 export const SPRITE_PREFS_STORAGE_KEY = "agentControl.spritePrefs.v1";
 
@@ -1054,11 +1054,11 @@ function renderSpriteLinksBarHtml(links = []) {
   )).join("")}</div>`;
 }
 
-export function renderSpriteMessageHtml(m, renderMarkdown = null) {
+export function renderSpriteMessageHtml(m, renderMarkdown = null, { threads = null } = {}) {
   const isUser = m.role === "user";
   const rawBodyHtml = isUser
     ? escapeHtml(m.text || "")
-    : (typeof renderMarkdown === "function" ? renderMarkdown(m.text || "") : escapeHtml(m.text || "").replace(/\n/g, "<br>"));
+    : (typeof renderMarkdown === "function" ? renderMarkdown(m.text || "", { threadId: m.threadId || "", threads }) : escapeHtml(m.text || "").replace(/\n/g, "<br>"));
   const visualPendingHtml = (!isUser && m.visualPending)
     ? '<div class="acv-pending-pill"><span class="sprite-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>图表异步生成中（语音先行不阻塞）…</span></div>'
     : "";
@@ -1130,6 +1130,7 @@ export function renderSpriteAssistantHtml(spriteState = {}, {
   agentOptions = [],
   excludedAgentKeys = [],
   renderMarkdown = null,
+  threads = [],
 } = {}) {
   const {
     open = false,
@@ -1261,7 +1262,7 @@ export function renderSpriteAssistantHtml(spriteState = {}, {
           ${prefsOpen ? `<div class="sprite-memory"><strong>${t("小精灵记忆")}</strong><button data-sprite-action="load-memory">${t("查看别名")}</button><button data-sprite-action="clear-memory">${t("一键清空")}</button>${spriteState.profile ? `<ul>${Object.entries(spriteState.profile.aliases || {}).map(([alias, id]) => `<li>${escapeHtml(alias)} → ${escapeHtml(id)}</li>`).join("") || t("暂无别名")}</ul>` : ""}</div>` : ""}
 
           <div id="spriteFeedList" class="sprite-feed">
-            ${messages.length ? messages.slice(-10).map((m) => renderSpriteMessageHtml(m, renderMarkdown)).join("") : `
+            ${messages.length ? messages.slice(-10).map((m) => renderSpriteMessageHtml(m, renderMarkdown, { threads })).join("") : `
               <div class="sprite-msg is-sprite">
                 <div class="sprite-msg-text">随时和我聊方案、问园区进展、查任务树，或点右上角「电话」直接语音通话。</div>
               </div>
@@ -1492,9 +1493,14 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
     speakerphoneEchoGate = "smart",
     visualStageOpen = false,
     activeVisualRaw = "",
+    activeVisualThreadId = "",
   } = spriteState;
   const visualEntries = extractVisualEntriesFromState(messages, threads);
   const selectedVisualRaw = activeVisualRaw || visualEntries[0]?.rawSpec || "";
+  const selectedVisualEntry = visualEntries.find((ent) => ent.rawSpec === selectedVisualRaw);
+  const selectedVisualThreadId = activeVisualRaw
+    ? (activeVisualThreadId || selectedVisualEntry?.threadId || "")
+    : (selectedVisualEntry?.threadId || "");
 
   const hasPendingCard = Boolean(pendingArchive || pendingReorg || pendingProposal);
   const effectiveMood = hasPendingCard ? "coin" : mood;
@@ -1580,7 +1586,7 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
       <div class="butler-chat-column">
       <div id="spriteFullscreenFeed" class="sprite-fs-feed">
         <div class="sprite-fs-feed-inner">
-          ${messages.length ? messages.slice(-40).map((m) => renderSpriteMessageHtml(m, renderMarkdown)).join("") : `
+          ${messages.length ? messages.slice(-40).map((m) => renderSpriteMessageHtml(m, renderMarkdown, { threads })).join("") : `
             <div class="sprite-fs-welcome">
               ${renderSpriteAvatarSvg({ mood: "idle", size: 54 })}
               <h2>我是总管，全局交给我来盯</h2>
@@ -1652,6 +1658,7 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
                   type="button"
                   class="butler-vs-tab ${ent.rawSpec === selectedVisualRaw ? "is-active" : ""}"
                   data-sprite-action="open-visual-spec"
+                  data-visual-thread-id="${escapeHtml(ent.threadId)}"
                   data-visual-raw="${escapeHtml(encodeURIComponent(ent.rawSpec))}"
                 >${escapeHtml(ent.title)}</button>
               `).join("")}
@@ -1659,7 +1666,7 @@ export function renderSpriteFullscreenHtml(spriteState = {}, {
           ` : ""}
           <div class="butler-vs-body">
             ${selectedVisualRaw
-              ? renderVisualCodeFenceHtml(selectedVisualRaw, { closed: true, showStageButton: false })
+              ? renderVisualCodeFenceHtml(selectedVisualRaw, { closed: true, showStageButton: false, threadId: selectedVisualThreadId, threads })
               : `
                 <div class="butler-vs-empty">
                   <p>让总管拉取最新数据大盘、绘制对比图表、生成自定义交互面板，或者预览项目产出的视频/音频时，都会自动汇总到这里。</p>

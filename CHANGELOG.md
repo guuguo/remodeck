@@ -1,5 +1,28 @@
 # 更新日志 (CHANGELOG)
 
+## v0.2.11 (2026-12-16)
+
+UI 资源版本：`20261216f`
+
+- feat(ui): add HTML previews, fit-to-width conversations, and local account folder shortcuts
+- feat(iq-bench): add the cycling pelican and candy puzzle
+- fix(ui): preserve the dashboard scroll position, resolve local media previews, and wrap connection errors
+- feat(voice,skills): add proactive speakerphone notice toggle, stage earcons, and remodeck-visual-stage skill (06b3fdf)
+- feat(voice,visual): decouple early TTS streaming from async visual card rendering (9edf9ae)
+- feat(visual,mcp): add unified ac-view visual stage, MCP brand icons, and live voice latency fixes (b99b979)
+- feat(butler): add unified Chief-of-Staff command deck, speakerphone hands-free, and lazy 3D (e9f4e59)
+- feat(mcp): fuse Gemini web operations into virtual conversations with summary sync (6888aeb)
+- feat(ui): add recent tasks view, SVG/video preview controls, and MCP edit toggle (2d0fc36)
+- feat(preview): harden SVG sanitization and add remote video compression (853fb95)
+- feat(mcp): support atomic batch workspace file edits and 4MB file reads (68f5ee1)
+- feat(providers): harden generic ACP lifecycle and Agy timeout recovery (ce059a0)
+- feat(mcp): authorize projects, skills and commands for existing clients (ebffb86)
+- fix(mcp): complete consent before client redirect navigation (d99bf1a)
+- fix(mcp): allow consent redirect to registered callback origin (d783a4e)
+- fix(mcp): preserve origin on OAuth consent submission (8b5f1f2)
+- feat(mcp): connect Gemini web through relay with read-only OAuth (9a386de)
+- feat: unify settings, web AI bridge, MCP and account management (c29439c)
+
 ## v0.2.10 (2026-12-07)
 
 UI 资源版本：`20261207a`

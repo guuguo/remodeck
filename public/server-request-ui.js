@@ -1,5 +1,5 @@
-import { escapeHtml } from "./markdown.js?v=20261212a";
-import { providerDisplayName } from "./instance-switcher.js?v=20261212a";
+import { escapeHtml } from "./markdown.js?v=20261216f";
+import { providerDisplayName } from "./instance-switcher.js?v=20261216f";
 
 function decisionLabel(decision) {
   switch (decision) {

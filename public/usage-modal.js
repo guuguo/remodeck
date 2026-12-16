@@ -1,5 +1,5 @@
-import { iconSvg } from "./icons.js?v=20261212a";
-import { escapeHtml } from "./markdown.js?v=20261212a";
+import { iconSvg } from "./icons.js?v=20261216f";
+import { escapeHtml } from "./markdown.js?v=20261216f";
 
 const VIEW_LABELS = Object.freeze({
   tycoon3d: "3D 梦工厂",

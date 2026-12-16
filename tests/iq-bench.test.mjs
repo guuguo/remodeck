@@ -118,7 +118,7 @@ async function jsonReq(baseUrl, path, { method = "GET", body } = {}) {
 
 test("iq-bench-prompts: catalog integrity & SVG extraction diagnostics", () => {
   assert.ok(IQ_BENCH_CATEGORIES.length >= 5);
-  assert.equal(IQ_BENCH_PROMPTS.length, 10);
+  assert.equal(IQ_BENCH_PROMPTS.length, 11);
   const ids = new Set();
   for (const p of IQ_BENCH_PROMPTS) {
     assert.ok(p.id && !ids.has(p.id));
@@ -328,7 +328,7 @@ test("IqBenchService: multi-model concurrency, rating persistence, retry, cancel
   });
 
   const catalog = await svc.getCatalog();
-  assert.equal(catalog.prompts.length, 10);
+  assert.equal(catalog.prompts.length, IQ_BENCH_PROMPTS.length);
   assert.equal(catalog.defaults.timeoutMs, 600_000);
   assert.equal(catalog.modelsByProfileKey["codex:default"].length, 2);
 
@@ -483,7 +483,11 @@ test("HTTP + SSE end-to-end across Mock Codex (multi-model), Claude, Antigravity
 
   const catalogRes = await jsonReq(srv.url, "/api/iq-bench/catalog");
   assert.equal(catalogRes.status, 200);
-  assert.equal(catalogRes.data.prompts.length, 10);
+  assert.equal(catalogRes.data.prompts.length, IQ_BENCH_PROMPTS.length);
+  const candy = catalogRes.data.prompts.find((p) => p.id === "pelican-wing-candy");
+  assert.match(candy.prompt, /圆形\s+7\s+9\s+8\s+五角星形\s+7\s+6\s+4/);
+  assert.doesNotMatch(candy.prompt, /21/);
+  assert.ok(candy.checklist.some((line) => line.includes("21")));
   assert.ok(catalogRes.data.profiles.some((p) => p.provider === "codex"));
   assert.ok(catalogRes.data.profiles.some((p) => p.provider === "claude"));
   assert.ok(catalogRes.data.profiles.some((p) => p.provider === "antigravity"));

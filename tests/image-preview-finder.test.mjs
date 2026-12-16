@@ -120,6 +120,16 @@ test("POST /api/thread/reveal invokes local reveal for direct loopback requests 
   t.after(async () => { await server.close(); await rm(root, { recursive: true, force: true }); });
   await server.start();
 
+  const openProfile = (profileId, headers = {}) => fetch(`${server.url}/api/profiles/reveal`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({ provider: "codex", profileId, path: workspace }),
+  });
+  assert.equal((await openProfile("default", { Origin: "https://example.com" })).status, 403);
+  assert.equal((await openProfile("unknown")).status, 404);
+  assert.equal((await openProfile("default")).status, 200);
+  assert.deepEqual(revealed.splice(0), [home]);
+
   const nestedDir = resolve(workspace, "public", "assets", "brand");
   await mkdir(nestedDir, { recursive: true });
   const nestedImagePath = resolve(nestedDir, "nested-banner.png");

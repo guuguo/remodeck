@@ -15,6 +15,17 @@ const functionSource = (name) => {
 };
 setLocale("zh-CN", null);
 
+test("instance folder action follows the displayed path and stays local", () => {
+  for (const provider of ["codex", "claude"]) {
+    const profile = { provider, id: "sample", [provider === "codex" ? "home" : "cliConfigDir"]: "/sample folder" };
+    const html = renderInstanceManagerListHtml([profile], { provider });
+    assert.match(html, /data-open-profile-folder="sample"/);
+    assert.match(html, /aria-label="打开实例文件夹"/);
+    assert.doesNotMatch(renderInstanceManagerListHtml([profile], { provider, isRemoteRequest: true }), /data-open-profile-folder/);
+  }
+  assert.doesNotMatch(renderInstanceManagerListHtml([]), /data-open-profile-folder/);
+});
+
 test("unified rows have one primary action, overflow operations, real quota only and no ChatGPT cloning", () => {
   const oauth = { provider: "codex", id: "oauth", installed: true, keySource: "oauth", managed: true, apiConfig: { baseUrl: "https://relay.example.com" } };
   const html = renderInstanceManagerListHtml([oauth]);

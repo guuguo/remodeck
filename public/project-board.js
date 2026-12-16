@@ -1,6 +1,6 @@
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261212a";
-import { compactThreadSourceChip, providerVisualMeta } from "./instance-switcher.js?v=20261212a";
-import { escapeHtml } from "./markdown.js?v=20261212a";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261216f";
+import { compactThreadSourceChip, providerVisualMeta } from "./instance-switcher.js?v=20261216f";
+import { escapeHtml } from "./markdown.js?v=20261216f";
 
 export const SIDEBAR_STALE_PROJECT_AGE_SEC = 18 * 3600;
 export const SIDEBAR_STALE_THREAD_AGE_SEC = 12 * 3600;

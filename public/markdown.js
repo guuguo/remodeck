@@ -1,7 +1,8 @@
-import { isVisualCodeLang, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261212a";
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261212a";
-import { extractCodexGoalContext } from "./codex-goal-context.js?v=20261212a";
-import { extractCodexSkillContexts } from "./codex-skill-context.js?v=20261212a";
+import { t } from "./i18n.js?v=20261216f";
+import { isVisualCodeLang, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261216f";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261216f";
+import { extractCodexGoalContext } from "./codex-goal-context.js?v=20261216f";
+import { extractCodexSkillContexts } from "./codex-skill-context.js?v=20261216f";
 
 export function escapeHtml(value) {
   return String(value ?? "")
@@ -667,7 +668,7 @@ function isBlockBoundaryLine(lines, index) {
   return false;
 }
 
-export function renderMarkdown(source, { depth = 0, threadId = "", deferImages = false, basePath = "" } = {}) {
+export function renderMarkdown(source, { depth = 0, threadId = "", deferImages = false, basePath = "", threads = null } = {}) {
   const text = String(source || "")
     .replace(/<!--\s*GOAL_COMPLETE\s*-->/g, "")
     .replace(/\r\n/g, "\n");
@@ -708,7 +709,7 @@ export function renderMarkdown(source, { depth = 0, threadId = "", deferImages =
       }
       const codeText = codeLines.join("\n");
       if (isVisualCodeLang(codeLang)) {
-        html.push(renderVisualCodeFenceHtml(codeText, { closed }));
+        html.push(renderVisualCodeFenceHtml(codeText, { closed, threadId, threads }));
         continue;
       }
       if (codeLang.toLowerCase() === "mermaid") {
@@ -744,8 +745,10 @@ export function renderMarkdown(source, { depth = 0, threadId = "", deferImages =
         );
         continue;
       }
+      const previewButton = closed && /^html?$/i.test(codeLang)
+        ? `<button type="button" class="md-copy-btn" data-preview-html aria-pressed="false">${t("预览")}</button>` : "";
       html.push(
-        `<div class="md-code-block"><div class="md-code-head"><span class="md-code-lang">${escapeHtml(codeLang || "text")}</span><button type="button" class="md-copy-btn" data-copy-code title="复制代码">复制</button></div><pre class="md-pre" data-lang="${escapeHtml(codeLang)}"><code>${escapeHtml(codeText)}</code></pre></div>`,
+        `<div class="md-code-block"><div class="md-code-head"><span class="md-code-lang">${escapeHtml(codeLang || "text")}</span>${previewButton}<button type="button" class="md-copy-btn" data-copy-code title="复制代码">复制</button></div><pre class="md-pre" data-lang="${escapeHtml(codeLang)}"><code>${escapeHtml(codeText)}</code></pre></div>`,
       );
       continue;
     }
@@ -795,7 +798,7 @@ export function renderMarkdown(source, { depth = 0, threadId = "", deferImages =
             innerLines.splice(firstNonEmptyIdx, 1);
           }
         }
-        const bodyHtml = renderMarkdown(innerLines.join("\n"), { depth: depth + 1, threadId, deferImages, basePath });
+        const bodyHtml = renderMarkdown(innerLines.join("\n"), { depth: depth + 1, threadId, deferImages, basePath, threads });
         const openAttr = detailsOpen[1] ? " open" : "";
         html.push(
           `<details class="md-details"${openAttr}><summary>${renderInlineMarkdown(summaryText, { threadId, deferImages, basePath })}</summary><div class="md-details-body">${bodyHtml}</div></details>`,
@@ -892,14 +895,14 @@ export function renderMarkdown(source, { depth = 0, threadId = "", deferImages =
           ...quoteLines.slice(1),
         ];
         const bodyHtml = restLines.join("\n").trim()
-          ? renderMarkdown(restLines.join("\n"), { depth: depth + 1, threadId, deferImages, basePath })
+          ? renderMarkdown(restLines.join("\n"), { depth: depth + 1, threadId, deferImages, basePath, threads })
           : "";
         html.push(
           `<div class="md-alert is-${kind}"><div class="md-alert-title"><span class="md-alert-icon" aria-hidden="true">${meta.icon}</span><span>${meta.label}</span></div>${bodyHtml ? `<div class="md-alert-body">${bodyHtml}</div>` : ""}</div>`,
         );
       } else {
         const innerHtml = depth < 4
-          ? renderMarkdown(quoteLines.join("\n"), { depth: depth + 1, threadId, deferImages, basePath })
+          ? renderMarkdown(quoteLines.join("\n"), { depth: depth + 1, threadId, deferImages, basePath, threads })
           : `<p>${quoteLines.map((ln) => renderInlineMarkdown(ln, { threadId, deferImages, basePath })).join("<br />")}</p>`;
         html.push(`<blockquote>${innerHtml}</blockquote>`);
       }

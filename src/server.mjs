@@ -709,6 +709,20 @@ export async function createAgentControlServer({
     return !allowedOrigins.has(originUrl.origin);
   };
 
+  async function openLocalDirectory(directory) {
+    if (revealFileImpl) {
+      await revealFileImpl(directory, { isDirectory: true });
+    } else if (process.platform === "darwin") {
+      await execFileCrossPlatform("open", [directory], { timeout: 5000 });
+    } else if (process.platform === "win32") {
+      await execFileCrossPlatform("explorer.exe", [directory], { timeout: 5000 }).catch((err) => {
+        if (Number(err?.code) !== 1) throw err;
+      });
+    } else {
+      await execFileCrossPlatform("xdg-open", [directory], { timeout: 5000 });
+    }
+  }
+
   const rejectUnsafeLocalMutation = (request, response, {
     viaRelay = false,
     requestId = "",
@@ -1280,6 +1294,25 @@ export async function createAgentControlServer({
       if (pathname === "/api/fs/list" && request.method === "GET") {
         const result = await listProjectDirectories(url.searchParams.get("path"), { homeDir: fsHomeDir, showHidden: url.searchParams.get("showHidden") === "1", projectsMeta: hub.listProjectsMeta() });
         sendJson(response, 200, result, { requestId });
+        return;
+      }
+
+      if (pathname === "/api/profiles/reveal" && request.method === "POST") {
+        if (!canManageRemote) {
+          sendJson(response, 403, { error: { code: "LOCAL_ONLY", message: "仅支持在本机控制台打开实例文件夹" } }, { requestId });
+          return;
+        }
+        if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId })) return;
+        const { provider, profileId } = await readJsonBody(request);
+        const profiles = ["codex", "claude"].includes(provider) ? await hub.getProvider(provider).listProfiles() : [];
+        const profile = profiles.find((item) => item.id === profileId);
+        const directory = profile?.cliConfigDir || profile?.home;
+        if (!directory || !(await stat(directory).catch(() => null))?.isDirectory()) {
+          sendJson(response, 404, { error: { code: "NOT_FOUND", message: "找不到实例文件夹" } }, { requestId });
+          return;
+        }
+        await openLocalDirectory(resolve(directory));
+        sendJson(response, 200, { ok: true }, { requestId });
         return;
       }
 
@@ -2183,17 +2216,7 @@ export async function createAgentControlServer({
         if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId, message: "禁止跨站请求打开扩展目录" })) {
           return;
         }
-        if (revealFileImpl) {
-          await revealFileImpl(WEB_EXTENSION_DIR, { isDirectory: true });
-        } else if (process.platform === "darwin") {
-          await execFileCrossPlatform("open", [WEB_EXTENSION_DIR], { timeout: 5000 });
-        } else if (process.platform === "win32") {
-          await execFileCrossPlatform("explorer.exe", [WEB_EXTENSION_DIR], { timeout: 5000 }).catch((err) => {
-            if (Number(err?.code) !== 1) throw err;
-          });
-        } else {
-          await execFileCrossPlatform("xdg-open", [WEB_EXTENSION_DIR], { timeout: 5000 });
-        }
+        await openLocalDirectory(WEB_EXTENSION_DIR);
         sendJson(response, 200, { ok: true, path: WEB_EXTENSION_DIR }, { requestId });
         return;
       }

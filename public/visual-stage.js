@@ -1,4 +1,4 @@
-import { apiUrl } from "./api-client.js?v=20261212a";
+import { apiUrl } from "./api-client.js?v=20261216f";
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -55,23 +55,70 @@ export function parseVisualSpec(rawText = "") {
   }
 }
 
-function resolveMediaHref(item = {}) {
-  const rawSrc = String(item.src || item.url || item.path || "").trim();
-  if (!rawSrc) return "";
-  if (/^https?:\/\//i.test(rawSrc)) return rawSrc;
-  if (rawSrc.startsWith("./api/") || rawSrc.startsWith("/api/")) {
-    return apiUrl(rawSrc.startsWith("/") ? "." + rawSrc : rawSrc);
+function resolveMediaTargetPath(rawSrc, cwd) {
+  const absolute = /^(?:\/|[a-zA-Z]:[\\/])/;
+  if (!absolute.test(cwd) || absolute.test(rawSrc) || /^(?:https?:\/\/|file:\/\/|\.\/api\/)/i.test(rawSrc)) return rawSrc;
+  return cwd.replace(/[\\/]+$/, "") + "/" + rawSrc.replace(/^\.[\\/]/, "");
+}
+
+function inferThreadIdFromThreads(cwd, targetPath, threads, fallbackThreadId = "") {
+  if (!Array.isArray(threads)) return fallbackThreadId;
+  const normalize = (path) => String(path || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const underDir = (base, target) => Boolean(base && target && (target === base || target.startsWith(base + "/")));
+  const isAbsPath = (path) => /^(?:\/|[a-zA-Z]:[\\/])/.test(String(path || "").trim());
+  const dir = normalize(cwd);
+  const target = normalize(targetPath);
+  const fallbackOwnerCwd = fallbackThreadId
+    ? normalize(threads.find((th) => th?.id === fallbackThreadId)?.cwd)
+    : "";
+
+  if (target && isAbsPath(target)) {
+    if (fallbackThreadId && underDir(fallbackOwnerCwd, target)) return fallbackThreadId;
+    let best = null;
+    let bestLen = -1;
+    for (const th of threads) {
+      if (!th?.id || !th.cwd) continue;
+      const base = normalize(th.cwd);
+      if (underDir(base, target) && base.length > bestLen) {
+        best = th;
+        bestLen = base.length;
+      }
+    }
+    if (best) return best.id;
   }
-  const cwd = String(item.cwd || "").trim();
-  const threadId = String(item.threadId || "").trim();
-  const isImage = item.kind === "image" || /\.(?:png|jpe?g|webp|gif|svg)$/i.test(rawSrc);
-  const endpoint = isImage ? "./api/thread/image" : "./api/thread/file";
-  const params = new URLSearchParams();
-  params.set("path", rawSrc);
+
+  if (dir) {
+    if (fallbackThreadId && fallbackOwnerCwd === dir) return fallbackThreadId;
+    const exact = threads.find((th) => th?.id && th.cwd && normalize(th.cwd) === dir);
+    if (exact) return exact.id;
+  }
+
+  return fallbackThreadId;
+}
+
+function resolveMediaHref(item = {}, { threadId: fallbackThreadId = "", threads = null } = {}) {
+  const rawSrc = String(item.src || item.url || item.path || "").trim();
+  if (!rawSrc || /^https?:\/\//i.test(rawSrc)) return { href: rawSrc, rawRef: rawSrc };
+  const apiMatch = rawSrc.match(/^\.?(\/api\/thread\/(?:file|image))\?([^#]*)/);
+  const params = new URLSearchParams(apiMatch?.[2]);
+  const apiPath = params.get("path");
+  const rawRef = apiPath || rawSrc;
+  const cwd = String((apiPath && params.get("cwd")) || item.cwd || "").trim();
+  const resolvedPath = resolveMediaTargetPath(rawRef, cwd);
+  const threadId = String((apiPath && params.get("threadId")) || item.threadId || inferThreadIdFromThreads(cwd, resolvedPath, threads, fallbackThreadId) || "").trim();
+  if (!apiPath && (rawSrc.startsWith("./api/") || rawSrc.startsWith("/api/"))) {
+    return { href: apiUrl(rawSrc.startsWith("/") ? "." + rawSrc : rawSrc), rawRef, resolvedPath, threadId };
+  }
+  const isImage = item.kind === "image" || /\.(?:png|jpe?g|webp|gif|svg)(?:\?|$)/i.test(rawRef);
+  const endpoint = apiPath ? "." + apiMatch[1] : (isImage ? "./api/thread/image" : "./api/thread/file");
+  params.set("path", resolvedPath);
   if (threadId) params.set("threadId", threadId);
   if (cwd) params.set("cwd", cwd);
-  if (item.compressed) params.set("mode", "compressed");
-  return apiUrl(endpoint) + "?" + params.toString();
+  const mode = params.get("mode");
+  if (endpoint === "./api/thread/file" && (!mode || mode === "meta")) {
+    params.set("mode", item.compressed && !isImage ? "compressed" : "raw");
+  }
+  return { href: apiUrl(endpoint) + "?" + params.toString(), rawRef, resolvedPath, threadId };
 }
 
 function renderMetricsBlockHtml(block = {}) {
@@ -173,25 +220,33 @@ function renderTableBlockHtml(block = {}) {
     + "<tbody>" + rows.map((r) => "<tr>" + (Array.isArray(r) ? r : Object.values(r || {})).slice(0, 10).map((cell) => "<td>" + escapeHtml(cell) + "</td>").join("") + "</tr>").join("") + "</tbody></table></div>";
 }
 
-function renderMediaBlockHtml(block = {}) {
-  const items = Array.isArray(block.items) ? block.items.slice(0, 12) : (block.src || block.path || block.url ? [block] : []);
+function mediaItems(block) {
+  return Array.isArray(block.items) ? block.items.slice(0, 12) : (block.src || block.path || block.url ? [block] : []);
+}
+
+function renderMediaBlockHtml(block = {}, ctx = {}) {
+  const items = mediaItems(block);
   if (!items.length) return "";
   return '<div class="acv-media-grid">' + items.map((it) => {
-    const href = resolveMediaHref(it);
+    const { href, rawRef, resolvedPath, threadId } = resolveMediaHref(it, ctx);
     if (!href) return "";
-    const rawRef = String(it.src || it.url || it.path || "");
     const kind = it.kind || (/\.(?:mp4|webm|mov)(?:\?|$)/i.test(rawRef) ? "video" : (/\.(?:mp3|wav|m4a|ogg)(?:\?|$)/i.test(rawRef) ? "audio" : "image"));
     const title = String(it.title || it.label || rawRef.split("/").pop() || "媒体预览");
+    const local = !/^https?:\/\//i.test(rawRef);
+    const attrs = local ? ' data-acv-media-kind="' + escapeHtml(kind) + '" data-acv-thread-id="' + escapeHtml(threadId) + '" data-acv-file-path="' + escapeHtml(resolvedPath) + '"' : "";
+    const openBtn = local && threadId && resolvedPath ? '<button type="button" class="acv-media-open-btn" data-acv-open-file="1">弹窗预览</button>' : "";
+    const caption = '<div class="acv-media-cap-row"><strong>' + escapeHtml(title) + "</strong>" + openBtn + "</div>"
+      + (it.caption ? ("<span>" + escapeHtml(it.caption) + "</span>") : "");
     if (kind === "video") {
-      return '<figure class="acv-media-card is-video"><video class="acv-video" controls playsinline preload="metadata" src="' + escapeHtml(href) + '"></video>'
-        + '<figcaption class="acv-media-cap"><strong>' + escapeHtml(title) + "</strong>" + (it.caption ? ("<span>" + escapeHtml(it.caption) + "</span>") : "") + "</figcaption></figure>";
+      return '<figure class="acv-media-card is-video"' + attrs + '><div class="acv-media-stage"><video class="acv-video" controls playsinline preload="metadata" src="' + escapeHtml(href) + '"></video>'
+        + '<div class="acv-media-fallback" hidden></div></div><figcaption class="acv-media-cap">' + caption + "</figcaption></figure>";
     }
     if (kind === "audio") {
-      return '<div class="acv-media-card is-audio"><div class="acv-audio-head"><strong>' + escapeHtml(title) + "</strong>" + (it.caption ? ("<span>" + escapeHtml(it.caption) + "</span>") : "") + "</div>"
+      return '<div class="acv-media-card is-audio"' + attrs + '><div class="acv-audio-head">' + caption + "</div>"
         + '<audio class="acv-audio" controls preload="metadata" src="' + escapeHtml(href) + '"></audio></div>';
     }
-    return '<figure class="acv-media-card is-image"><a href="' + escapeHtml(href) + '" target="_blank" rel="noopener noreferrer" class="acv-img-link"><img class="acv-img" loading="lazy" src="' + escapeHtml(href) + '" alt="' + escapeHtml(title) + '" /></a>'
-      + '<figcaption class="acv-media-cap"><strong>' + escapeHtml(title) + "</strong>" + (it.caption ? ("<span>" + escapeHtml(it.caption) + "</span>") : "") + "</figcaption></figure>";
+    return '<figure class="acv-media-card is-image"' + attrs + '><a href="' + escapeHtml(href) + '" target="_blank" rel="noopener noreferrer" class="acv-img-link"><img class="acv-img" loading="lazy" src="' + escapeHtml(href) + '" alt="' + escapeHtml(title) + '" /></a>'
+      + '<figcaption class="acv-media-cap">' + caption + "</figcaption></figure>";
   }).join("") + "</div>";
 }
 
@@ -221,18 +276,30 @@ function renderSandboxHtmlBlock(block = {}) {
   return '<div class="acv-sandbox-wrap"><iframe class="acv-sandbox-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" style="height:' + height + 'px" srcdoc="' + escapeHtml(wrappedSrcdoc) + '" title="' + escapeHtml(block.title || "沙箱画布") + '"></iframe></div>';
 }
 
-function renderSingleBlockInnerHtml(block = {}) {
+function renderSingleBlockInnerHtml(block = {}, ctx = {}) {
   const t = String(block.type || "").toLowerCase();
   if (t === "metrics") return renderMetricsBlockHtml(block);
   if (t === "chart") return renderChartBlockHtml(block);
   if (t === "table") return renderTableBlockHtml(block);
-  if (t === "media") return renderMediaBlockHtml(block);
+  if (t === "media") return renderMediaBlockHtml(block, ctx);
   if (t === "panel") return renderPanelBlockHtml(block);
   if (t === "html" || t === "sandbox") return renderSandboxHtmlBlock(block);
   return "";
 }
 
-export function renderVisualCodeFenceHtml(rawCode = "", { closed = true, showStageButton = true } = {}) {
+// renderTurnHtml 不转发 threads，仅在本次同步渲染期间提供会话列表。
+let turnThreads = null;
+export function withVisualThreads(threads, render) {
+  const previous = turnThreads;
+  turnThreads = threads;
+  try {
+    return render();
+  } finally {
+    turnThreads = previous;
+  }
+}
+
+export function renderVisualCodeFenceHtml(rawCode = "", { closed = true, showStageButton = true, threadId = "", threads = null } = {}) {
   if (!closed) {
     return '<div class="acv-card is-streaming" data-visual-card="1"><div class="acv-card-head"><span class="acv-card-badge">视觉展台</span><strong>正在生成可视化面板…</strong></div></div>';
   }
@@ -240,16 +307,17 @@ export function renderVisualCodeFenceHtml(rawCode = "", { closed = true, showSta
   if (!spec) {
     return '<div class="md-code-block"><div class="md-code-head"><span class="md-code-lang">ac-view</span><button type="button" class="md-copy-btn" data-copy-code title="复制代码">复制</button></div><pre class="md-pre" data-lang="ac-view"><code>' + escapeHtml(rawCode) + "</code></pre></div>";
   }
-  const inner = spec.blocks.map((b) => renderSingleBlockInnerHtml(b)).filter(Boolean).join("");
+  const inner = spec.blocks.map((b) => renderSingleBlockInnerHtml(b, { threadId, threads: threads ?? turnThreads })).filter(Boolean).join("");
   if (!inner) {
     return '<div class="md-code-block"><pre class="md-pre"><code>' + escapeHtml(rawCode) + "</code></pre></div>";
   }
   const encodedSpec = encodeURIComponent(rawCode.trim());
-  return '<section class="acv-card" data-visual-card="1" data-visual-spec="' + escapeHtml(encodedSpec) + '">'
+  const threadAttr = ' data-visual-thread-id="' + escapeHtml(threadId) + '"';
+  return '<section class="acv-card" data-visual-card="1" data-visual-spec="' + escapeHtml(encodedSpec) + '"' + threadAttr + '>'
     + '<header class="acv-card-head"><div class="acv-card-titles"><span class="acv-card-badge">展台</span><strong>' + escapeHtml(spec.title || "视觉面板") + "</strong>"
     + (spec.subtitle ? ('<span class="acv-card-sub">' + escapeHtml(spec.subtitle) + "</span>") : "")
     + "</div>"
-    + (showStageButton ? ('<button type="button" class="mo-ctrl-btn acv-expand-btn" data-sprite-action="open-visual-spec" data-visual-raw="' + escapeHtml(encodedSpec) + '" title="在总管展台抽屉中放大查看">展台放大</button>') : "")
+    + (showStageButton ? ('<button type="button" class="mo-ctrl-btn acv-expand-btn" data-sprite-action="open-visual-spec" data-visual-raw="' + escapeHtml(encodedSpec) + '"' + threadAttr + ' title="在总管展台抽屉中放大查看">展台放大</button>') : "")
     + '</header><div class="acv-card-body">' + inner + "</div></section>";
 }
 
@@ -269,6 +337,7 @@ export function extractVisualEntriesFromState(messages = [], threads = []) {
           title: spec.title || "视觉面板",
           subtitle: spec.subtitle || "总管生成",
           rawSpec: raw,
+          threadId: m.threadId || "",
         });
       }
     }
@@ -293,6 +362,7 @@ export function extractVisualEntriesFromState(messages = [], threads = []) {
         title: specObj.title,
         subtitle: specObj.subtitle,
         rawSpec: JSON.stringify(specObj),
+        threadId: th.id || "",
       });
     }
   }

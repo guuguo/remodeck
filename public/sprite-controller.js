@@ -1,7 +1,7 @@
-import { t } from "./i18n.js?v=20261212a";
-import { apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261212a";
-import { renderMarkdown } from "./markdown.js?v=20261212a";
-import { replaceHtmlPreservingUiState } from "./dom-preserve.js?v=20261212a";
+import { t } from "./i18n.js?v=20261216f";
+import { apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261216f";
+import { renderMarkdown } from "./markdown.js?v=20261216f";
+import { replaceHtmlPreservingUiState } from "./dom-preserve.js?v=20261216f";
 import {
   buildSpriteOpeningBriefing,
   buildSpriteTicketReply,
@@ -19,10 +19,10 @@ import {
   renderSpriteFullscreenHtml,
   renderSpritePhoneCallHtml,
   saveSpritePrefs,
-} from "./sprite-assistant.js?v=20261212a";
+} from "./sprite-assistant.js?v=20261216f";
 export { resolveTopicSignalNavigation };
-import { createSpriteAudioPipeline } from "./sprite-audio-pipeline.js?v=20261212a";
-import { createSpritePhoneController } from "./sprite-phone-controller.js?v=20261212a";
+import { createSpriteAudioPipeline } from "./sprite-audio-pipeline.js?v=20261216f";
+import { createSpritePhoneController } from "./sprite-phone-controller.js?v=20261216f";
 
 const SPRITE_LAST_BRIEF_KEY = "agentControl.sprite.lastOpeningBrief.v1";
 
@@ -87,6 +87,7 @@ export function createInitialSpriteState() {
     speakerphoneEchoGate: "smart",
     visualStageOpen: false,
     activeVisualRaw: "",
+    activeVisualThreadId: "",
     phoneKeyboardOpen: false,
     phoneStartedAt: 0,
     phoneElapsedSec: 0,
@@ -274,7 +275,7 @@ export function createSpriteController({
             ? renderSpritePhoneCallHtml(state.sprite)
             : renderSpriteFullscreenHtml(state.sprite, { agentOptions, excludedAgentKeys, renderMarkdown, overview: state.missionOverview, threads: state.threads });
           const changed = replaceHtmlPreservingUiState(fsMount, fsHtml, {
-            skipIds: new Set(["spriteFullscreenFeed", "spritePhoneTranscript"]),
+            skipIds: new Set(["spritePhoneTranscript"]),
           });
           fsMount.hidden = false;
           if (changed && nearBottom) {
@@ -372,6 +373,7 @@ export function createSpriteController({
       agentOptions,
       excludedAgentKeys,
       renderMarkdown,
+      threads: state.threads,
     });
     if (!enteringOpen && !enteringToast && mount._acLastStableHtml === stableHtml) {
       return;
@@ -386,6 +388,7 @@ export function createSpriteController({
           agentOptions,
           excludedAgentKeys,
           renderMarkdown,
+          threads: state.threads,
         })
       : stableHtml;
 
@@ -661,6 +664,7 @@ export function createSpriteController({
       state.sprite.visualStageOpen = false;
       renderSpriteAssistantMount();
     } else if (sAct === "open-visual-spec") {
+      state.sprite.activeVisualThreadId = spriteActionBtn?.dataset?.visualThreadId || "";
       const encoded = spriteActionBtn?.dataset?.visualRaw || "";
       if (encoded) {
         try { state.sprite.activeVisualRaw = decodeURIComponent(encoded); } catch {}
@@ -1536,6 +1540,50 @@ export function createSpriteController({
     await requestSpriteAnswer(text);
   }
 
+  function bindFullscreenEvents() {
+    phone.bindFullscreenEvents();
+    const win = getDoc()?.defaultView;
+    if (!win) return;
+    const key = `ac:butler-reload:${win.location.pathname}`;
+    win.addEventListener("pagehide", () => {
+      const feed = $("spriteFullscreenFeed");
+      try {
+        if (state.sprite.viewMode !== "fullscreen" || !feed) {
+          win.sessionStorage.removeItem(key);
+          return;
+        }
+        win.sessionStorage.setItem(key, JSON.stringify({
+          scrollTop: feed.scrollTop,
+          messages: state.sprite.messages.slice(-40),
+          turns: state.sprite.turns,
+        }));
+      } catch {}
+    });
+  }
+
+  function restoreFullscreenAfterReload() {
+    const win = getDoc()?.defaultView;
+    if (!win) return;
+    const key = `ac:butler-reload:${win.location.pathname}`;
+    let saved;
+    try {
+      const raw = win.sessionStorage.getItem(key);
+      if (!raw) return;
+      win.sessionStorage.removeItem(key);
+      if (win.performance.getEntriesByType("navigation")[0]?.type !== "reload") return;
+      saved = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(saved?.messages) || !Array.isArray(saved.turns) || !Number.isFinite(saved.scrollTop)) return;
+    state.sprite.messages = saved.messages;
+    state.sprite.turns = saved.turns;
+    state.sprite.open = true;
+    phone.setSpriteViewMode("fullscreen");
+    const feed = $("spriteFullscreenFeed");
+    if (feed) feed.scrollTop = saved.scrollTop;
+  }
+
   function stopSpriteParkPopoverAudio() {
     if (shouldPreserveSpriteAudioOutsidePark(state.sprite)) return false;
     if (state.sprite.recording || state.sprite.handsFree) {
@@ -1548,7 +1596,8 @@ export function createSpriteController({
   return {
     transitionPhonePhase: phone.transitionPhonePhase,
     setSpriteViewMode: phone.setSpriteViewMode,
-    bindFullscreenEvents: phone.bindFullscreenEvents,
+    bindFullscreenEvents,
+    restoreFullscreenAfterReload,
     stopSpriteSpeech: audio.stopSpriteSpeech,
     stopSpriteParkPopoverAudio,
     enterSpriteFullscreen: phone.enterSpriteFullscreen,

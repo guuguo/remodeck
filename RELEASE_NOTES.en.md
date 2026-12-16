@@ -2,23 +2,30 @@
 
 > Plain-language English release notes for end users covering key additions, improvements, and fixes in each version. Keep this file in sync with `RELEASE_NOTES.md` whenever user-visible changes ship; the in-app "Version & Updates" modal loads it automatically for non-Chinese UI locales.
 
-## v0.2.11 (2026-12-09) — Web AI Bridge, MCP & Computer Use, Unified Settings, and Voice Improvements
+## v0.2.11 (2026-12-16) — Command Deck, Web AI Bridge, and Conversation Previews
 
-Summary: Adds Web AI browser bridge, thin MCP server, Computer Use Cua Driver setup, model availability & account notes, and Codex custom API configuration, alongside faster voice responses and secret redaction.
+Summary: Track projects in the Command Deck, preview HTML and video in chats, and give wide tables more room.
 
 ### Added
 
-- **MCP virtual conversation fusion, atomic file-edit, and command permissions**: Gemini Web MCP operations now automatically materialize a live virtual collaboration conversation under the target project and sync end-of-task Markdown summaries with clickable file, SVG, and video previews on desktop and mobile; you can also select projects and skills and toggle atomic workspace file editing (blocking `.env`, `.git`, and credential files) independently from host command execution.
-- **Chief-of-Staff Command Deck, recent tasks, and lazy-loaded 3D view**: Pinned a unified Chief-of-Staff workspace at the top of the sidebar (defaulting to low-latency Hydrogen with live in-flight lanes, shared memory read/write, live usage dashboard queries, confident low-risk auto-dispatch, ASR homophone clarification, and a unified `ac-view` Visual Stage for metrics, charts, media, and sandboxed HTML canvases), decoupled the 3D view into on-demand lazy loading, and added cross-project recent/completed task views.
-- **Web AI Bridge**: Connect signed-in Gemini, AI Studio, and ChatGPT web tabs via the Chrome extension or userscript and manage web chats directly from the console.
-- **Thin MCP Server & Structured Handoff**: Added a lightweight read-only MCP server, structured cross-agent handoff, and built-in terminal presets for custom ACP CLIs. Gemini web can connect through the fixed relay using OAuth PKCE for read-only memory, task, and authorized project file access with token refresh.
-- **Desktop Computer Use Setup**: Added one-click Cua Driver installation and OS permission guidance in Settings so agents can safely inspect and operate native desktop windows.
-- **Model Availability & Account Notes**: Added the `remodeck models` CLI and API to inspect live model readiness, cooldown status, and persistent account notes.
-- **Codex Custom API Configuration**: Configure compatible third-party Codex API endpoints and keys per instance while preserving existing OAuth credentials.
+- Open HTML files as rendered pages or switch between preview and source in HTML code blocks. Previews run inline scripts in a sandbox and block external resources by default.
+- SVG IQ Bench adds a five-star challenge to Classics, “Cycling Pelican and the Candy Puzzle.” Models must animate a pelican cycling on an airplane wing and show it calling out the correct answer.
+- In the local console, click the folder icon next to a Codex or Claude Code account path to open its instance folder.
+- Open the Command Deck from the sidebar to check active conversations, pending approvals, and recent tasks across projects. You can also assign tasks by voice.
+- Connect signed-in Gemini, AI Studio, and ChatGPT tabs through the browser extension or userscript and manage web chats from the console.
+- Gemini sessions connected through MCP now show summaries and file links in the project conversation. Grant access to projects, skills, file editing, and command execution separately.
+
+### Improved
+
+- Turn on **Fit to width** in the conversation’s **⋯** menu to let replies and tables fill the available space. The original width remains the default, and your browser remembers your choice.
+- Open local images, audio, and videos in a larger preview from the Visual Stage. Generate a compressed preview for remote videos that exceed the transfer limit.
+- Manage accounts, memory, skills, extensions, and desktop control in Settings. Configure a third-party API for each Codex instance while keeping existing sign-in credentials.
 
 ### Fixed
 
-- Fixed Gemini web MCP consent failing same-origin checks or appearing unresponsive on the first click and reporting "Consent expired" on the second click. Confirmation now returns to the client automatically, and public relay/MCP metadata endpoints now serve RemoDeck brand icons for web connectors.
+- The Command Deck keeps your reading position during updates and restores the full-screen conversation when you reload the same tab.
+- Long error messages now wrap in full above the account cards when a connection test fails.
+- Gemini web authorization now responds on the first click and returns to the client after consent without reporting an expired request.
 - Show connection test progress, button states, and success or failure results directly in the multi-instance management dialog.
 - Show Codex retry errors, including model capacity limits, in the affected conversation instead of leaving it stuck at “Instruction received”.
 - Fix Agy remaining unavailable after a single prompt timeout, preventing account selection.
@@ -27,7 +34,8 @@ Summary: Adds Web AI browser bridge, thin MCP server, Computer Use Cua Driver se
 
 - Keep the Agent selector visible in the composer, showing the current Agent even when switching is disabled for an existing conversation; support inline thumbnails and full-size zoomable vector previews for `.svg` images (hardened with active-content sanitization and sandbox CSP), plus one-click compressed preview for oversized remote videos with automatic 7-day temp cache cleanup.
 - **Antigravity CLI Compatibility**: Preserve legacy model and effort configuration while honoring configuration capabilities returned by newer ACP servers, including Orchestrator Neon selection. Current `agy` ACP does not expose orchestrator effort controls; the UI explains this limitation, and unsupported selections are no longer recorded as applied. To customize planner and executor efforts, run the task in the `agy` terminal and adjust them with `/model`.
-- **Unified Settings Modal**: Consolidated multi-instance management, memory & skills, updates, and extensions/bridges into one unified Settings dialog.
+- Use `remodeck models` to view available models, cooldowns, and account notes. Install desktop control components and review system permissions in Settings.
+- Read authorized projects and shared memory via MCP, hand off work between agents, and save terminal presets for custom ACP commands.
 - **Phone Speakerphone Hands-Free & Fast Local Kokoro TTS**: Restored local Apple Silicon Kokoro neural TTS with pre-warmed first-sentence streaming, added speakerphone echo lock and tap-anywhere-to-interrupt banners to prevent loudspeaker self-interruption, and unified text and speakerphone turns into one conversation stream.
 - **Dynamic Secret Redaction**: Automatically masks API keys, passwords, cookies, and auth headers across shared memory writes, searches, and MCP exports.
 - **Updater Proxy Fallback & CLI Checks**: Falls back to system HTTP/HTTPS proxy settings when checking or applying updates, and limits CLI update checks to signed-in instances.

@@ -1,5 +1,5 @@
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261212a";
-import { compactModelBadgeLabel, permissionVisualMeta } from "./instance-switcher.js?v=20261212a";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261216f";
+import { compactModelBadgeLabel, permissionVisualMeta } from "./instance-switcher.js?v=20261216f";
 
 const FIELD_SELECT_IDS = new Set([
   "continueAgentSelect",

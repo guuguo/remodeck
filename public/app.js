@@ -1,11 +1,11 @@
-import { bindCommandPalette } from "./command-palette.js?v=20261212a";
-import { renderMcpPermissions, collectMcpSelections, applyMcpSelectionAction, filterMcpSelections, updateMcpSelectionCounts } from "./mcp-permissions.js?v=20261212a";
-import { accountTypeLabel, credentialSourceLabel, apiTemplate, authorizeProfileWrite, createAccount, createAuthStatusPoller, humanizeApiError, isRemoteHost, normalizeApiInput } from "./account-setup.js?v=20261212a";
-import { bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261212a";
-import { LAST_AGENT_KEY, migrateWave1Preferences, renderHomeLaunchHtml, renderHistoryProjectSeedHtml, renderDirectoryBrowserHtml, selectDefaultAgent } from "./wave1-ux.js?v=20261212a";
-import { t } from "./i18n.js?v=20261212a";
-import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261212a";
-import { createSharedEventSource } from "./shared-events.js?v=20261212a";
+import { bindCommandPalette } from "./command-palette.js?v=20261216f";
+import { renderMcpPermissions, collectMcpSelections, applyMcpSelectionAction, filterMcpSelections, updateMcpSelectionCounts } from "./mcp-permissions.js?v=20261216f";
+import { accountTypeLabel, credentialSourceLabel, apiTemplate, authorizeProfileWrite, createAccount, createAuthStatusPoller, humanizeApiError, isRemoteHost, normalizeApiInput } from "./account-setup.js?v=20261216f";
+import { bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261216f";
+import { LAST_AGENT_KEY, migrateWave1Preferences, renderHomeLaunchHtml, renderHistoryProjectSeedHtml, renderDirectoryBrowserHtml, selectDefaultAgent } from "./wave1-ux.js?v=20261216f";
+import { t } from "./i18n.js?v=20261216f";
+import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261216f";
+import { createSharedEventSource } from "./shared-events.js?v=20261216f";
 import {
   findTaskForThread,
   getTaskAncestors,
@@ -13,13 +13,13 @@ import {
   renderTaskStripHtml,
   renderTaskTreeModalHtml,
   shouldShowTaskStrip,
-} from "./task-tree.js?v=20261212a";
-import { initHumanVerifyOverlay } from "./human-verify.js?v=20261212a";
+} from "./task-tree.js?v=20261216f";
+import { initHumanVerifyOverlay } from "./human-verify.js?v=20261216f";
 import {
   autoPreviewThreadImages,
   isLocalOrLanHostname,
   isLoopbackHostname,
-} from "./image-preview-policy.js?v=20261212a";
+} from "./image-preview-policy.js?v=20261216f";
 import {
   computeDefaultHiddenProviderTabs,
   filterComposerProviders,
@@ -31,20 +31,20 @@ import {
   renderProviderTabsHtml,
   renderProviderTabsSettingsHtml,
   visibleProviderFilter,
-} from "./provider-tabs.js?v=20261212a";
+} from "./provider-tabs.js?v=20261216f";
 import {
   getNextExecutionSort,
   renderExecutionStatsHtml,
   resolveActiveTrendSeriesKeys,
   updateExecutionTrendHover,
-} from "./execution-stats.js?v=20261212a";
-import { hydrateMermaidBlocks, prepareMermaidSvgForPreview } from "./mermaid-renderer.js?v=20261212a";
+} from "./execution-stats.js?v=20261216f";
+import { hydrateMermaidBlocks, prepareMermaidSvgForPreview } from "./mermaid-renderer.js?v=20261216f";
 import {
   buildReleaseVersionTabs,
   renderReleaseHeadline,
   renderReleaseNotesCardHtml,
   resolveReleaseNotesBucket,
-} from "./release-notes.js?v=20261212a";
+} from "./release-notes.js?v=20261216f";
 import {
   extractGoalDirective,
   renderQueuedTurnsPanelHtml,
@@ -52,13 +52,13 @@ import {
   shouldAllowSendButtonClick,
   shouldSubmitPromptOnEnter,
   submitComposerRequest,
-} from "./composer-mode.js?v=20261212a";
+} from "./composer-mode.js?v=20261216f";
 import {
   closeCustomSelectMenu,
   initComposerCustomSelects,
   syncAllCustomSelects,
-} from "./custom-select.js?v=20261212a";
-import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261212a";
+} from "./custom-select.js?v=20261216f";
+import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261216f";
 import {
   DIRECT_MAX_IMAGE_BYTES,
   DIRECT_TOTAL_IMAGE_BYTES,
@@ -73,7 +73,7 @@ import {
   stripAttachedImagePaths,
   stripCoveredFileNamesFromText,
   validateImageBatchBudget,
-} from "./image-attachment.js?v=20261212a";
+} from "./image-attachment.js?v=20261216f";
 import {
   CLAUDE_API_PRESETS,
   CODEX_API_PRESETS,
@@ -113,8 +113,8 @@ import {
   sortProfilesByAvailability,
   summarizeTelemetryMobileBadge,
   syncDynamicProviderMeta,
-} from "./instance-switcher.js?v=20261212a";
-import { bindFollowIntent, codexErrorActivity, humanizeLiveActivity, mergeLiveActivity, summarizeToolUseActivity } from "./live-state.js?v=20261212a";
+} from "./instance-switcher.js?v=20261216f";
+import { bindFollowIntent, codexErrorActivity, humanizeLiveActivity, mergeLiveActivity, summarizeToolUseActivity } from "./live-state.js?v=20261216f";
 import {
   cleanStreamingAgentText,
   dedupeAdjacentTurns,
@@ -131,7 +131,8 @@ import {
   renderMessageCopyButton,
   renderTurnHtml,
   turnEndsWithProcessGroup,
-} from "./markdown.js?v=20261212a";
+} from "./markdown.js?v=20261216f";
+import { withVisualThreads } from "./visual-stage.js?v=20261216f";
 import {
   SIDEBAR_MANUAL_HOLD_MS,
   THREAD_EXPAND_STEP,
@@ -151,33 +152,33 @@ import {
   renderSidebarThreadListHtml,
   resolveBatchDragRowId,
   resolveProjectGroupCollapsed,
-} from "./project-board.js?v=20261212a";
+} from "./project-board.js?v=20261216f";
 import {
   collectNewThreadCwdOptions,
   formatCwdParts,
   looksLikeDirectoryPath,
   normalizeDraftCwdInput,
   renderNewThreadCwdListHtml,
-} from "./new-thread-cwd.js?v=20261212a";
-import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261212a";
+} from "./new-thread-cwd.js?v=20261216f";
+import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261216f";
 import {
   createInitialSpriteState,
   createSpriteController,
   resolveTopicSignalNavigation,
-} from "./sprite-controller.js?v=20261212a";
+} from "./sprite-controller.js?v=20261216f";
 import {
   captureSubtreeUiState,
   replaceHtmlPreservingUiState,
   restoreSubtreeUiState,
-} from "./dom-preserve.js?v=20261212a";
-import { clearUserInputQuestion, collectUserInputAnswers, syncServerRequestCards, syncUserInputQuestion } from "./server-request-ui.js?v=20261212a";
+} from "./dom-preserve.js?v=20261216f";
+import { clearUserInputQuestion, collectUserInputAnswers, syncServerRequestCards, syncUserInputQuestion } from "./server-request-ui.js?v=20261216f";
 import {
   applySlashCommandSelection,
   filterSlashCommands,
   parseSlashTrigger,
   prepareSlashCommandInput,
   renderSlashMenuHtml,
-} from "./slash-commands.js?v=20261212a";
+} from "./slash-commands.js?v=20261216f";
 import {
   downsampleFloat32ToInt16,
   encodePcm16SamplesToWav,
@@ -189,12 +190,12 @@ import {
   saveChatReplyTtsPref,
   stripMarkdownForSpeech,
   uint8ArrayToBase64,
-} from "./voice-copilot.js?v=20261212a";
-import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261212a";
-import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261212a";
-import { createIqBenchController } from "./iq-bench.js?v=20261212a";
-import { createUsageTracker } from "./usage-tracker.js?v=20261212a";
-import { buildUsageAgentPrompt, renderUsageModalHtml } from "./usage-modal.js?v=20261212a";
+} from "./voice-copilot.js?v=20261216f";
+import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261216f";
+import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261216f";
+import { createIqBenchController } from "./iq-bench.js?v=20261216f";
+import { createUsageTracker } from "./usage-tracker.js?v=20261216f";
+import { buildUsageAgentPrompt, renderUsageModalHtml } from "./usage-modal.js?v=20261216f";
 
 const $ = (id) => document.getElementById(id);
 let terminalDrawerController = null;
@@ -1597,6 +1598,27 @@ function defaultProfileForProvider(provider) {
     ? state.defaultProfileId
     : (provider === "antigravity" ? "cli" : "");
   return pickBestAvailableProfile(list, preferred)?.id || (provider === "antigravity" ? "cli" : "default");
+}
+
+function bindThreadWidthToggle() {
+  const button = $("fitThreadWidthBtn");
+  const viewport = $("messagesViewport");
+  const key = "ac-thread-fit-width";
+  const apply = (enabled) => {
+    viewport.classList.toggle("is-fit-width", enabled);
+    button.setAttribute("aria-pressed", String(enabled));
+  };
+  let fit = false;
+  try { fit = localStorage.getItem(key) === "1"; } catch {}
+  apply(fit);
+  button.addEventListener("click", () => {
+    const anchor = captureViewportAnchor(viewport);
+    fit = !fit;
+    apply(fit);
+    if (state.autoFollow) scrollViewportIfFollowing();
+    else restoreViewportAnchor(viewport, anchor);
+    try { localStorage.setItem(key, fit ? "1" : "0"); } catch {}
+  });
 }
 
 function setTopbarMenuOpen(open) {
@@ -3871,7 +3893,7 @@ let tycoon3dLoadPromise = null;
 function requestLazyTycoon3DModule() {
   if (tycoon3dModule) return Promise.resolve(tycoon3dModule);
   if (!tycoon3dLoadPromise) {
-    tycoon3dLoadPromise = import("./tycoon-3d.js?v=20261212a")
+    tycoon3dLoadPromise = import("./tycoon-3d.js?v=20261216f")
       .then((mod) => {
         tycoon3dModule = mod;
         return mod;
@@ -5492,7 +5514,7 @@ function patchTurnBlockInPlace(existingBlock, nextHtml, turnIndex = 0) {
 }
 
 function syncTurnListIncremental(turnListEl, threadId, turns) {
-  const nextHtmls = turns.map((turn, idx) => renderTurnHtml(turn, buildTurnRenderOptions(turns, idx)));
+  const nextHtmls = withVisualThreads(state.threads, () => turns.map((turn, idx) => renderTurnHtml(turn, buildTurnRenderOptions(turns, idx))));
   const sameThread = renderedThreadCacheId === threadId;
   const prevLen = renderedTurnHtmlCache.length;
   const nextLen = nextHtmls.length;
@@ -5661,7 +5683,7 @@ function syncLiveTurnFrontier() {
     renderActiveMessages();
     return;
   }
-  const nextLastHtml = renderTurnHtml(turns[lastIdx], buildTurnRenderOptions(turns, lastIdx));
+  const nextLastHtml = withVisualThreads(state.threads, () => renderTurnHtml(turns[lastIdx], buildTurnRenderOptions(turns, lastIdx)));
   if (renderedTurnHtmlCache[lastIdx] !== nextLastHtml) {
     if (!patchTurnBlockInPlace(lastBlock, nextLastHtml, lastIdx)) {
       const openKeys = captureTurnListOpenKeys([lastBlock], lastIdx);
@@ -5748,7 +5770,7 @@ function renderStreamingTurn({ preserveAnchor = true } = {}) {
               <span class="process-summary-hint">查看推理</span>
             </summary>
             <div class="process-summary-body">
-              <div class="tool-body md-body">${renderMarkdown(state.streamingThought, { deferImages: true })}</div>
+              <div class="tool-body md-body">${renderMarkdown(state.streamingThought, { deferImages: true, threads: state.threads })}</div>
             </div>
           </details>
         </div>
@@ -5767,7 +5789,7 @@ function renderStreamingTurn({ preserveAnchor = true } = {}) {
               <span class="process-summary-hint">查看推理</span>
             </summary>
             <div class="process-summary-body">
-              <div class="tool-body md-body">${renderMarkdown(state.streamingThought, { deferImages: true })}</div>
+              <div class="tool-body md-body">${renderMarkdown(state.streamingThought, { deferImages: true, threads: state.threads })}</div>
             </div>
           </details>
           ${liveThoughtPreviewHtml}
@@ -5786,7 +5808,7 @@ function renderStreamingTurn({ preserveAnchor = true } = {}) {
           <span class="phase-tag is-streaming"><span class="live-frontier-dot" aria-hidden="true"></span>正在回复…</span>
           ${renderMessageCopyButton(cleanStreamText)}
         </div>
-        <div class="msg-bubble agent-bubble md-body">${renderMarkdown(cleanStreamText, { threadId: streamThreadId, deferImages: true })}</div>
+        <div class="msg-bubble agent-bubble md-body">${renderMarkdown(cleanStreamText, { threadId: streamThreadId, deferImages: true, threads: state.threads })}</div>
       </div>
     `);
   }
@@ -6248,6 +6270,17 @@ function renderFileCodeLinesHtml(content = "", { startLine = null, endLine = nul
   `;
 }
 
+function createHtmlPreviewFrame(content) {
+  const frame = document.createElement("iframe");
+  frame.className = "html-preview-frame";
+  frame.title = `HTML · ${t("预览")}`;
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.referrerPolicy = "no-referrer";
+  const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'";
+  frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${content}`;
+  return frame;
+}
+
 function renderFilePreviewBody(meta, { threadId = "", rawMode = false } = {}) {
   const bodyEl = $("filePreviewBody");
   if (!bodyEl || !meta) return;
@@ -6269,6 +6302,10 @@ function renderFilePreviewBody(meta, { threadId = "", rawMode = false } = {}) {
       const metaText = isDir ? "文件夹" : formatByteSize(entry?.size || 0);
       return `<button type="button" class="file-preview-dir-item${isDir ? " is-directory" : ""}" data-local-file-path="${escapeHtml(entry?.path || "")}" title="${escapeHtml(entry?.path || entry?.name || "")}"><span class="file-preview-dir-icon">${iconSvg(iconName, { size: 15 })}</span><span class="file-preview-dir-name">${escapeHtml(entry?.name || "")}${isDir ? "/" : ""}</span><span class="file-preview-dir-meta">${escapeHtml(metaText)}</span></button>`;
     }).join("")}</div>`;
+    return;
+  }
+  if (meta.language === "html" && !meta.truncated && !rawMode) {
+    bodyEl.replaceChildren(createHtmlPreviewFrame(meta.content));
     return;
   }
   if (meta.kind === "markdown" && !rawMode) {
@@ -6440,6 +6477,74 @@ async function compressActivePreviewVideo() {
   }
 }
 
+function showVisualVideoFallback(card, message, canCompress = false) {
+  const fallback = card.querySelector(".acv-media-fallback");
+  card.querySelector("video.acv-video").hidden = true;
+  fallback.hidden = false;
+  fallback.innerHTML = `<span>${escapeHtml(message)}</span>`
+    + (canCompress ? '<button type="button" class="acv-media-open-btn" data-acv-compress-video="1">生成压缩预览</button>' : "")
+    + (card.dataset.acvThreadId && card.dataset.acvFilePath
+      ? '<button type="button" class="acv-media-open-btn" data-acv-open-file="1">弹窗预览</button>' : "");
+}
+
+function loadVisualCompressedVideo(card) {
+  const { acvThreadId: threadId, acvFilePath: path } = card.dataset;
+  const video = card.querySelector("video.acv-video");
+  video.src = apiUrl(`./api/thread/file?${new URLSearchParams({ threadId, path, mode: "compressed" })}`);
+  card.querySelector(".acv-media-fallback").hidden = true;
+  video.hidden = false;
+  video.load();
+  return video;
+}
+
+async function handleVisualVideoError(video) {
+  if (video.dataset.acvFallbackSrc === video.src) return;
+  video.dataset.acvFallbackSrc = video.src;
+  const card = video.closest(".acv-media-card");
+  const { acvThreadId: threadId, acvFilePath: path } = card.dataset;
+  if (!threadId || !path) {
+    showVisualVideoFallback(card, "缺少所属会话上下文，请点击原会话打开");
+    return;
+  }
+  try {
+    const meta = await apiGet(`api/thread/file?${new URLSearchParams({ threadId, path })}`);
+    if (!card.isConnected) return;
+    if (meta.compressedPreview?.ready && new URL(video.src).searchParams.get("mode") !== "compressed") {
+      loadVisualCompressedVideo(card);
+    } else if (meta.rawPreviewExceeded) {
+      showVisualVideoFallback(card, `原视频 ${formatByteSize(meta.size)}，超出远程直传预览上限 80 MB`, meta.canCompressPreview);
+    } else {
+      showVisualVideoFallback(card, "视频加载失败，请尝试弹窗预览");
+    }
+  } catch (error) {
+    showVisualVideoFallback(card, formatActionError(error, "视频加载失败"));
+  }
+}
+
+async function compressVisualVideo(card) {
+  const { acvThreadId: threadId, acvFilePath: path } = card.dataset;
+  const fallback = card.querySelector(".acv-media-fallback");
+  fallback.textContent = "正在生成压缩预览…";
+  try {
+    for (let attempt = 0; attempt < 60 && card.isConnected; attempt += 1) {
+      const res = await apiPost("api/thread/video-compress", { threadId, path });
+      if (!card.isConnected) return;
+      if (res.status === "processing") {
+        fallback.textContent = `正在生成压缩预览（已耗时 ${Math.round(res.elapsedMs / 1000)} 秒）…`;
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        continue;
+      }
+      const video = loadVisualCompressedVideo(card);
+      delete video.dataset.acvFallbackSrc;
+      video.play().catch(() => {});
+      return;
+    }
+    if (card.isConnected) showVisualVideoFallback(card, "生成压缩预览超时，请稍后重试");
+  } catch (error) {
+    if (card.isConnected) showVisualVideoFallback(card, formatActionError(error, "视频压缩失败"));
+  }
+}
+
 async function openFilePreviewModal(threadId, filePath, lineAnchor = null) {
   const cleanThreadId = String(threadId || "").trim();
   const cleanPath = String(filePath || "").trim();
@@ -6496,12 +6601,14 @@ async function openFilePreviewModal(threadId, filePath, lineAnchor = null) {
       startLine: Number(res?.startLine) || (Number(lineAnchor) || null),
       endLine: Number(res?.endLine) || (Number(lineAnchor) || null),
     };
+    const htmlPreview = meta.language === "html" && !meta.truncated;
+    const rawMode = htmlPreview && Boolean(meta.startLine);
     const initialVideoMode = meta.compressedPreview?.ready ? "compressed" : "raw";
     state.filePreview = {
       threadId: cleanThreadId,
       path: cleanPath,
       meta,
-      rawMode: false,
+      rawMode,
       videoMode: initialVideoMode,
       compressingVideo: false,
       compressElapsedSec: 0,
@@ -6526,8 +6633,8 @@ async function openFilePreviewModal(threadId, filePath, lineAnchor = null) {
       metaEl.hidden = false;
     }
     if (toggleBtn) {
-      toggleBtn.hidden = isDir || meta.kind !== "markdown";
-      toggleBtn.textContent = "源码";
+      toggleBtn.hidden = meta.kind !== "markdown" && !htmlPreview;
+      toggleBtn.textContent = rawMode ? t("预览") : t("源码");
     }
     if (copyBtn) {
       copyBtn.hidden = isDir || !meta.content;
@@ -6537,7 +6644,7 @@ async function openFilePreviewModal(threadId, filePath, lineAnchor = null) {
       revealBtn.textContent = isDir ? `在${managerName}中打开` : `在${managerName}中显示`;
       revealBtn.title = isDir ? `在${managerName}中打开文件夹` : `在${managerName}中显示该文件`;
     }
-    renderFilePreviewBody(meta, { threadId: cleanThreadId, rawMode: false });
+    renderFilePreviewBody(meta, { threadId: cleanThreadId, rawMode });
   } catch (error) {
     if (dlBtn) dlBtn.hidden = true;
     const msg = formatActionError(error, "读取文件失败");
@@ -9296,7 +9403,7 @@ function connectEvents() {
   }
   syncConnectionDots("connecting");
   if (isDemoMode()) {
-    import("./demo-fixtures.js?v=20261212a").then(({ createDemoEventSource }) => {
+    import("./demo-fixtures.js?v=20261216f").then(({ createDemoEventSource }) => {
       const demoEs = createDemoEventSource();
       bindEventSourceListeners(demoEs);
     });
@@ -14916,6 +15023,8 @@ function bindEvents() {
     }
   });
 
+  bindThreadWidthToggle();
+
   $("topbarMoreBtn")?.addEventListener("click", (e) => {
     e.stopPropagation();
     setTopbarMenuOpen(!state.topbarMenuOpen);
@@ -16208,6 +16317,14 @@ function bindEvents() {
       }
       return;
     }
+    const folderBtn = e.target.closest("[data-open-profile-folder]");
+    if (folderBtn) {
+      void apiPost("api/profiles/reveal", {
+        provider: folderBtn.dataset.profileProvider,
+        profileId: folderBtn.dataset.openProfileFolder,
+      }).catch((err) => showToastBanner(formatActionError(err), { error: true }));
+      return;
+    }
     const probeBtn = e.target.closest("[data-probe-profile]");
     if (probeBtn) {
       e.stopPropagation();
@@ -16665,6 +16782,13 @@ function bindEvents() {
     });
   }
 
+  document.addEventListener("error", (e) => {
+    const video = e.target;
+    if (video instanceof HTMLVideoElement && video.classList.contains("acv-video")) {
+      void handleVisualVideoError(video);
+    }
+  }, true);
+
   $("messagesViewport")?.addEventListener("error", (e) => {
     const img = e.target;
     if (!(img instanceof HTMLImageElement)) return;
@@ -16678,6 +16802,28 @@ function bindEvents() {
   }, true);
 
   document.addEventListener("click", (e) => {
+    const mediaBtn = e.target.closest("[data-acv-open-file], [data-acv-compress-video]");
+    if (mediaBtn) {
+      const card = mediaBtn.closest(".acv-media-card");
+      if (mediaBtn.dataset.acvOpenFile) {
+        void openFilePreviewModal(card.dataset.acvThreadId, card.dataset.acvFilePath);
+      } else {
+        void compressVisualVideo(card);
+      }
+      return;
+    }
+    const previewBtn = e.target.closest("[data-preview-html]");
+    if (previewBtn) {
+      const block = previewBtn.closest(".md-code-block");
+      const source = block.querySelector("pre");
+      const frame = block.querySelector(".html-preview-frame");
+      if (frame) frame.remove();
+      else source.after(createHtmlPreviewFrame(source.textContent));
+      source.hidden = !frame;
+      previewBtn.setAttribute("aria-pressed", String(!frame));
+      previewBtn.textContent = frame ? t("预览") : t("源码");
+      return;
+    }
     const fileTrigger = e.target.closest("[data-local-file-path]");
     if (fileTrigger) {
       const targetThreadId = (fileTrigger.closest?.("#filePreviewModal") ? state.filePreview?.threadId : "")
@@ -17018,7 +17164,7 @@ function bindEvents() {
     if (!fp?.meta) return;
     fp.rawMode = !fp.rawMode;
     const btn = $("filePreviewToggleRawBtn");
-    if (btn) btn.textContent = fp.rawMode ? "渲染" : "源码";
+    if (btn) btn.textContent = fp.rawMode ? t("预览") : t("源码");
     renderFilePreviewBody(fp.meta, { threadId: fp.threadId, rawMode: fp.rawMode });
   });
 
@@ -19871,6 +20017,7 @@ async function init() {
     setComposerStatus("error", errMsg);
     showToastBanner("初始化失败", { detail: errMsg, sticky: true, error: true });
   }
+  spriteController.restoreFullscreenAfterReload();
   void terminalDrawerController?.syncFromServer();
   renderComposerControls();
   setInterval(() => {

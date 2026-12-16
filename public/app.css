@@ -1712,6 +1712,17 @@ button.brand-title:focus-visible {
   font-size: 12.5px;
 }
 
+#fitThreadWidthBtn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+#fitThreadWidthBtn[aria-pressed="false"] .btn-icon-glyph,
+.app-shell.is-board-open #fitThreadWidthBtn {
+  display: none;
+}
+
 .topbar-more-submenu-toggle {
   display: flex;
   align-items: center;
@@ -2016,6 +2027,11 @@ button.brand-title:focus-visible {
   margin: 0 auto;
 }
 
+.messages-viewport.is-fit-width > :is(.turn-list, .streaming-turn) {
+  max-width: none;
+  --message-max-width: 100%;
+}
+
 .turn-block {
   display: flex;
   flex-direction: column;
@@ -2098,7 +2114,7 @@ button.brand-title:focus-visible {
 .msg-bubble {
   border-radius: var(--radius);
   padding: 10px 14px;
-  max-width: min(100%, 820px);
+  max-width: var(--message-max-width, min(100%, 820px));
   overflow-wrap: anywhere;
 }
 
@@ -2536,6 +2552,26 @@ button.brand-title:focus-visible {
   text-transform: lowercase;
   letter-spacing: 0.02em;
 }
+.md-body [data-preview-html] {
+  margin-left: auto;
+}
+
+.html-preview-frame {
+  display: block;
+  width: 100%;
+  height: min(60dvh, 600px);
+  background: white;
+  border: 0;
+}
+
+.file-preview-body:has(> .html-preview-frame) {
+  padding: 0;
+}
+
+.file-preview-body > .html-preview-frame {
+  height: 72dvh;
+}
+
 .md-body .md-copy-btn {
   appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -5095,6 +5131,23 @@ button.brand-title:focus-visible {
   color: var(--text-muted);
 }
 
+.instance-path-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.icon-btn.instance-folder-btn {
+  display: inline-flex;
+  flex: none;
+  padding: 4px;
+  color: var(--accent);
+}
+
+.instance-folder-btn:hover {
+  background: var(--bg-hover);
+}
+
 .instance-mgr-path {
   font-size: 11px;
   font-family: var(--font-mono);
@@ -5149,6 +5202,7 @@ button.brand-title:focus-visible {
 }
 
 .inst-probe-status {
+  flex-shrink: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -8902,7 +8956,7 @@ select.ctrl-select.is-custom-enhanced {
   border-radius: 10px;
   background: rgba(15, 22, 34, 0.62);
   overflow: hidden;
-  max-width: min(100%, 820px);
+  max-width: var(--message-max-width, min(100%, 820px));
 }
 
 .heartbeat-quiet-summary {
@@ -9015,7 +9069,7 @@ select.ctrl-select.is-custom-enhanced {
   border-radius: 10px;
   border: 1px solid rgba(114, 166, 255, 0.24);
   background: rgba(18, 28, 44, 0.56);
-  max-width: min(100%, 820px);
+  max-width: var(--message-max-width, min(100%, 820px));
 }
 
 .heartbeat-trigger-bar {
@@ -9056,7 +9110,7 @@ select.ctrl-select.is-custom-enhanced {
 .msg-skill-context,
 .msg-cross-session,
 .msg-claude-bash {
-  max-width: min(100%, 820px);
+  max-width: var(--message-max-width, min(100%, 820px));
 }
 
 .task-notif-card {

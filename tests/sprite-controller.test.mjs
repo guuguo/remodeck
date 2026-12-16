@@ -81,6 +81,76 @@ function createTestHarness({
   return { state, controller, phoneLogs };
 }
 
+function createButlerFeedMount() {
+  const elements = {};
+  elements.spriteFullscreenMount = {
+    hidden: true,
+    addEventListener() {},
+    get innerHTML() { return this.html || ""; },
+    set innerHTML(html) {
+      this.html = html;
+      elements.spriteFullscreenFeed = html.includes('id="spriteFullscreenFeed"')
+        ? { id: "spriteFullscreenFeed", scrollTop: 0, scrollHeight: 900, clientHeight: 300 }
+        : null;
+    },
+    querySelectorAll(selector) {
+      return selector === "*" && elements.spriteFullscreenFeed ? [elements.spriteFullscreenFeed] : [];
+    },
+  };
+  return elements;
+}
+
+test("Butler data refresh preserves a scrolled feed and still follows the bottom", () => {
+  const elements = createButlerFeedMount();
+  const { state, controller } = createTestHarness({ elements });
+  controller.setSpriteViewMode("fullscreen");
+  elements.spriteFullscreenFeed.scrollTop = 180;
+  state.sprite.messages.push({ id: "notice", role: "sprite", text: "收到后台更新。" });
+  controller.renderSpriteAssistantMount();
+  assert.equal(elements.spriteFullscreenFeed.scrollTop, 180);
+
+  elements.spriteFullscreenFeed.scrollTop = 595;
+  state.sprite.messages.push({ id: "reply", role: "sprite", text: "新的回复。" });
+  controller.renderSpriteAssistantMount();
+  assert.equal(elements.spriteFullscreenFeed.scrollTop, 900);
+});
+
+test("Butler page reload restores the visible transcript and its scroll position", () => {
+  const cache = new Map();
+  function createPage(type) {
+    const win = Object.assign(new EventTarget(), {
+      location: { pathname: "/i/example/" },
+      performance: { getEntriesByType: () => [{ type }] },
+      sessionStorage: {
+        getItem: (key) => cache.get(key) ?? null,
+        setItem: (key, value) => cache.set(key, value),
+        removeItem: (key) => cache.delete(key),
+      },
+    });
+    const elements = createButlerFeedMount();
+    const page = createTestHarness({ elements, doc: { defaultView: win, querySelectorAll: () => [] } });
+    page.controller.bindFullscreenEvents();
+    page.controller.restoreFullscreenAfterReload();
+    return { ...page, elements, win };
+  }
+
+  const previous = createPage("navigate");
+  previous.state.sprite.messages.push({ id: "reply", role: "sprite", text: "刷新前正在阅读的回复。" });
+  previous.controller.setSpriteViewMode("fullscreen");
+  previous.elements.spriteFullscreenFeed.scrollTop = 240;
+  previous.win.dispatchEvent(new Event("pagehide"));
+
+  const reloaded = createPage("reload");
+  assert.equal(reloaded.state.sprite.viewMode, "fullscreen");
+  assert.match(reloaded.elements.spriteFullscreenMount.innerHTML, /刷新前正在阅读的回复/);
+  assert.equal(reloaded.elements.spriteFullscreenFeed.scrollTop, 240);
+  assert.equal(reloaded.state.sprite.phoneCallActive, false);
+
+  reloaded.controller.exitSpriteFullscreen();
+  reloaded.win.dispatchEvent(new Event("pagehide"));
+  assert.equal(createPage("reload").state.sprite.viewMode, "popover");
+});
+
 function createMockAudioNode(kind) {
   const node = {
     kind,

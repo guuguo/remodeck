@@ -1,6 +1,7 @@
-import { t as translate } from "./i18n.js?v=20261212a";
-import { escapeHtml } from "./markdown.js?v=20261212a";
-import { accountTypeLabel, credentialSourceLabel, isRemoteHost } from "./account-setup.js?v=20261212a";
+import { t as translate } from "./i18n.js?v=20261216f";
+import { iconSvg } from "./icons.js?v=20261216f";
+import { escapeHtml } from "./markdown.js?v=20261216f";
+import { accountTypeLabel, credentialSourceLabel, isRemoteHost } from "./account-setup.js?v=20261216f";
 
 const t = (key, vars) => translate(key, vars, typeof window === "undefined" ? "zh-CN" : undefined);
 
@@ -52,6 +53,9 @@ export function renderUnifiedAccountRows(profiles = [], { provider = "codex", pr
       : (!apiLabel && p.account?.label ? p.account.label : "");
     const metaParts = [apiLabel || identityLabel, status.text].filter(Boolean);
     const dirText = ["codex", "claude"].includes(p.provider) ? (p.cliConfigDir || p.home || "") : "";
+    const openFolder = dirText && !isRemoteHost({ isRemoteRequest })
+      ? `<button type="button" class="icon-btn instance-folder-btn" data-open-profile-folder="${id}" data-profile-provider="${engine}" title="${t("打开实例文件夹")}" aria-label="${t("打开实例文件夹")}">${iconSvg("folder", { size: 15 })}</button>`
+      : "";
     const buckets = [p.quota?.primary, ...Object.values(p.quota?.windows || {}), ...(p.quota?.buckets || [])];
     const validBuckets = buckets.filter((bucket) => typeof bucket?.remainingPercent === "number" && Number.isFinite(bucket.remainingPercent));
     const hasQuota = validBuckets.length > 0;
@@ -62,7 +66,7 @@ export function renderUnifiedAccountRows(profiles = [], { provider = "codex", pr
       <div class="instance-mgr-main"><div class="instance-mgr-head"><span class="profile-status-dot ${status.dotClass}" aria-hidden="true"></span><strong>${escapeHtml(displayName)}</strong>
       ${type ? `<small>${escapeHtml(type)}</small>` : ""}${sourceBadge && sourceBadge !== type ? `<span class="instance-mgr-badge${p.managed ? " is-managed" : ""}">${escapeHtml(sourceBadge)}</span>` : ""}</div>
       ${metaParts.length ? `<div class="instance-mgr-meta">${escapeHtml(metaParts.join(" · "))}</div>` : ""}
-      ${dirText ? `<div class="instance-mgr-path" title="${escapeHtml(dirText)}">${escapeHtml(dirText)}</div>` : ""}
+      ${dirText ? `<div class="instance-path-row"><span class="instance-mgr-path" title="${escapeHtml(dirText)}">${escapeHtml(dirText)}</span>${openFolder}</div>` : ""}
       ${missing ? `<p class="account-shell-hint"><a href="#" data-read-login-shell="${id}">${t("从登录 Shell 读取一次")}</a></p>` : ""}
       ${quota ? `<div class="account-quota${lowQuota ? " is-low" : ""}">${escapeHtml(quota)}</div>` : ""}</div>
       <div class="instance-mgr-actions"><span data-account-primary>${primary}</span><details class="account-more"><summary class="account-more-trigger" aria-label="${t("更多操作")}">⋯</summary><div class="account-more-menu">

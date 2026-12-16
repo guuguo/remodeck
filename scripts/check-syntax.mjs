@@ -33,7 +33,7 @@ const BROWSER_GLOBALS = new Set([
   "Audio", "AudioContext", "CSS", "CanvasRenderingContext2D", "ClipboardItem",
   "DOMParser", "Document", "Element", "EventSource", "FileList",
   "HTMLElement", "HTMLCanvasElement", "HTMLDialogElement", "HTMLImageElement",
-  "HTMLInputElement", "HTMLTextAreaElement", "History", "Image", "IntersectionObserver",
+  "HTMLInputElement", "HTMLTextAreaElement", "HTMLVideoElement", "History", "Image", "IntersectionObserver",
   "KeyboardEvent", "Location", "MediaRecorder", "MediaStream",
   "MutationObserver", "Navigator", "Node", "NodeList", "Notification", "Option",
   "Path2D", "PointerEvent", "Range", "ResizeObserver", "SVGElement",

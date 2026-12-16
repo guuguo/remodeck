@@ -413,6 +413,8 @@ test("Unified Visual Stage renders metrics, SVG charts, table, media, panel, and
         items: [
           { kind: "video", title: "成片预览", path: "out/ep03.mp4", cwd: "/workspace/demo" },
           { kind: "audio", title: "配音试听", path: "out/dub.wav", cwd: "/workspace/demo" },
+          { kind: "image", path: "out/cover.png", cwd: "/workspace/demo" },
+          { kind: "video", src: "https://example.com/demo.mp4" },
         ],
       },
       {
@@ -430,7 +432,8 @@ test("Unified Visual Stage renders metrics, SVG charts, table, media, panel, and
   };
 
   const mdInput = "核心指标如下：\n\n```ac-view\n" + JSON.stringify(compositeSpec) + "\n```";
-  const html = renderMarkdown(mdInput);
+  const threadId = "codex:default:t-1";
+  const html = renderMarkdown(mdInput, { threadId });
 
   assert.doesNotMatch(html, /<script>bad|<img onerror=alert/);
   assert.match(html, /class="acv-card"/);
@@ -439,8 +442,55 @@ test("Unified Visual Stage renders metrics, SVG charts, table, media, panel, and
   assert.match(html, /class="acv-line-svg"/);
   assert.match(html, /class="acv-hbar-list"/);
   assert.match(html, /class="acv-table"/);
-  assert.match(html, /<video class="acv-video"/);
-  assert.match(html, /<audio class="acv-audio"/);
+  const videoSrc = /<video class="acv-video"[^>]*src="[^"]*\/api\/thread\/file\?path=%2Fworkspace%2Fdemo%2Fout%2Fep03\.mp4&amp;threadId=codex%3Adefault%3At-1[^"]*&amp;mode=raw"/;
+  assert.match(html, videoSrc);
+  assert.match(html, /<audio class="acv-audio"[^>]*src="[^"]*\/api\/thread\/file\?[^"]*threadId=codex%3Adefault%3At-1[^"]*&amp;mode=raw"/);
+  assert.match(html, /data-sprite-action="open-visual-spec"[^>]*data-visual-thread-id="codex:default:t-1"/);
+  const imageSrc = html.match(/<img class="acv-img"[^>]*src="([^"]+)"/)[1];
+  assert.match(imageSrc, /\/api\/thread\/image\?[^"]*threadId=codex%3Adefault%3At-1/);
+  assert.doesNotMatch(imageSrc, /mode=raw/);
+  assert.match(html, /<video [^>]*src="https:\/\/example\.com\/demo\.mp4"/);
+  const stage = { visualStageOpen: true, activeVisualRaw: JSON.stringify(compositeSpec) };
+  assert.match(renderSpriteFullscreenHtml({ ...stage, activeVisualThreadId: threadId }), videoSrc);
+  assert.match(renderSpriteFullscreenHtml(stage, { threads: [{ id: threadId, cwd: "/workspace/demo" }] }), videoSrc);
+
+  const threads = [{ id: threadId, cwd: "/workspace/demo" }, { id: "codex:default:t-2", cwd: "/workspace/other" }];
+  const mixedRaw = JSON.stringify({ type: "media", items: threads.map(({ cwd }) => ({ cwd, path: "out/ep03.mp4" })) });
+  const mixedCard = renderVisualCodeFenceHtml(mixedRaw, { threads });
+  assert.match(mixedCard, /data-sprite-action="open-visual-spec"[^>]*data-visual-thread-id=""/);
+  const messages = [{ role: "sprite", text: "```ac-view\n" + mixedRaw + "\n```" }];
+  const enlarged = renderSpriteFullscreenHtml({ messages, visualStageOpen: true, activeVisualRaw: mixedRaw }, { threads });
+  for (const view of [mixedCard, enlarged]) {
+    assert.match(view, /<section class="acv-card"[^>]*data-visual-thread-id=""/);
+    assert.deepEqual([...view.matchAll(/<video [^>]*src="([^"]+)"/g)].map(([, src]) =>
+      new URL(src.replaceAll("&amp;", "&")).searchParams.get("threadId")), threads.map((th) => th.id));
+  }
+
+  const apiCard = renderVisualCodeFenceHtml(JSON.stringify({
+    type: "media", items: [{ src: "./api/thread/file?path=out/ep03.mp4", cwd: "/workspace/demo" }],
+  }), { threads });
+  assert.match(apiCard, videoSrc);
+  assert.match(apiCard, /data-acv-thread-id="codex:default:t-1" data-acv-file-path="\/workspace\/demo\/out\/ep03\.mp4"/);
+
+  const fileImage = renderVisualCodeFenceHtml(JSON.stringify({
+    type: "media", src: "./api/thread/file?path=cover.png", cwd: "/workspace/demo",
+  }), { threads });
+  assert.match(fileImage, /<img [^>]*src="[^"]*\/api\/thread\/file\?[^"]*threadId=codex%3Adefault%3At-1/);
+  assert.match(fileImage, /<img [^>]*src="[^"]*&amp;mode=raw"/);
+
+  const crossDirCard = renderVisualCodeFenceHtml(JSON.stringify({
+    type: "media",
+    items: [
+      { kind: "video", path: "/workspace/other/out/ep03.mp4", cwd: "/workspace/demo" },
+      { kind: "video", src: "./api/thread/file?path=%2Fworkspace%2Fother%2Fout%2Fep04.mp4", cwd: "/workspace/demo" },
+    ],
+  }), { threadId, threads });
+  assert.deepEqual(
+    [...crossDirCard.matchAll(/<video [^>]*src="([^"]+)"/g)].map(([, src]) =>
+      new URL(src.replaceAll("&amp;", "&")).searchParams.get("threadId")),
+    ["codex:default:t-2", "codex:default:t-2"],
+  );
+
   assert.match(html, /data-sprite-say="帮我深挖移动端操作漏斗"/);
   // Sandbox iframe MUST use sandbox="allow-scripts" WITHOUT allow-same-origin!
   assert.match(html, /sandbox="allow-scripts"/);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
-import { renderMarkdown } from "../public/markdown.js";
+import { escapeHtml, renderMarkdown } from "../public/markdown.js";
 
 const threadId = "codex:default:preview-test";
 const basePath = "story-demo/小说/目录.md";
@@ -41,4 +41,41 @@ test("预览使用服务端解析出的实际目录，二次点击沿用新文�
   const chapterMeta = { kind: "markdown", content: "[下章](026.md)", displayPath: "story-demo/小说/正文/025.md" };
   vm.runInNewContext(bodyFunction + '\nrenderFilePreviewBody(meta, { threadId });', { ...context, meta: chapterMeta, threadId });
   assert.match(bodyEl.innerHTML, /data-local-file-path="story-demo\/小说\/正文\/026.md"/);
+});
+
+test("HTML links and closed HTML fences support preview without injecting code into the page", () => {
+  const content = '<h1>Example</h1><script>document.title="test"</script>';
+  for (const lang of ["htm", "HTML"]) {
+    const path = "demo." + lang;
+    assert.ok(renderMarkdown("[示例](" + path + ")", { threadId }).includes('data-local-file-path="' + path + '"'));
+    const fence = "```" + lang + "\n" + content;
+    assert.doesNotMatch(renderMarkdown(fence), /data-preview-html/);
+    const html = renderMarkdown(fence + "\n```");
+    assert.match(html, /data-preview-html/);
+    assert.ok(html.includes(escapeHtml(content)));
+    assert.doesNotMatch(html, /<script>|<iframe/);
+  }
+  assert.doesNotMatch(renderMarkdown("```js\n1\n```"), /data-preview-html/);
+});
+
+test("HTML file preview uses an isolated frame and keeps raw or truncated source escaped", async () => {
+  const source = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  const body = { replaceChildren(frame) { this.frame = frame; } };
+  const meta = { kind: "code", language: "html", content: '<h1>Example</h1>' };
+  const context = vm.createContext({
+    $: () => body, escapeHtml, meta, t: (key) => key, formatByteSize: String,
+    document: { createElement(tag) { return { tag, setAttribute(key, val) { this[key] = val; } }; } },
+  });
+  vm.runInContext(source.slice(source.indexOf("function renderFileCodeLinesHtml("), source.indexOf("function syncFilePreviewDownloadButton(")), context);
+  context.renderFilePreviewBody(meta);
+  assert.equal(body.frame.tag, "iframe");
+  assert.equal(body.frame.sandbox, "allow-scripts");
+  assert.equal(body.frame.referrerPolicy, "no-referrer");
+  assert.match(body.frame.srcdoc, /Content-Security-Policy.*default-src 'none'.*<h1>Example/);
+  for (const rawMode of [true, false]) {
+    body.frame = null;
+    context.renderFilePreviewBody({ ...meta, truncated: !rawMode }, { rawMode });
+    assert.equal(body.frame, null);
+    assert.ok(body.innerHTML.includes(escapeHtml(meta.content)));
+  }
 });

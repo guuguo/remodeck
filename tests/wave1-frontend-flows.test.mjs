@@ -449,3 +449,35 @@ test("login terminal exit refreshes local auth before the account list in both e
     assert.deepEqual(calls, ["./api/profiles/claude/fresh/auth-status", "accounts"]);
   }
 });
+
+test("conversation width defaults to constrained, persists toggles and respects scroll follow", () => {
+  const storage = new Map();
+  function mount(autoFollow) {
+    const events = [];
+    const button = {
+      addEventListener(name, handler) { this[name] = handler; },
+      setAttribute(name, value) { this[name] = value; },
+    };
+    const viewport = { classList: { toggle(name, value) { viewport[name] = value; } } };
+    vm.runInNewContext(functionSource("bindThreadWidthToggle") + "\nbindThreadWidthToggle();", {
+      $: (id) => ({ fitThreadWidthBtn: button, messagesViewport: viewport })[id],
+      state: { autoFollow },
+      localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+      captureViewportAnchor: () => "current message",
+      restoreViewportAnchor: (vp, anchor) => events.push(anchor),
+      scrollViewportIfFollowing: () => events.push("bottom"),
+    });
+    assert.equal(button["aria-pressed"], String(viewport["is-fit-width"]));
+    return { button, viewport, events };
+  }
+  const first = mount(false);
+  assert.equal(first.viewport["is-fit-width"], false);
+  first.button.click();
+  assert.equal(first.viewport["is-fit-width"], true);
+  assert.deepEqual(first.events, ["current message"]);
+  const reload = mount(true);
+  assert.equal(reload.button["aria-pressed"], "true");
+  reload.button.click();
+  assert.deepEqual(reload.events, ["bottom"]);
+  assert.equal(mount(true).viewport["is-fit-width"], false);
+});

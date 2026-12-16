@@ -1,5 +1,5 @@
-import { escapeHtml } from "./markdown.js?v=20261212a";
-import { createSpriteBrain } from "./sprite-brain.js?v=20261212a";
+import { escapeHtml } from "./markdown.js?v=20261216f";
+import { createSpriteBrain } from "./sprite-brain.js?v=20261216f";
 
 // Keep new assistant copy local: the shared locale dictionary is owned separately.
 const assistantLocale = () => globalThis.window?.AgentControlI18n?.getLocale?.() || "zh-CN";
@@ -14,7 +14,7 @@ import {
   readTycoonVisualPrefs,
   selectAssistantSignalBadge,
   writeTycoonVisualPrefs,
-} from "./tycoon-blueprint.js?v=20261212a";
+} from "./tycoon-blueprint.js?v=20261216f";
 export {
   LANDMARK_BADGE_LABELS,
   ROOM_BLUEPRINTS,
@@ -5382,7 +5382,7 @@ export function createTycoon3DWorld(containerEl, {
   // -------------------------------------------------------------- init
   async function initEngine() {
     try {
-      THREE = await import("./vendor/three.module.min.js?v=20261212a");
+      THREE = await import("./vendor/three.module.min.js?v=20261216f");
       if (disposed) return;
 
       renderer = new THREE.WebGLRenderer({

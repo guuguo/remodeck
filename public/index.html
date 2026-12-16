@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="ac-ui-version" content="20261212a" />
+  <meta name="ac-ui-version" content="20261216f" />
   <meta name="color-scheme" content="dark light" />
   <meta name="theme-color" content="#080b10" />
   <title>RemoDeck · 多智能体远程控制台</title>
@@ -27,13 +27,13 @@
       } catch {}
     })();
   </script>
-  <link rel="stylesheet" href="./app.css?v=20261212a" />
-  <link rel="stylesheet" href="./project-workspace.css?v=20261212a" />
-  <link rel="stylesheet" href="./tycoon-assistant.css?v=20261212a" />
-  <link rel="stylesheet" href="./sprite-assistant.css?v=20261212a" />
-  <link rel="stylesheet" href="./vendor/xterm.css?v=20261212a" />
-  <link rel="stylesheet" href="./terminal-drawer.css?v=20261212a" />
-  <link rel="stylesheet" href="./iq-bench.css?v=20261212a" />
+  <link rel="stylesheet" href="./app.css?v=20261216f" />
+  <link rel="stylesheet" href="./project-workspace.css?v=20261216f" />
+  <link rel="stylesheet" href="./tycoon-assistant.css?v=20261216f" />
+  <link rel="stylesheet" href="./sprite-assistant.css?v=20261216f" />
+  <link rel="stylesheet" href="./vendor/xterm.css?v=20261216f" />
+  <link rel="stylesheet" href="./terminal-drawer.css?v=20261216f" />
+  <link rel="stylesheet" href="./iq-bench.css?v=20261216f" />
 </head>
 <body>
   <div id="appShell" class="app-shell">
@@ -258,6 +258,10 @@
               <button type="button" id="goalToggleBtn" class="btn-secondary btn-sm" hidden>开启 Goal</button>
               <button type="button" id="pinTicketBtn" class="btn-secondary btn-sm" hidden title="把这个会话钉成任务：记录目标和验收标准，支持父子任务与多会话协作">钉成任务</button>
               <button type="button" id="toggleThreadImagesBtn" class="btn-secondary btn-sm" hidden>加载本会话预览图</button>
+              <button type="button" id="fitThreadWidthBtn" class="btn-toggle btn-sm" aria-pressed="false" aria-controls="turnList streamingTurn">
+                <span>适应宽度</span>
+                <span class="btn-icon-glyph" data-icon="check" data-icon-size="15" aria-hidden="true"></span>
+              </button>
               <button type="button" id="refreshThreadBtn" class="btn-secondary btn-sm" title="刷新当前视图">刷新</button>
               <button type="button" id="topbarMoreSubmenuToggleBtn" class="btn-secondary btn-sm topbar-more-submenu-toggle" aria-expanded="false" aria-controls="topbarMoreSubmenu">
                 <span>更多工具与设置</span>
@@ -1403,9 +1407,9 @@
     </div>
   </dialog>
 
-  <script src="./vendor/xterm.js?v=20261212a"></script>
-  <script src="./vendor/xterm-addon-fit.js?v=20261212a"></script>
-  <script type="module" src="./i18n.js?v=20261212a"></script>
-  <script type="module" src="./app.js?v=20261212a"></script>
+  <script src="./vendor/xterm.js?v=20261216f"></script>
+  <script src="./vendor/xterm-addon-fit.js?v=20261216f"></script>
+  <script type="module" src="./i18n.js?v=20261216f"></script>
+  <script type="module" src="./app.js?v=20261216f"></script>
 </body>
 </html>

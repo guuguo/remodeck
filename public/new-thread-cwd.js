@@ -3,7 +3,7 @@ import {
   isSameProjectCwd,
   normalizeProjectCwd,
   projectBaseName,
-} from "./project-board.js?v=20261212a";
+} from "./project-board.js?v=20261216f";
 
 function fallbackEscapeHtml(value = "") {
   return String(value ?? "")

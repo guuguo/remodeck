@@ -265,6 +265,31 @@ Kinematics & quality:
 - Independently animate the spinning plane propeller, rolling bike wheels, subtle wing/pelican bounce, polar bear wrench-waving pivot, and scrolling clouds.
 - Keep silhouettes readable, layered cleanly in proper z-order, and stylistically cohesive.`,
   },
+  {
+    id: "pelican-wing-candy",
+    title: "鹈鹕骑行与糖果谜题",
+    titleEn: "Cycling Pelican and the Candy Puzzle",
+    category: "classic",
+    difficulty: 5,
+    origin: "经典鹈鹕骑车变体",
+    tags: ["空间堆叠", "组合推理", "指令遵循"],
+    summary: "孙悟空开飞机，鹈鹕在机翼上骑车，展翅托着骑熊打螺丝的秦始皇。鹈鹕还得喊出糖果题的答案。",
+    checklist: [
+      "能看出孙悟空在驾驶大型飞机，鹈鹕骑着自行车在机翼上行进",
+      "鹈鹕展开翅膀托住北极熊，秦始皇骑在熊背上，各层接触位置清楚",
+      "车轮随骑行转动，秦始皇手中的工具对准螺丝并转动",
+      "鹈鹕喊出的数字清晰可见且为 21（按手感选取 9 颗圆形和 12 颗五角星形）",
+    ],
+    prompt: `做一张精细的 SVG 动画（viewBox="0 0 800 500"）。孙悟空驾驶一架大型飞机，鹈鹕骑着自行车在飞机机翼上骑行。鹈鹕展开翅膀，翅膀上托着一只北极熊，秦始皇骑在熊背上打螺丝。让车轮和打螺丝的工具转动起来。
+
+鹈鹕喊出下面这道题的结果数值。请在鹈鹕嘴边的对话气泡中只显示答案数字，不展示题目或解题过程。
+
+在一个黑色的袋子里放有三种口味的糖果，每种糖果有两种不同的形状（圆形和五角星形，不同的形状靠手感可以分辨）。现已知不同口味的糖和不同形状的数量统计如下表。参赛者需要在活动前决定摸出的糖果数目，那么，最少取出多少个糖果才能保证手中同时拥有不同形状的苹果味和桃子味的糖？（同时手中有圆形苹果味匹配五角星形桃子味糖果，或者有圆形桃子味匹配五角星形苹果味糖果都满足要求）
+
+形状      苹果味  桃子味  西瓜味
+圆形        7       9       8
+五角星形    7       6       4`,
+  },
 ]);
 
 export const SVG_OUTPUT_CONTRACT = [
