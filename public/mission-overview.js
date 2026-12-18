@@ -1,8 +1,8 @@
-import { t } from "./i18n.js?v=20261216f";
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261216f";
-import { escapeHtml } from "./markdown.js?v=20261216f";
-import { formatCompactRelativeTime, projectBaseName } from "./project-board.js?v=20261216f";
-import { LANDMARK_BADGE_LABELS, ROOM_BLUEPRINTS, computeStudioProgression, partitionRoomTopicsForSlots, readTycoonVisualPrefs } from "./tycoon-blueprint.js?v=20261216f";
+import { t } from "./i18n.js?v=20261218d";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261218d";
+import { escapeHtml } from "./markdown.js?v=20261218d";
+import { formatCompactRelativeTime, projectBaseName } from "./project-board.js?v=20261218d";
+import { LANDMARK_BADGE_LABELS, ROOM_BLUEPRINTS, computeStudioProgression, partitionRoomTopicsForSlots, readTycoonVisualPrefs } from "./tycoon-blueprint.js?v=20261218d";
 
 const DEFAULT_STAGES = [
   { index: 1, label: "立项" },

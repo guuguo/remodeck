@@ -644,14 +644,14 @@ test("bridge modal prioritizes service extension status and renders escaped inli
   vm.runInNewContext(render + "\nrenderMcpBridgeModal();", ctx);
   assert.match(body.innerHTML, /Chrome 扩展已连接/);
   assert.match(body.innerHTML, /扩展已连接/);
-  const inputs = {
-    "#mcpAllowCommandsCheck": { checked: true }, "#mcpEnabledCheck": { checked: true },
-    "#mcpWriteMemoryCheck": { checked: false }, "#mcpReadWorkspaceCheck": { checked: true },
-  };
-  body.querySelector = (selector) => inputs[selector];
+  const bridge = {};
+  body.querySelector = (selector) => selector === ".mcp-permissions-card + .settings-bridge-card" ? bridge : null;
   state.mcpConfig = { projects: [{ path: "/demo", name: "demo" }], skills: [{ path: "/skill", name: "skill" }] };
-  ctx.collectMcpSelections = () => ({ allowedRoots: ["/demo"], allowedSkills: ["/skill"], allowCommandExecution: true });
+  body.innerHTML = renderMcpPermissions({ ...state.mcpConfig, allowedSkills: ["/skill"], allowCommandExecution: true });
+  const draft = body.innerHTML;
   vm.runInNewContext(render + "\nrenderMcpBridgeModal({ preservePermissions: true });", ctx);
+  assert.match(bridge.outerHTML, /Chrome 扩展已连接/);
+  assert.equal(body.innerHTML, draft, "a bridge refresh must leave the permission picker and draft intact");
   assert.match(body.innerHTML, /id="mcpAllowCommandsCheck" checked/);
   assert.match(body.innerHTML, /data-mcp-skills value="\/skill" checked/);
   vm.runInNewContext(render + "\nrenderMcpBridgeModal();", ctx);

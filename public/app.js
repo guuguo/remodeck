@@ -1,11 +1,11 @@
-import { bindCommandPalette } from "./command-palette.js?v=20261216f";
-import { renderMcpPermissions, collectMcpSelections, applyMcpSelectionAction, filterMcpSelections, updateMcpSelectionCounts } from "./mcp-permissions.js?v=20261216f";
-import { accountTypeLabel, credentialSourceLabel, apiTemplate, authorizeProfileWrite, createAccount, createAuthStatusPoller, humanizeApiError, isRemoteHost, normalizeApiInput } from "./account-setup.js?v=20261216f";
-import { bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261216f";
-import { LAST_AGENT_KEY, migrateWave1Preferences, renderHomeLaunchHtml, renderHistoryProjectSeedHtml, renderDirectoryBrowserHtml, selectDefaultAgent } from "./wave1-ux.js?v=20261216f";
-import { t } from "./i18n.js?v=20261216f";
-import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261216f";
-import { createSharedEventSource } from "./shared-events.js?v=20261216f";
+import { bindCommandPalette } from "./command-palette.js?v=20261218d";
+import { renderMcpPermissions, collectMcpSelections, applyMcpSelectionAction, filterMcpSelections, updateMcpDraft, handleMcpPicker } from "./mcp-permissions.js?v=20261218d";
+import { accountTypeLabel, credentialSourceLabel, apiTemplate, authorizeProfileWrite, createAccount, createAuthStatusPoller, humanizeApiError, isRemoteHost, normalizeApiInput } from "./account-setup.js?v=20261218d";
+import { bindAccountApiForm, renderAccountApiFields } from "./account-api-form.js?v=20261218d";
+import { LAST_AGENT_KEY, migrateWave1Preferences, renderHomeLaunchHtml, renderHistoryProjectSeedHtml, renderDirectoryBrowserHtml, selectDefaultAgent } from "./wave1-ux.js?v=20261218d";
+import { t } from "./i18n.js?v=20261218d";
+import { apiGet, apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261218d";
+import { createSharedEventSource } from "./shared-events.js?v=20261218d";
 import {
   findTaskForThread,
   getTaskAncestors,
@@ -13,13 +13,13 @@ import {
   renderTaskStripHtml,
   renderTaskTreeModalHtml,
   shouldShowTaskStrip,
-} from "./task-tree.js?v=20261216f";
-import { initHumanVerifyOverlay } from "./human-verify.js?v=20261216f";
+} from "./task-tree.js?v=20261218d";
+import { initHumanVerifyOverlay } from "./human-verify.js?v=20261218d";
 import {
   autoPreviewThreadImages,
   isLocalOrLanHostname,
   isLoopbackHostname,
-} from "./image-preview-policy.js?v=20261216f";
+} from "./image-preview-policy.js?v=20261218d";
 import {
   computeDefaultHiddenProviderTabs,
   filterComposerProviders,
@@ -31,20 +31,20 @@ import {
   renderProviderTabsHtml,
   renderProviderTabsSettingsHtml,
   visibleProviderFilter,
-} from "./provider-tabs.js?v=20261216f";
+} from "./provider-tabs.js?v=20261218d";
 import {
   getNextExecutionSort,
   renderExecutionStatsHtml,
   resolveActiveTrendSeriesKeys,
   updateExecutionTrendHover,
-} from "./execution-stats.js?v=20261216f";
-import { hydrateMermaidBlocks, prepareMermaidSvgForPreview } from "./mermaid-renderer.js?v=20261216f";
+} from "./execution-stats.js?v=20261218d";
+import { hydrateMermaidBlocks, prepareMermaidSvgForPreview, renderMermaidPng } from "./mermaid-renderer.js?v=20261218d";
 import {
   buildReleaseVersionTabs,
   renderReleaseHeadline,
   renderReleaseNotesCardHtml,
   resolveReleaseNotesBucket,
-} from "./release-notes.js?v=20261216f";
+} from "./release-notes.js?v=20261218d";
 import {
   extractGoalDirective,
   renderQueuedTurnsPanelHtml,
@@ -52,13 +52,13 @@ import {
   shouldAllowSendButtonClick,
   shouldSubmitPromptOnEnter,
   submitComposerRequest,
-} from "./composer-mode.js?v=20261216f";
+} from "./composer-mode.js?v=20261218d";
 import {
   closeCustomSelectMenu,
   initComposerCustomSelects,
   syncAllCustomSelects,
-} from "./custom-select.js?v=20261216f";
-import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261216f";
+} from "./custom-select.js?v=20261218d";
+import { hydrateDeclarativeIcons, iconSvg, providerIconSvg } from "./icons.js?v=20261218d";
 import {
   DIRECT_MAX_IMAGE_BYTES,
   DIRECT_TOTAL_IMAGE_BYTES,
@@ -73,7 +73,7 @@ import {
   stripAttachedImagePaths,
   stripCoveredFileNamesFromText,
   validateImageBatchBudget,
-} from "./image-attachment.js?v=20261216f";
+} from "./image-attachment.js?v=20261218d";
 import {
   CLAUDE_API_PRESETS,
   CODEX_API_PRESETS,
@@ -88,6 +88,7 @@ import {
   filterVisibleProfiles,
   findFailoverCandidateProfile,
   hasElapsedQuotaReset,
+  expiredCodexCreditProfile,
   matchClaudeApiPreset,
   matchCodexApiPreset,
   normalizeUiPermissionMode,
@@ -113,8 +114,8 @@ import {
   sortProfilesByAvailability,
   summarizeTelemetryMobileBadge,
   syncDynamicProviderMeta,
-} from "./instance-switcher.js?v=20261216f";
-import { bindFollowIntent, codexErrorActivity, humanizeLiveActivity, mergeLiveActivity, summarizeToolUseActivity } from "./live-state.js?v=20261216f";
+} from "./instance-switcher.js?v=20261218d";
+import { bindFollowIntent, codexErrorActivity, humanizeLiveActivity, mergeLiveActivity, summarizeToolUseActivity } from "./live-state.js?v=20261218d";
 import {
   cleanStreamingAgentText,
   dedupeAdjacentTurns,
@@ -127,12 +128,13 @@ import {
   isStreamingTextAlreadyPersisted,
   isThreadImageFailed,
   markThreadImageFailed,
+  renderHtmlPreviewFrame,
   renderMarkdown,
   renderMessageCopyButton,
   renderTurnHtml,
   turnEndsWithProcessGroup,
-} from "./markdown.js?v=20261216f";
-import { withVisualThreads } from "./visual-stage.js?v=20261216f";
+} from "./markdown.js?v=20261218d";
+import { bindVisualMediaExclusivity, parseVisualSpec, pauseOtherVisualMedia, renderVisualCodeFenceHtml, withVisualThreads } from "./visual-stage.js?v=20261218d";
 import {
   SIDEBAR_MANUAL_HOLD_MS,
   THREAD_EXPAND_STEP,
@@ -152,33 +154,33 @@ import {
   renderSidebarThreadListHtml,
   resolveBatchDragRowId,
   resolveProjectGroupCollapsed,
-} from "./project-board.js?v=20261216f";
+} from "./project-board.js?v=20261218d";
 import {
   collectNewThreadCwdOptions,
   formatCwdParts,
   looksLikeDirectoryPath,
   normalizeDraftCwdInput,
   renderNewThreadCwdListHtml,
-} from "./new-thread-cwd.js?v=20261216f";
-import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261216f";
+} from "./new-thread-cwd.js?v=20261218d";
+import { renderMissionOverviewHtml, renderTycoonHudHtml } from "./mission-overview.js?v=20261218d";
 import {
   createInitialSpriteState,
   createSpriteController,
   resolveTopicSignalNavigation,
-} from "./sprite-controller.js?v=20261216f";
+} from "./sprite-controller.js?v=20261218d";
 import {
   captureSubtreeUiState,
   replaceHtmlPreservingUiState,
   restoreSubtreeUiState,
-} from "./dom-preserve.js?v=20261216f";
-import { clearUserInputQuestion, collectUserInputAnswers, syncServerRequestCards, syncUserInputQuestion } from "./server-request-ui.js?v=20261216f";
+} from "./dom-preserve.js?v=20261218d";
+import { clearUserInputQuestion, collectUserInputAnswers, syncServerRequestCards, syncUserInputQuestion } from "./server-request-ui.js?v=20261218d";
 import {
   applySlashCommandSelection,
   filterSlashCommands,
   parseSlashTrigger,
   prepareSlashCommandInput,
   renderSlashMenuHtml,
-} from "./slash-commands.js?v=20261216f";
+} from "./slash-commands.js?v=20261218d";
 import {
   downsampleFloat32ToInt16,
   encodePcm16SamplesToWav,
@@ -190,12 +192,12 @@ import {
   saveChatReplyTtsPref,
   stripMarkdownForSpeech,
   uint8ArrayToBase64,
-} from "./voice-copilot.js?v=20261216f";
-import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261216f";
-import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261216f";
-import { createIqBenchController } from "./iq-bench.js?v=20261216f";
-import { createUsageTracker } from "./usage-tracker.js?v=20261216f";
-import { buildUsageAgentPrompt, renderUsageModalHtml } from "./usage-modal.js?v=20261216f";
+} from "./voice-copilot.js?v=20261218d";
+import { createTerminalDrawerController, mountEmbeddedTerminal } from "./terminal-drawer.js?v=20261218d";
+import { createEngineConnectController, isFirstRunNeedsOnboarding, renderOnboardingWelcomeHtml } from "./onboarding.js?v=20261218d";
+import { createIqBenchController } from "./iq-bench.js?v=20261218d";
+import { createUsageTracker } from "./usage-tracker.js?v=20261218d";
+import { buildUsageAgentPrompt, renderUsageModalHtml } from "./usage-modal.js?v=20261218d";
 
 const $ = (id) => document.getElementById(id);
 let terminalDrawerController = null;
@@ -1113,6 +1115,7 @@ function scheduleRemoteSearch(targetKey, rawQuery, { immediate = false } = {}) {
   bucket.pollTimer = null;
 
   const trimmed = String(rawQuery || "").trim();
+  if (targetKey === "sidebar" && bucket.query !== trimmed) state.collapsedGroups.clear();
   if (!trimmed) {
     if (bucket.abortController) {
       bucket.abortController.abort();
@@ -2392,7 +2395,7 @@ let lastAutoQuotaRefreshAt = 0;
 let quotaAutoRefreshInFlight = false;
 let quotaAutoRefreshTick = 0;
 
-async function refreshQuotasSilent({ refresh = false } = {}) {
+async function refreshQuotasSilent({ refresh = false, codexProfileId } = {}) {
   if (state.quotaRefreshing || quotaAutoRefreshInFlight || document.visibilityState === "hidden") return;
   const nowMs = Date.now();
   if ((nowMs - lastAutoQuotaRefreshAt) < 30_000) return;
@@ -2400,8 +2403,10 @@ async function refreshQuotasSilent({ refresh = false } = {}) {
   lastAutoQuotaRefreshAt = nowMs;
   try {
     const qs = refresh ? "?refresh=1" : "";
-    let res = await apiGet(`api/quotas${qs}`);
-    if ((!Array.isArray(res?.quotas) || !res.quotas.length) && state.useHotExtension) {
+    let res = codexProfileId
+      ? await apiPost("api/quotas/refresh", { codexProfileId })
+      : await apiGet(`api/quotas${qs}`);
+    if (!codexProfileId && (!Array.isArray(res?.quotas) || !res.quotas.length) && state.useHotExtension) {
       res = await apiGet(`apps/ac-hot/api/quotas${qs}`).catch(() => res);
     }
     const byKey = res?.byKey && typeof res.byKey === "object" ? res.byKey : null;
@@ -2421,15 +2426,16 @@ async function refreshQuotasSilent({ refresh = false } = {}) {
   }
 }
 
-async function refreshQuotasManual() {
+async function refreshQuotasManual(codexProfileId = "") {
   if (state.quotaRefreshing) return;
   state.quotaRefreshing = true;
   lastAutoQuotaRefreshAt = Date.now();
   renderQuotaStrip();
+  renderInstanceManagerModal();
   try {
-    let res = await apiPost("api/quotas/refresh", {});
+    let res = await apiPost("api/quotas/refresh", codexProfileId ? { codexProfileId } : {});
     if ((!Array.isArray(res?.quotas) || !res.quotas.length) && state.useHotExtension) {
-      res = await apiPost("apps/ac-hot/api/quotas/refresh", {}).catch(() => res);
+      res = await apiPost("apps/ac-hot/api/quotas/refresh", codexProfileId ? { codexProfileId } : {}).catch(() => res);
     }
     const byKey = res?.byKey && typeof res.byKey === "object" ? res.byKey : null;
     if (byKey && Array.isArray(state.profiles) && state.profiles.length) {
@@ -2447,6 +2453,38 @@ async function refreshQuotasManual() {
   } finally {
     state.quotaRefreshing = false;
     renderQuotaStrip();
+    renderInstanceManagerModal();
+  }
+}
+
+async function resetCodexQuota(profileId) {
+  const profile = state.profiles.find((p) => p.provider === "codex" && p.id === profileId);
+  if (state.quotaRefreshing || !(profile?.quota?.resetCreditsAvailable > 0)) return;
+  const account = profile.account?.email || profile.label || profile.id;
+  if (!window.confirm(t("确定消耗 1 次重置机会，重置 {account} 的 Codex 额度吗？", { account }))) return;
+
+  const report = (kind, message) => {
+    if ($("instanceManagerModal")?.open) setProfileProbeStatus(kind, message);
+    else showToastBanner(message, { detail: account, error: kind === "error" });
+  };
+  state.quotaRefreshing = true;
+  renderQuotaStrip();
+  renderInstanceManagerModal();
+  try {
+    const { outcome } = await apiPost("./api/quotas/codex/reset", { profileId, home: profile.home, email: profile.account?.email || "" });
+    const message = {
+      reset: t("Codex 额度已重置"),
+      nothingToReset: t("当前无需重置，未扣次数"),
+      noCredit: t("没有可用的重置次数"),
+      alreadyRedeemed: t("该重置机会已使用"),
+    }[outcome];
+    if (message) report(outcome === "reset" ? "success" : "info", message);
+    else report("error", t("未能确认重置结果，请核对剩余次数"));
+  } catch (error) {
+    report("error", t("未能确认重置结果，请核对剩余次数") + " · " + formatActionError(error));
+  } finally {
+    state.quotaRefreshing = false;
+    await refreshQuotasManual(profileId);
   }
 }
 
@@ -3437,13 +3475,18 @@ function bindDragRangeMultiSelect(
 
 function toggleSidebarGroupCollapse(cwd) {
   if (!cwd) return;
+  if (state.sidebarSearchText.trim()) {
+    // 搜索中的折叠只对当前关键词生效，不改普通列表的折叠偏好。
+    if (!state.collapsedGroups.delete(cwd)) state.collapsedGroups.add(cwd);
+    renderThreadList();
+    return;
+  }
   const nowMs = Date.now();
   pruneExpiredSidebarPrefs(nowMs);
-  const group = getProjectGroups().find((g) => g.cwd === cwd);
+  const group = getProjectGroups({ includeSearch: false }).find((g) => g.cwd === cwd);
   const currentlyCollapsed = group
     ? resolveProjectGroupCollapsed(group, {
       activeThreadId: state.activeThreadId,
-      hasQuery: Boolean(String(state.searchText || "").trim()),
       collapsedGroups: state.collapsedGroups,
       sidebarFoldPrefs: state.sidebarFoldPrefs,
       nowMs,
@@ -3893,7 +3936,7 @@ let tycoon3dLoadPromise = null;
 function requestLazyTycoon3DModule() {
   if (tycoon3dModule) return Promise.resolve(tycoon3dModule);
   if (!tycoon3dLoadPromise) {
-    tycoon3dLoadPromise = import("./tycoon-3d.js?v=20261216f")
+    tycoon3dLoadPromise = import("./tycoon-3d.js?v=20261218d")
       .then((mod) => {
         tycoon3dModule = mod;
         return mod;
@@ -6053,14 +6096,22 @@ function renderComposerImages() {
   }
   wrap.hidden = false;
   const imageChipsHtml = state.images.map((img, idx) => {
-    const caption = img?.name || `图片 ${idx + 1}`;
-    const info = [img.width && img.height ? `${img.width} × ${img.height}` : "", formatByteSize(img.byteLength || estimateDataUrlBytes(img.dataUrl))].filter(Boolean).join(" · ");
+    const caption = img.sourceFile?.name || img?.name || `图片 ${idx + 1}`;
+    const info = [
+      img.width && img.height ? `${img.width} × ${img.height}` : "",
+      formatByteSize(img.byteLength || estimateDataUrlBytes(img.dataUrl)),
+    ].filter(Boolean).join(" · ");
     return `
       <div class="composer-img-chip" title="${escapeHtml(caption)}">
         <button type="button" class="composer-img-thumb" data-preview-src="${escapeHtml(img.dataUrl)}" data-preview-caption="${escapeHtml(caption)}" aria-label="预览图片 ${escapeHtml(caption)}">
           <img src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(caption)}" />
-          <span class="composer-img-details"><span class="composer-img-name">图片 ${idx + 1}</span><span class="composer-img-info">${escapeHtml(info)}</span></span>
+          <span class="composer-img-details"><span class="composer-img-name">图片 ${idx + 1}</span><span class="composer-img-info">${img.sourceFile && img.compressed ? t("预览") + " " : ""}${escapeHtml(info)}</span></span>
         </button>
+        ${img.sourceFile ? `
+          <label class="composer-original" title="${t("上传原图到电脑，并将文件路径发给对话")}">
+            <input type="checkbox" data-send-original="${idx}" ${img.sendOriginal ? "checked" : ""} />
+            ${t("原图")} <span>${formatByteSize(img.sourceFile.size)}</span>
+          </label>` : ""}
         <button type="button" class="composer-img-remove" data-remove-img="${idx}" aria-label="移除图片">${iconSvg("close", { size: 11 })}</button>
       </div>
     `;
@@ -6201,7 +6252,7 @@ function openImagePreviewModal(src, caption = "", rawSrc = "") {
   }
 }
 
-function openMermaidPreviewModal(svgHtml, caption = "Mermaid 图表") {
+function openMermaidPreviewModal(svg, caption = "Mermaid 图表") {
   try {
     const modal = $("imagePreviewModal");
     const img = $("imagePreviewImg");
@@ -6213,9 +6264,10 @@ function openMermaidPreviewModal(svgHtml, caption = "Mermaid 图表") {
     const zoomBtn = $("imagePreviewZoomBtn");
     const zoomOutBtn = $("imagePreviewZoomOutBtn");
     const zoomInBtn = $("imagePreviewZoomInBtn");
-    if (!modal || !svgHost || !svgHtml) return;
+    if (!modal || !svgHost || !svg) return;
 
-    const prepared = prepareMermaidSvgForPreview(svgHtml);
+    const prepared = prepareMermaidSvgForPreview(svg.outerHTML);
+    modal.dataset.mermaidTheme = svg.closest("[data-mermaid-block]").dataset.mermaidTheme;
     state.imagePreview = { svgMode: true, src: "", rawSrc: "", caption, showingRaw: true, scale: 1, tx: 0, ty: 0 };
     modal.classList.add("is-svg-preview");
 
@@ -6252,6 +6304,52 @@ function openMermaidPreviewModal(svgHtml, caption = "Mermaid 图表") {
   }
 }
 
+function openVisualStageModal(encodedSpec = "", threadId = "") {
+  try {
+    const modal = $("visualStageModal");
+    const bodyEl = $("visualStageModalBody");
+    const titleEl = $("visualStageModalTitle");
+    const subEl = $("visualStageModalSub");
+    const butlerBtn = $("visualStageOpenInButlerBtn");
+    if (!modal || !bodyEl || !encodedSpec) return false;
+    let rawSpec = "";
+    try {
+      rawSpec = decodeURIComponent(encodedSpec);
+    } catch {
+      rawSpec = encodedSpec;
+    }
+    const spec = parseVisualSpec(rawSpec);
+    if (!spec) return false;
+    pauseOtherVisualMedia();
+    const resolvedThreadId = threadId || state.activeThread?.id || state.activeThreadId || "";
+    modal.dataset.visualRaw = encodedSpec;
+    modal.dataset.visualThreadId = resolvedThreadId;
+    if (titleEl) titleEl.textContent = spec.title || "视觉展台";
+    if (subEl) {
+      subEl.textContent = spec.subtitle || "";
+      subEl.hidden = !spec.subtitle;
+    }
+    if (butlerBtn) {
+      butlerBtn.dataset.spriteAction = "open-visual-spec";
+      butlerBtn.dataset.visualRaw = encodedSpec;
+      butlerBtn.dataset.visualThreadId = resolvedThreadId;
+    }
+    bodyEl.innerHTML = renderVisualCodeFenceHtml(rawSpec, {
+      closed: true,
+      showStageButton: false,
+      threadId: resolvedThreadId,
+      threads: state.threads,
+    });
+    if (!modal.open && typeof modal.showModal === "function") {
+      modal.showModal();
+    }
+    return true;
+  } catch (error) {
+    showToastBanner("展台放大预览失败", { detail: error?.message || "请重试", error: true });
+    return false;
+  }
+}
+
 function renderFileCodeLinesHtml(content = "", { startLine = null, endLine = null } = {}) {
   const lines = String(content || "").replace(/\r\n?/g, "\n").split("\n");
   if (lines.length > 4000) {
@@ -6268,17 +6366,6 @@ function renderFileCodeLinesHtml(content = "", { startLine = null, endLine = nul
       }).join("")}
     </div>
   `;
-}
-
-function createHtmlPreviewFrame(content) {
-  const frame = document.createElement("iframe");
-  frame.className = "html-preview-frame";
-  frame.title = `HTML · ${t("预览")}`;
-  frame.setAttribute("sandbox", "allow-scripts");
-  frame.referrerPolicy = "no-referrer";
-  const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'";
-  frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${content}`;
-  return frame;
 }
 
 function renderFilePreviewBody(meta, { threadId = "", rawMode = false } = {}) {
@@ -6305,7 +6392,7 @@ function renderFilePreviewBody(meta, { threadId = "", rawMode = false } = {}) {
     return;
   }
   if (meta.language === "html" && !meta.truncated && !rawMode) {
-    bodyEl.replaceChildren(createHtmlPreviewFrame(meta.content));
+    bodyEl.innerHTML = renderHtmlPreviewFrame(meta.content);
     return;
   }
   if (meta.kind === "markdown" && !rawMode) {
@@ -6343,6 +6430,7 @@ function renderFilePreviewBody(meta, { threadId = "", rawMode = false } = {}) {
           <div class="file-preview-video-gate-actions">${actionHtml}</div>
         </div>
       `;
+      pauseOtherVisualMedia();
       return;
     }
 
@@ -6367,11 +6455,13 @@ function renderFilePreviewBody(meta, { threadId = "", rawMode = false } = {}) {
     }
     const autoPlayAttr = fp?.justCompressed ? " autoplay" : "";
     bodyEl.innerHTML = `<div class="file-preview-media-wrap is-video">${barHtml}${errHtml}<video class="file-preview-video" controls playsinline preload="metadata"${autoPlayAttr} src="${escapeHtml(src)}"></video></div>`;
+    pauseOtherVisualMedia(bodyEl.querySelector("video.file-preview-video"));
     return;
   }
   if (meta.kind === "audio") {
     const src = `./api/thread/file?threadId=${encodeURIComponent(threadId)}&path=${encodeURIComponent(meta.requestPath || meta.displayPath || meta.name)}&mode=raw`;
     bodyEl.innerHTML = `<div class="file-preview-media-wrap"><audio class="file-preview-audio" controls preload="metadata" src="${escapeHtml(src)}"></audio></div>`;
+    pauseOtherVisualMedia(bodyEl.querySelector("audio.file-preview-audio"));
     return;
   }
   if (meta.kind === "pdf") {
@@ -6536,6 +6626,7 @@ async function compressVisualVideo(card) {
       }
       const video = loadVisualCompressedVideo(card);
       delete video.dataset.acvFallbackSrc;
+      pauseOtherVisualMedia(video);
       video.play().catch(() => {});
       return;
     }
@@ -6602,7 +6693,7 @@ async function openFilePreviewModal(threadId, filePath, lineAnchor = null) {
       endLine: Number(res?.endLine) || (Number(lineAnchor) || null),
     };
     const htmlPreview = meta.language === "html" && !meta.truncated;
-    const rawMode = htmlPreview && Boolean(meta.startLine);
+    const rawMode = Boolean(lineAnchor && (htmlPreview || meta.kind === "markdown"));
     const initialVideoMode = meta.compressedPreview?.ready ? "compressed" : "raw";
     state.filePreview = {
       threadId: cleanThreadId,
@@ -6678,6 +6769,7 @@ function renderComposerControls() {
   }
   const promptInput = $("promptInput");
   promptInput.readOnly = state.isSubmitting;
+  $("composerImages").inert = state.isSubmitting;
   promptInput.setAttribute(
     "enterkeyhint",
     isMobileTouchComposer() ? "enter" : (activeEditingQueueItem() ? "done" : "send"),
@@ -7811,6 +7903,34 @@ async function loadOlderMessages() {
   vp.scrollTop = vp.scrollHeight - prevHeight;
 }
 
+async function exportMermaidImage(button) {
+  const svg = button.closest("[data-mermaid-block]").querySelector("[data-mermaid-stage] svg");
+  if (!svg) return;
+  const copy = button.dataset.mermaidExport === "copy";
+  button.disabled = true;
+  try {
+    if (copy) {
+      if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+        throw new Error(t("当前浏览器无法复制图片，请下载图片"));
+      }
+      // Start the clipboard write within the click gesture, before PNG encoding finishes.
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": renderMermaidPng(svg) })]);
+      showToastBanner(t("图片已复制"));
+    } else {
+      const blob = await renderMermaidPng(svg);
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = "mermaid.png";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
+    }
+  } catch (error) {
+    showToastBanner(t("图表导出失败"), { detail: formatActionError(error), error: true });
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function copyTextToClipboard(text) {
   const value = String(text || "");
   if (!value) return false;
@@ -7900,8 +8020,18 @@ async function handleSend({ overrideText = null, clearDraft = true, forceGoal = 
 
   const savedImages = useLiveAttachments ? [...state.images] : [];
   const savedFiles = useLiveAttachments && Array.isArray(state.attachedFiles) ? [...state.attachedFiles] : [];
-  const text = savedFiles.length ? composePromptWithAttachedFiles(rawText, savedFiles, formatPastedFileMarkdownLink) : rawText;
-  const cleanImages = savedImages.map((img, idx) => ({
+  const originals = savedImages.filter((img) => img.sendOriginal);
+  const originThreadId = state.activeThreadId;
+  const originCwd = state.newThreadCwd;
+  const originProvider = currentComposerProvider();
+  const originProfile = currentComposerProfileId();
+  const originTask = state.newThreadTaskDraft;
+  const uploadTargetChanged = () => originals.length && (
+    state.activeThreadId !== originThreadId || state.newThreadCwd !== originCwd ||
+    currentComposerProvider() !== originProvider || currentComposerProfileId() !== originProfile ||
+    state.newThreadTaskDraft !== originTask
+  );
+  const cleanImages = savedImages.filter((img) => !img.sendOriginal).map((img, idx) => ({
     name: img?.name || `image-${idx + 1}.jpg`,
     dataUrl: img?.dataUrl || "",
   })).filter((img) => Boolean(img.dataUrl));
@@ -7943,6 +8073,12 @@ async function handleSend({ overrideText = null, clearDraft = true, forceGoal = 
 
   let optimisticId = "";
   try {
+    const files = originals.length ? [...savedFiles, ...await uploadOriginalImages(originals)] : savedFiles;
+    const text = files.length ? composePromptWithAttachedFiles(rawText, files, formatPastedFileMarkdownLink) : rawText;
+    if (uploadTargetChanged()) {
+      setComposerStatus("error", t("会话已切换，原图未发送"), { autoClearMs: 4200 });
+      return;
+    }
     if (sub.action === "new") {
       const provider = currentComposerProvider();
       const profileId = currentComposerProfileId();
@@ -8131,10 +8267,13 @@ async function handleSend({ overrideText = null, clearDraft = true, forceGoal = 
       state.threads = state.threads.filter((thread) => thread.id !== optimisticId);
       renderThreadList();
     }
-    input.value = rawText;
-    state.images = savedImages;
-    state.attachedFiles = savedFiles;
-    renderComposerImages();
+    if (uploadTargetChanged()) return;
+    if (clearDraft || useLiveAttachments) {
+      input.value = rawText;
+      state.images = savedImages;
+      state.attachedFiles = savedFiles;
+      renderComposerImages();
+    }
     const errorMeta = error?.errorMeta || error?.data?.errorMeta || error?.data?.error?.errorMeta;
     if (errorMeta) {
       showInlineRepair(errorMeta, { text: rawText, images: savedImages, files: savedFiles, goalMode, automaticRetryUsed: repairRetry });
@@ -8277,8 +8416,8 @@ async function relayThreadWithProfile(altProfile, context = {}) {
   const rawText = String(context.text ?? $("promptInput")?.value ?? "");
   const savedImages = Array.isArray(context.images) ? context.images : [...state.images];
   const savedFiles = Array.isArray(context.files) ? context.files : (Array.isArray(state.attachedFiles) ? [...state.attachedFiles] : []);
-  const text = savedFiles.length ? composePromptWithAttachedFiles(rawText, savedFiles, formatPastedFileMarkdownLink) : rawText;
-  const cleanImages = savedImages.map((img, idx) => ({
+  const originals = savedImages.filter((img) => img.sendOriginal);
+  const cleanImages = savedImages.filter((img) => !img.sendOriginal).map((img, idx) => ({
     name: img?.name || `image-${idx + 1}.jpg`,
     dataUrl: img?.dataUrl || "",
   })).filter((img) => Boolean(img.dataUrl));
@@ -8292,7 +8431,7 @@ async function relayThreadWithProfile(altProfile, context = {}) {
   const cwd = context.cwd || state.activeThread?.cwd || state.newThreadCwd || "";
 
   setComposerConfigOpen(false);
-  if (!text.trim() && !cleanImages.length) {
+  if (!rawText.trim() && !savedFiles.length && !savedImages.length) {
     await openNewThreadModal({
       cwd,
       provider: altProfile.provider,
@@ -8307,6 +8446,8 @@ async function relayThreadWithProfile(altProfile, context = {}) {
   setComposerStatus("pending", `正在切到 ${altProfile.label || altProfile.id} 继续执行…`);
   renderComposerControls();
   try {
+    const files = originals.length ? [...savedFiles, ...await uploadOriginalImages(originals)] : savedFiles;
+    const text = files.length ? composePromptWithAttachedFiles(rawText, files, formatPastedFileMarkdownLink) : rawText;
     const created = await apiPost("api/thread/new", {
       provider: altProfile.provider,
       profileId: altProfile.id,
@@ -8655,9 +8796,12 @@ function renderInstanceManagerModal() {
       : "例如：Codex 备用号 / 工作号";
   }
   const listEl = $("instanceManagerList");
+  const refreshBtn = $("instRefreshQuotas");
+  if (refreshBtn) refreshBtn.disabled = state.quotaRefreshing;
   if (listEl) {
     listEl.innerHTML = renderInstanceManagerListHtml(state.profiles, {
       provider: cleanProvider,
+      refreshing: state.quotaRefreshing,
       probingKeys: state.probingProfileKeys,
       hostName: state.hostName,
       isRemoteRequest: state.isRemoteRequest,
@@ -9403,7 +9547,7 @@ function connectEvents() {
   }
   syncConnectionDots("connecting");
   if (isDemoMode()) {
-    import("./demo-fixtures.js?v=20261216f").then(({ createDemoEventSource }) => {
+    import("./demo-fixtures.js?v=20261218d").then(({ createDemoEventSource }) => {
       const demoEs = createDemoEventSource();
       bindEventSourceListeners(demoEs);
     });
@@ -9842,6 +9986,17 @@ function bindEventSourceListeners(es) {
   es.addEventListener("provider_event", (ev) => {
     const evt = JSON.parse(ev.data || "{}");
     if (!evt.threadId) return;
+
+    if (evt.mcpAutoStep) {
+      if (state.threads.some((thread) => thread.id === evt.threadId)) {
+        syncThreadSummaryIntoList({ id: evt.threadId, updatedAt: evt.updatedAt, preview: evt.preview });
+        scheduleThreadListLiveRender();
+      } else if (evt.firstStep !== false && !state.showArchived) {
+        void refreshThreads().catch(() => {});
+      }
+      if (evt.threadId === state.activeThreadId) scheduleActiveThreadReload(evt.threadId, 350);
+      return;
+    }
 
     if (evt.type === "codex_notification") {
       const { method, params } = evt;
@@ -11624,12 +11779,7 @@ async function openUsageModal() {
 function renderMcpBridgeModal({ preservePermissions = false } = {}) {
   const body = $("mcpBridgeModalBody");
   if (!body) return;
-  const mcp = preservePermissions && body.querySelector?.("#mcpAllowCommandsCheck")
-    ? { ...state.mcpConfig, ...collectMcpSelections(body),
-      enabled: body.querySelector("#mcpEnabledCheck").checked,
-      allowMemoryWrite: body.querySelector("#mcpWriteMemoryCheck").checked,
-      allowWorkspaceRead: body.querySelector("#mcpReadWorkspaceCheck").checked }
-    : state.mcpConfig;
+  const mcp = state.mcpConfig;
   const wb = state.webBridgeStatus;
   if (!mcp && !wb) {
     body.innerHTML = `<div class="empty-state">正在读取 MCP 与网页桥接配置…</div>`;
@@ -11642,9 +11792,7 @@ function renderMcpBridgeModal({ preservePermissions = false } = {}) {
     const statusText = s.open ? (s.loggedIn === false ? "需登录" : "标签页就绪") : "未打开";
     return `<span class="host-pill">${escapeHtml(label)} · ${escapeHtml(statusText)}</span>`;
   }).join("");
-  const mcpUrl = mcp?.remoteMcpUrl || mcp?.localMcpUrl || "";
-  const mcpSnippet = mcp?.snippets?.mcpJson || "";
-  const claudeCmd = mcp?.snippets?.claudeAdd || "";
+  const openGroups = new Set(Array.from(body.querySelectorAll?.(".mcp-permissions-card details[open]") || [], (el) => el.id));
   const extConnected = isWebBridgeExtensionConnected(wb);
   const transportLabel = extConnected && wb?.userscriptCount > 0
     ? "扩展 + 油猴在线"
@@ -11656,8 +11804,7 @@ function renderMcpBridgeModal({ preservePermissions = false } = {}) {
       : "当前窗口未检测到扩展");
   const feedback = state.webBridgePairFeedback;
 
-  body.innerHTML = `
-    <div style="display:grid;grid-template-columns:minmax(0,1fr);gap:12px;">
+  const bridge = `
       <section class="tunnel-card settings-bridge-card">
         <div class="settings-bridge-card-head">
           <strong class="tunnel-card-title">网页 AI 额度桥接（Gemini / AI Studio / ChatGPT）</strong>
@@ -11701,45 +11848,26 @@ function renderMcpBridgeModal({ preservePermissions = false } = {}) {
           </div>
         </details>
       </section>
-
+  `;
+  const currentBridge = body.querySelector?.(".mcp-permissions-card + .settings-bridge-card");
+  if (preservePermissions && currentBridge) {
+    currentBridge.outerHTML = bridge;
+    return;
+  }
+  const selectedPanel = body.querySelector?.('[data-mcp-panel][aria-pressed="true"]')?.dataset.mcpPanel;
+  body.innerHTML = `
+    <div style="display:grid;grid-template-columns:minmax(0,1fr);gap:12px;">
       <section class="tunnel-card settings-bridge-card mcp-permissions-card">
-        <div class="settings-bridge-card-head">
-          <strong class="tunnel-card-title">RemoDeck MCP（记忆 · 项目 · Skill · 命令权限）</strong>
-          <span class="host-pill">${mcp?.enabled !== false ? "已启用" : "已禁用"}</span>
-        </div>
-        <div style="display:grid;gap:6px;font-size:12px;">
-          <label style="display:flex;align-items:center;gap:6px;">
-            <input type="checkbox" id="mcpEnabledCheck" ${mcp?.enabled !== false ? "checked" : ""} />
-            <span>启用 HTTP /mcp 接口</span>
-          </label>
-          <label style="display:flex;align-items:center;gap:6px;">
-            <input type="checkbox" id="mcpWriteMemoryCheck" ${mcp?.allowMemoryWrite !== false ? "checked" : ""} />
-            <span>允许通过 MCP 写入记忆与任务日志（自动动态秘钥脱敏）</span>
-          </label>
-          <label style="display:flex;align-items:center;gap:6px;">
-            <input type="checkbox" id="mcpReadWorkspaceCheck" ${mcp?.allowWorkspaceRead ? "checked" : ""} />
-            <span>允许读取勾选项目的文件</span>
-          </label>
-          ${renderMcpPermissions(mcp || {})}
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn-primary btn-xs" data-mb-action="save-mcp">保存 MCP 设置</button>
-            <button type="button" class="btn-secondary btn-xs" data-mb-action="rotate-mcp-token">重置 MCP Token</button>
-          </div>
-        </div>
-        <div style="font-size:12px;display:grid;gap:6px;">
-          <div>本地入口：<code>${escapeHtml(mcp?.localMcpUrl || "")}</code></div>
-          ${mcp?.remoteMcpUrl ? `<div>Gemini 接入地址：<code>${escapeHtml(mcp.remoteMcpUrl)}</code></div>` : ""}
-          <div>保存后，将接入地址填入 Gemini「关联应用 → 连接到 MCP 服务器」，完成浏览器配对并确认所选权限。已有连接会跟随本机保存的权限设置；若 Gemini 未显示新工具，请刷新关联应用；重置 MCP Token 可撤销全部连接。</div>
-          <div>Bearer Token：<code>${escapeHtml(mcp?.token || mcp?.maskedToken || "仅限本机控制台查看")}</code>
-            <button type="button" class="btn-secondary btn-xs" data-mb-action="copy-mcp-token">复制</button>
-            <button type="button" class="btn-secondary btn-xs" data-mb-action="copy-mcp-url">复制地址</button>
-          </div>
-          ${claudeCmd ? `<div>Claude / CLI 一键接入：<button type="button" class="btn-secondary btn-xs" data-mb-action="copy-claude-cmd">复制命令</button></div>` : ""}
-          ${mcpSnippet ? `<details><summary>mcpServers JSON 配置示例（${escapeHtml(mcpUrl)}）</summary><pre style="white-space:pre-wrap;font-size:11px;">${escapeHtml(mcpSnippet)}</pre><button type="button" class="btn-secondary btn-xs" data-mb-action="copy-mcp-json">复制 JSON</button></details>` : ""}
-        </div>
+        ${mcp ? renderMcpPermissions(mcp, { remote: state.isRemoteRequest, openGroups })
+          : '<div class="empty-state">无法读取 MCP 设置，请重新打开设置重试。</div>'}
       </section>
+      ${bridge}
     </div>
   `;
+  if (body.querySelector?.(".mcp-scopes")) {
+    if (selectedPanel === "skills") handleMcpPicker(body, body.querySelector('[data-mcp-panel="skills"]'));
+    updateMcpDraft(body, state.mcpConfig);
+  }
 }
 
 async function refreshMcpBridgeModal() {
@@ -11747,7 +11875,7 @@ async function refreshMcpBridgeModal() {
     window.postMessage({ source: "remodeck-console", type: "REMODECK_BRIDGE_PING" }, window.location.origin);
   } catch {}
   const [mcpRes, wbRes] = await Promise.all([
-    apiGet("api/mcp/config?reveal=1").catch(() => null),
+    apiGet("api/mcp/config").catch(() => null),
     apiGet("api/web-bridge/status?reveal=1").catch(() => null),
   ]);
   if (mcpRes) state.mcpConfig = mcpRes;
@@ -11892,6 +12020,7 @@ function renderSkillSyncStatus(status) {
     "remodeck-computer-use": "通用桌面操作 (remodeck-computer-use)",
     "remodeck-usage": "使用习惯分析 (remodeck-usage)",
     "remodeck-model-dispatch": "模型调度与额度查询 (remodeck-model-dispatch)",
+    "remodeck-visual-stage": "统一视觉展台 (remodeck-visual-stage)",
   };
   const groupsHtml = skillsList.map((skill) => {
     const targets = Array.isArray(skill?.targets) ? skill.targets : [];
@@ -14738,6 +14867,13 @@ function bindEvents() {
       syncProfileSelectors();
       return;
     }
+    if (e.target.closest("[data-claude-reset-hint]")) return;
+    const resetBtn = e.target.closest("[data-reset-codex-quota]");
+    if (resetBtn) {
+      e.stopPropagation();
+      void resetCodexQuota(resetBtn.dataset.resetCodexQuota);
+      return;
+    }
     if (e.target.closest("[data-telemetry-refresh]")) {
       e.stopPropagation();
       void Promise.allSettled([refreshTelemetry(), refreshQuotasManual()]);
@@ -16154,6 +16290,7 @@ function bindEvents() {
     openInstanceManagerModal($("newProviderSelect")?.value || defaultProviderValue());
   });
 
+  $("instRefreshQuotas")?.addEventListener("click", () => void refreshQuotasManual());
   $("instProviderTabs")?.addEventListener("click", (e) => {
     const tab = e.target.closest("[data-inst-provider]");
     if (!tab) return;
@@ -16390,6 +16527,11 @@ function bindEvents() {
   $("newProfilePills")?.addEventListener("click", (e) => handleProfilePillClick(e, { isNewModal: true }));
   $("instanceManagerModal")?.addEventListener("click", (e) => {
     if (e.target === $("instanceManagerModal")) return;
+    const resetBtn = e.target.closest("[data-reset-codex-quota]");
+    if (resetBtn) {
+      void resetCodexQuota(resetBtn.dataset.resetCodexQuota);
+      return;
+    }
     const insideMenu = e.target.closest(".account-more-menu");
     if (insideMenu && e.target.closest("button")) {
       const details = insideMenu.closest("details.account-more");
@@ -16718,6 +16860,11 @@ function bindEvents() {
     if (nonImageFiles.length > 0) void uploadAndInsertComposerFiles(nonImageFiles);
   });
 
+  $("composerImages").addEventListener("change", (e) => {
+    const checkbox = e.target.closest("[data-send-original]");
+    if (!checkbox) return;
+    state.images[Number(checkbox.dataset.sendOriginal)].sendOriginal = checkbox.checked;
+  });
   $("composerImages").addEventListener("click", (e) => {
     const removeImgBtn = e.target.closest("[data-remove-img]");
     if (removeImgBtn) {
@@ -16788,6 +16935,7 @@ function bindEvents() {
       void handleVisualVideoError(video);
     }
   }, true);
+  bindVisualMediaExclusivity(document);
 
   $("messagesViewport")?.addEventListener("error", (e) => {
     const img = e.target;
@@ -16806,6 +16954,9 @@ function bindEvents() {
     if (mediaBtn) {
       const card = mediaBtn.closest(".acv-media-card");
       if (mediaBtn.dataset.acvOpenFile) {
+        if (card?.dataset?.acvMediaKind === "video" || card?.dataset?.acvMediaKind === "audio") {
+          pauseOtherVisualMedia();
+        }
         void openFilePreviewModal(card.dataset.acvThreadId, card.dataset.acvFilePath);
       } else {
         void compressVisualVideo(card);
@@ -16817,16 +16968,17 @@ function bindEvents() {
       const block = previewBtn.closest(".md-code-block");
       const source = block.querySelector("pre");
       const frame = block.querySelector(".html-preview-frame");
-      if (frame) frame.remove();
-      else source.after(createHtmlPreviewFrame(source.textContent));
-      source.hidden = !frame;
-      previewBtn.setAttribute("aria-pressed", String(!frame));
-      previewBtn.textContent = frame ? t("预览") : t("源码");
+      frame.hidden = !frame.hidden;
+      source.hidden = !frame.hidden;
+      previewBtn.setAttribute("aria-pressed", String(!frame.hidden));
+      previewBtn.textContent = frame.hidden ? t("预览") : t("源码");
       return;
     }
     const fileTrigger = e.target.closest("[data-local-file-path]");
     if (fileTrigger) {
       const targetThreadId = (fileTrigger.closest?.("#filePreviewModal") ? state.filePreview?.threadId : "")
+        || fileTrigger.dataset.localFileThreadId
+        || fileTrigger.closest?.("[data-visual-thread-id]")?.dataset?.visualThreadId
         || state.activeThread?.id
         || state.activeThreadId
         || "";
@@ -17140,6 +17292,7 @@ function bindEvents() {
     imgModal.addEventListener("close", () => {
       resetPreviewZoom();
       imgModal.classList.remove("is-svg-preview");
+      delete imgModal.dataset.mermaidTheme;
       if (zoomBtn) zoomBtn.hidden = true;
       if (zoomOutBtn) zoomOutBtn.hidden = true;
       if (zoomInBtn) zoomInBtn.hidden = true;
@@ -17382,7 +17535,7 @@ function bindEvents() {
       copyBtn.classList.add("is-copied");
       clearTimeout(copyBtn._copyTimer);
       copyBtn._copyTimer = setTimeout(() => {
-        copyLabel.textContent = "复制";
+        copyLabel.textContent = block?.hasAttribute("data-mermaid-block") ? t("复制源码") : "复制";
         copyBtn.classList.remove("is-copied");
       }, 1500);
     } else if (messageCopyBtn) {
@@ -17391,11 +17544,58 @@ function bindEvents() {
     return true;
   };
 
+  document.addEventListener("change", (event) => {
+    if (event.target.matches?.("[data-mermaid-theme-select]")) {
+      scheduleMermaidHydration(event.target.closest("[data-mermaid-block]"));
+    }
+  });
+
+  const handleVisualCardInThreadClick = (e) => {
+    const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
+    if (!targetEl) return false;
+    const expandBtn = targetEl.closest('[data-sprite-action="open-visual-spec"]');
+    if (expandBtn && expandBtn.id !== "visualStageOpenInButlerBtn") {
+      const opened = openVisualStageModal(
+        expandBtn.dataset.visualRaw || "",
+        expandBtn.dataset.visualThreadId || state.activeThread?.id || state.activeThreadId || "",
+      );
+      if (opened) return true;
+    }
+    const sayBtn = targetEl.closest(".acv-card [data-sprite-say]");
+    if (sayBtn) {
+      const panelTarget = String(sayBtn.dataset.acvPanelTarget || "").toLowerCase();
+      const promptText = String(sayBtn.dataset.spriteSay || "").trim();
+      if (state.activeThreadId && promptText && panelTarget !== "butler" && panelTarget !== "sprite" && !e.altKey) {
+        const owner = sayBtn.closest("[data-visual-thread-id]")?.dataset.visualThreadId;
+        if (owner && owner !== state.activeThreadId) {
+          showToastBanner("请回到原会话再追问", { error: true });
+          return true;
+        }
+        const vsModal = $("visualStageModal");
+        if (vsModal?.open) vsModal.close();
+        void handleSend({ overrideText: promptText, clearDraft: false });
+        return true;
+      }
+      if (handleSpriteDelegatedClick(e)) return true;
+    }
+    const navBtn = targetEl.closest(".acv-card [data-board-open-thread], .acv-card [data-sprite-focus-topic]");
+    if (navBtn) {
+      const vsModal = $("visualStageModal");
+      if (vsModal?.open) vsModal.close();
+      if (handleSpriteDelegatedClick(e)) return true;
+    }
+    return false;
+  };
+
   const handleMermaidInteraction = (e) => {
     const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
     if (!targetEl) return false;
-    const visualBtn = targetEl.closest('[data-sprite-action="open-visual-spec"], .acv-card [data-sprite-say], .acv-card [data-board-open-thread], .acv-card [data-sprite-focus-topic]');
-    if (visualBtn && handleSpriteDelegatedClick(e)) {
+    if (handleVisualCardInThreadClick(e)) {
+      return true;
+    }
+    const exportBtn = targetEl.closest("[data-mermaid-export]");
+    if (exportBtn) {
+      void exportMermaidImage(exportBtn);
       return true;
     }
     const toggleBtn = targetEl.closest("[data-mermaid-toggle]");
@@ -17422,12 +17622,12 @@ function bindEvents() {
       const caption = block.querySelector(".md-mermaid-lang")?.textContent?.trim() || "Mermaid 图表";
       const svgEl = block.querySelector("[data-mermaid-stage] svg");
       if (svgEl) {
-        openMermaidPreviewModal(svgEl.outerHTML, caption);
+        openMermaidPreviewModal(svgEl, caption);
       } else {
         void hydrateMermaidBlocks(block)
           .then(() => {
             const nextSvg = block.querySelector("[data-mermaid-stage] svg");
-            if (nextSvg) openMermaidPreviewModal(nextSvg.outerHTML, caption);
+            if (nextSvg) openMermaidPreviewModal(nextSvg, caption);
             else showToastBanner("暂无可放大的图表", { detail: "请稍候待图表渲染完成后再试" });
           })
           .catch(() => {
@@ -17442,7 +17642,7 @@ function bindEvents() {
       if (selected) return false;
       const block = stageSvg.closest("[data-mermaid-block]");
       const caption = block?.querySelector(".md-mermaid-lang")?.textContent?.trim() || "Mermaid 图表";
-      openMermaidPreviewModal(stageSvg.outerHTML, caption);
+      openMermaidPreviewModal(stageSvg, caption);
       return true;
     }
     return false;
@@ -17454,7 +17654,7 @@ function bindEvents() {
     if (!svgEl || $("imagePreviewModal")?.open) return;
     const block = svgEl.closest("[data-mermaid-block]");
     const caption = block?.querySelector(".md-mermaid-lang")?.textContent?.trim() || "Mermaid 图表";
-    openMermaidPreviewModal(svgEl.outerHTML, caption);
+    openMermaidPreviewModal(svgEl, caption);
   };
 
   $("messagesViewport")?.addEventListener("dblclick", handleMermaidDblClick);
@@ -17481,6 +17681,19 @@ function bindEvents() {
     await handleCopyButtonClick(e);
   });
   $("filePreviewBody")?.addEventListener("dblclick", handleMermaidDblClick);
+  $("visualStageModal")?.addEventListener("close", () => {
+    const vsModal = $("visualStageModal");
+    if (vsModal) pauseOtherVisualMedia(null, vsModal);
+    $("visualStageModalBody")?.replaceChildren();
+  });
+  $("visualStageModalBody")?.addEventListener("click", (e) => {
+    handleVisualCardInThreadClick(e);
+  });
+  $("visualStageOpenInButlerBtn")?.addEventListener("click", (e) => {
+    const vsModal = $("visualStageModal");
+    if (vsModal?.open) vsModal.close();
+    handleSpriteDelegatedClick(e);
+  });
   $("loadOlderBtn").addEventListener("click", async () => {
     try {
       await loadOlderMessages();
@@ -18259,10 +18472,9 @@ function bindEvents() {
   });
   $("settingsModal")?.addEventListener("input", (event) => {
     const kind = event.target?.dataset?.mcpFilter;
-    if (["projects", "skills"].includes(kind)) filterMcpSelections($("mcpBridgeModalBody"), kind, event.target.value);
-  });
-  $("settingsModal")?.addEventListener("change", (event) => {
-    if (event.target?.matches?.("[data-mcp-projects], [data-mcp-skills]")) updateMcpSelectionCounts($("mcpBridgeModalBody"));
+    const root = $("mcpBridgeModalBody");
+    if (["projects", "skills"].includes(kind)) filterMcpSelections(root, kind, event.target.value);
+    else if (event.target.closest(".mcp-permissions-card")) updateMcpDraft(root, state.mcpConfig);
   });
   $("settingsModal")?.addEventListener("click", async (e) => {
     if (e.target === $("settingsModal")) {
@@ -18295,10 +18507,24 @@ function bindEvents() {
       }
       return;
     }
+    const root = $("mcpBridgeModalBody");
+    const picker = e.target?.closest?.("[data-mcp-panel], [data-mcp-selected], [data-mcp-remove]");
+    if (picker) {
+      handleMcpPicker(root, picker);
+      if (picker.hasAttribute("data-mcp-remove")) updateMcpDraft(root, state.mcpConfig);
+      return;
+    }
     const actBtn = e.target?.closest?.("[data-mb-action]");
     if (!actBtn) return;
     const act = actBtn.getAttribute("data-mb-action");
-    if (applyMcpSelectionAction($("mcpBridgeModalBody"), act)) return;
+    if (applyMcpSelectionAction(root, act)) {
+      updateMcpDraft(root, state.mcpConfig);
+      return;
+    }
+    if (act === "undo-mcp") {
+      renderMcpBridgeModal();
+      return;
+    }
     try {
       if (act === "install-userscript") {
         const u = state.webBridgeStatus?.userscriptUrl || "";
@@ -18335,29 +18561,45 @@ function bindEvents() {
         await apiPost("api/web-bridge/rotate-token", {});
         await refreshMcpBridgeModal();
         showToastBanner("已重置网页桥接密钥");
-      } else if (act === "copy-mcp-token") {
-        const ok = await copyTextToClipboard(state.mcpConfig?.token || "");
-        showToastBanner(ok ? "已复制 MCP Bearer Token" : "当前环境不可查看完整 Token", { error: !ok });
-      } else if (act === "copy-mcp-url") {
-        const urlVal = state.mcpConfig?.remoteMcpUrl || state.mcpConfig?.localMcpUrl || "";
+      } else if (act === "copy-mcp-token" || act === "copy-mcp-json" || act === "copy-claude-cmd") {
+        const [selectValue, message] = {
+          "copy-mcp-token": [(config) => config.token, "已复制 MCP Bearer Token"],
+          "copy-mcp-json": [(config) => config.snippets?.mcpJson, "已复制 mcpServers JSON"],
+          "copy-claude-cmd": [(config) => config.snippets?.claudeAdd, "已复制 CLI 接入命令"],
+        }[act];
+        const readText = async () => {
+          const config = await apiGet("api/mcp/config?reveal=1");
+          if (!config.token) throw new Error("当前环境不可查看完整 Token");
+          const value = selectValue(config);
+          if (!value) throw new Error("复制失败");
+          return value;
+        };
+        if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+          const blob = readText().then((value) => new Blob([value], { type: "text/plain" }));
+          await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+        } else if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(await readText());
+        } else {
+          showToastBanner("复制失败", { error: true });
+          return;
+        }
+        showToastBanner(message);
+      } else if (act === "copy-mcp-url" || act === "copy-mcp-local-url") {
+        const urlVal = act === "copy-mcp-url" ? state.mcpConfig?.remoteMcpUrl : state.mcpConfig?.localMcpUrl;
         const ok = await copyTextToClipboard(urlVal);
         showToastBanner(ok ? "已复制 MCP 地址" : "暂无可复制地址", { error: !ok });
-      } else if (act === "copy-claude-cmd") {
-        const ok = await copyTextToClipboard(state.mcpConfig?.snippets?.claudeAdd || "");
-        showToastBanner(ok ? "已复制 CLI 接入命令" : "复制失败", { error: !ok });
-      } else if (act === "copy-mcp-json") {
-        const ok = await copyTextToClipboard(state.mcpConfig?.snippets?.mcpJson || "");
-        showToastBanner(ok ? "已复制 mcpServers JSON" : "复制失败", { error: !ok });
       } else if (act === "rotate-mcp-token") {
-        await apiPost("api/mcp/config", { rotateToken: true, reveal: true });
-        await refreshMcpBridgeModal();
+        if (!window.confirm("重置 MCP Token 将撤销所有现有 MCP 连接，包括 OAuth 授权。确定重置吗？")) return;
+        const { maskedToken } = await apiPost("api/mcp/config", { rotateToken: true });
+        state.mcpConfig = { ...state.mcpConfig, maskedToken };
+        root.querySelector("[data-mcp-mask]").textContent = "Bearer " + maskedToken;
         showToastBanner("已重置 MCP Token");
       } else if (act === "save-mcp") {
         const enabled = Boolean($("mcpEnabledCheck")?.checked);
         const allowMemoryWrite = Boolean($("mcpWriteMemoryCheck")?.checked);
         const allowWorkspaceRead = Boolean($("mcpReadWorkspaceCheck")?.checked);
         const permissions = collectMcpSelections($("mcpBridgeModalBody"));
-        await apiPost("api/mcp/config", { enabled, allowMemoryWrite, allowWorkspaceRead, ...permissions, reveal: true });
+        await apiPost("api/mcp/config", { enabled, allowMemoryWrite, allowWorkspaceRead, ...permissions });
         await refreshMcpBridgeModal();
         showToastBanner("MCP 配置已保存");
       }
@@ -19379,7 +19621,7 @@ function addComposerImageFile(file) {
     if (!budget.ok) {
       throw new Error(budget.message || "图片数量或总大小超出限制");
     }
-    state.images.push(compressedItem);
+    state.images.push({ ...compressedItem, sourceFile: file });
     const input = $("promptInput");
     const cleanedText = stripAttachedImagePaths(input.value, [file]);
     if (cleanedText !== input.value) {
@@ -19441,6 +19683,52 @@ function insertTextIntoPrompt(insertText, { padSpaces = true } = {}) {
   autoResizePromptInput();
 }
 
+async function uploadComposerFiles(list, originThreadId) {
+  const payloadFiles = [];
+  for (const file of list) {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    payloadFiles.push({
+      name: file.name || "pasted-file",
+      type: file.type || "application/octet-stream",
+      dataBase64: uint8ArrayToBase64(buf),
+    });
+  }
+  const res = await apiPost(
+    "api/thread/upload",
+    {
+      threadId: originThreadId,
+      files: payloadFiles,
+    },
+    { timeoutMs: 60_000 },
+  );
+  const saved = Array.isArray(res?.files) ? res.files : [];
+  const validSaved = saved.filter((item) => {
+    const filePath = String(item?.path || "").trim();
+    return Boolean(filePath && formatPastedFileMarkdownLink(filePath, { trustedLocalPath: true }));
+  });
+  return { saved, validSaved };
+}
+
+async function uploadOriginalImages(images) {
+  const threadId = state.activeThreadId;
+  const cwd = state.newThreadCwd;
+  const files = [];
+  setComposerStatus("pending", t("正在上传原图…"));
+  // 每张原图单独上传，避免多张图片的 Base64 请求超出中继上限。
+  for (const { sourceFile } of images) {
+    if (sourceFile.size > MAX_UPLOAD_SINGLE_BYTES) {
+      throw new Error(`文件 ${sourceFile.name} 超过 ${formatByteSize(MAX_UPLOAD_SINGLE_BYTES)} 上限`);
+    }
+    const { validSaved } = await uploadComposerFiles([sourceFile], threadId);
+    if (!validSaved.length) throw new Error(t("未获取到原图路径"));
+    if (threadId !== state.activeThreadId || cwd !== state.newThreadCwd) {
+      throw new Error(t("会话已切换，原图未发送"));
+    }
+    files.push(validSaved[0]);
+  }
+  return files;
+}
+
 async function uploadAndInsertComposerFiles(files = []) {
   const list = Array.isArray(files) ? files.filter(Boolean) : [];
   if (!list.length) return;
@@ -19485,28 +19773,7 @@ async function uploadAndInsertComposerFiles(files = []) {
   );
 
   try {
-    const payloadFiles = [];
-    for (const file of list) {
-      const buf = new Uint8Array(await file.arrayBuffer());
-      payloadFiles.push({
-        name: file.name || "pasted-file",
-        type: file.type || "application/octet-stream",
-        dataBase64: uint8ArrayToBase64(buf),
-      });
-    }
-    const res = await apiPost(
-      "api/thread/upload",
-      {
-        threadId: originThreadId,
-        files: payloadFiles,
-      },
-      { timeoutMs: 60_000 },
-    );
-    const saved = Array.isArray(res?.files) ? res.files : [];
-    const validSaved = saved.filter((item) => {
-      const filePath = String(item?.path || "").trim();
-      return Boolean(filePath && formatPastedFileMarkdownLink(filePath, { trustedLocalPath: true }));
-    });
+    const { saved, validSaved } = await uploadComposerFiles(list, originThreadId);
     if (originThreadId && state.activeThreadId !== originThreadId) {
       clearComposerStatus();
       showToastBanner("原会话已切换，未附加到当前输入框", {
@@ -19830,8 +20097,9 @@ async function init() {
         }).catch(() => {});
       }
       const nowSec = Math.floor(Date.now() / 1000);
-      if (hasElapsedQuotaReset(state.profiles, nowSec) || (Date.now() - lastAutoQuotaRefreshAt) > 120_000) {
-        void refreshQuotasSilent({ refresh: true });
+      const codexProfileId = expiredCodexCreditProfile(state.profiles, nowSec);
+      if (codexProfileId || hasElapsedQuotaReset(state.profiles, nowSec) || (Date.now() - lastAutoQuotaRefreshAt) > 120_000) {
+        void refreshQuotasSilent({ refresh: true, codexProfileId });
       }
       if (!state.sseConnected || !state.eventSource || state.eventSource.readyState === EventSource.CLOSED) {
         connectEvents();
@@ -20027,9 +20295,11 @@ async function init() {
     renderAgentTelemetryBar();
     if (state.telemetryExpanded) void refreshExecutionStats();
     quotaAutoRefreshTick += 1;
-    const elapsed = hasElapsedQuotaReset(state.profiles, Math.floor(Date.now() / 1000));
-    if ((elapsed && (Date.now() - lastAutoQuotaRefreshAt) >= 60_000) || quotaAutoRefreshTick % 5 === 0) {
-      void refreshQuotasSilent({ refresh: elapsed });
+    const nowSec = Math.floor(Date.now() / 1000);
+    const elapsed = hasElapsedQuotaReset(state.profiles, nowSec);
+    const codexProfileId = expiredCodexCreditProfile(state.profiles, nowSec);
+    if (((elapsed || codexProfileId) && (Date.now() - lastAutoQuotaRefreshAt) >= 60_000) || quotaAutoRefreshTick % 5 === 0) {
+      void refreshQuotasSilent({ refresh: elapsed, codexProfileId });
     }
   }, 60_000);
 }

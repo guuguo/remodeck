@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="ac-ui-version" content="20261216f" />
+  <meta name="ac-ui-version" content="20261218d" />
   <meta name="color-scheme" content="dark light" />
   <meta name="theme-color" content="#080b10" />
   <title>RemoDeck · 多智能体远程控制台</title>
@@ -27,13 +27,13 @@
       } catch {}
     })();
   </script>
-  <link rel="stylesheet" href="./app.css?v=20261216f" />
-  <link rel="stylesheet" href="./project-workspace.css?v=20261216f" />
-  <link rel="stylesheet" href="./tycoon-assistant.css?v=20261216f" />
-  <link rel="stylesheet" href="./sprite-assistant.css?v=20261216f" />
-  <link rel="stylesheet" href="./vendor/xterm.css?v=20261216f" />
-  <link rel="stylesheet" href="./terminal-drawer.css?v=20261216f" />
-  <link rel="stylesheet" href="./iq-bench.css?v=20261216f" />
+  <link rel="stylesheet" href="./app.css?v=20261218d" />
+  <link rel="stylesheet" href="./project-workspace.css?v=20261218d" />
+  <link rel="stylesheet" href="./tycoon-assistant.css?v=20261218d" />
+  <link rel="stylesheet" href="./sprite-assistant.css?v=20261218d" />
+  <link rel="stylesheet" href="./vendor/xterm.css?v=20261218d" />
+  <link rel="stylesheet" href="./terminal-drawer.css?v=20261218d" />
+  <link rel="stylesheet" href="./iq-bench.css?v=20261218d" />
 </head>
 <body>
   <div id="appShell" class="app-shell">
@@ -746,6 +746,22 @@
     </div>
   </dialog>
 
+  <dialog id="visualStageModal" class="modal-dialog file-preview-modal visual-stage-modal" aria-label="视觉展台放大预览">
+    <div class="file-preview-card visual-stage-modal-card">
+      <div class="file-preview-head">
+        <div class="file-preview-title-wrap">
+          <div id="visualStageModalTitle" class="file-preview-name">视觉展台</div>
+          <div id="visualStageModalSub" class="file-preview-path"></div>
+        </div>
+        <div class="file-preview-actions">
+          <button type="button" id="visualStageOpenInButlerBtn" class="btn-secondary btn-xs" title="固定到总管右侧展台抽屉">移入总管展台</button>
+          <button type="button" class="icon-btn" data-close-modal="visualStageModal" aria-label="关闭"><span class="btn-icon-glyph" data-icon="close" data-icon-size="14" aria-hidden="true"></span></button>
+        </div>
+      </div>
+      <div id="visualStageModalBody" class="file-preview-body visual-stage-modal-body"></div>
+    </div>
+  </dialog>
+
   <dialog id="updateModal" class="modal-dialog" aria-label="版本与自动更新">
     <div class="modal-card update-modal-card">
       <div class="modal-head">
@@ -1010,6 +1026,7 @@
     <div class="modal-card instance-manager-modal-card">
       <div class="modal-head">
         <h3>智能体与账号</h3>
+        <button type="button" id="instRefreshQuotas" class="btn-secondary btn-xs">刷新额度</button>
         <button type="button" id="closeInstanceManagerBtn" class="icon-btn" data-close-modal="instanceManagerModal" aria-label="关闭"><span class="btn-icon-glyph" data-icon="close" data-icon-size="14" aria-hidden="true"></span></button>
       </div>
       <div class="modal-body instance-manager-modal-body">
@@ -1407,9 +1424,9 @@
     </div>
   </dialog>
 
-  <script src="./vendor/xterm.js?v=20261216f"></script>
-  <script src="./vendor/xterm-addon-fit.js?v=20261216f"></script>
-  <script type="module" src="./i18n.js?v=20261216f"></script>
-  <script type="module" src="./app.js?v=20261216f"></script>
+  <script src="./vendor/xterm.js?v=20261218d"></script>
+  <script src="./vendor/xterm-addon-fit.js?v=20261218d"></script>
+  <script type="module" src="./i18n.js?v=20261218d"></script>
+  <script type="module" src="./app.js?v=20261218d"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
-import { escapeHtml } from "./markdown.js?v=20261216f";
-import { iconSvg } from "./icons.js?v=20261216f";
+import { escapeHtml } from "./markdown.js?v=20261218d";
+import { iconSvg } from "./icons.js?v=20261218d";
 
 function toTimestampMs(value) {
   if (!value) return 0;

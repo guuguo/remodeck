@@ -81,6 +81,7 @@ export function stripClaudeInvisibleNoise(value = "") {
 
 export function stripPromptNoise(value) {
   let text = extractUserRequestTag(String(value || ""));
+  text = text.replace(/\n+\s*---\s*\n+\[(?:共享记忆|任务\s|视觉展台)\][\s\S]*$/, "");
   text = stripCodexPromptWrappers(text);
   text = text
     .replace(/<\/?USER_REQUEST>/gi, " ")
@@ -101,6 +102,14 @@ export function stripPromptNoise(value) {
     .replace(/<external_codex_apps_[^>]*>[\s\S]*?<\/external_codex_apps_[^>]*>/gi, " ")
     .replace(/<codex_apps_[^>]*>[\s\S]*?<\/codex_apps_[^>]*>/gi, " ")
     .replace(/^# AGENTS\.md instructions[\s\S]*$/m, " ")
+    .replace(/```(?:ac-view|remodeck-view|visual-card)\b\s*([\s\S]*?)```/gi, (_, rawJson) => {
+      try {
+        const parsed = JSON.parse(String(rawJson || "").trim());
+        return parsed?.title ? ` [展台：${parsed.title}] ` : " ";
+      } catch {
+        return " ";
+      }
+    })
     .replace(/\[Request interrupted by user[^\]]*\]/gi, " ")
     .replace(/!\[([^\]\n]*)\]\(\s*(?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))*)\s*\)/g, (_, alt) => (alt ? String(alt).trim() : "[图片]"))
     .replace(/!\[([^\]\n]*)\]\(\s*(?:<[^>\n]*|(?:\/|[A-Za-z]:\\|https?:|file:)[^)\n]*)$/, (_, alt) => (alt ? String(alt).trim() : "[图片]"))

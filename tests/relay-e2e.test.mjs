@@ -9,6 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { WebSocket } from "ws";
+import { formatPastedFileMarkdownLink } from "../public/markdown.js";
 import { createRelayServer, extractRequestPublicIp } from "../relay/relay-server.mjs";
 import { RemoteBridge, relayAuthPath } from "../src/remote-bridge.mjs";
 import { createAgentControlServer } from "../src/server.mjs";
@@ -297,6 +298,20 @@ test("Relay + RemoteBridge streams multi-MB image payloads without heartbeat dro
     }),
   });
 
+  // Upload a separate original via the same relay. Only its path belongs in the prompt.
+  const original = Buffer.alloc(3 * 1024 * 1024, 0x8a);
+  const uploadRes = await fetch(`${relay.url}/i/${instanceId}/api/thread/upload`, {
+    method: "POST",
+    headers: { Cookie: cookieHeader, "Content-Type": "application/json" },
+    body: JSON.stringify({ files: [{ name: "frame.png", type: "image/png", dataBase64: original.toString("base64") }] }),
+  });
+  assert.equal(uploadRes.status, 200);
+  const [saved] = (await uploadRes.json()).files;
+  assert.ok(saved.path.startsWith(resolve(dataDir, "uploads")));
+  assert.deepEqual(await readFile(saved.path), original);
+  const originalLink = formatPastedFileMarkdownLink(saved.path, { trustedLocalPath: true });
+  assert.ok(originalLink);
+
   // 2. Send a >1.2MB image turn to mock Claude over Relay -> tests chunked upload + mock JSONL write.
   const createRes = await fetch(`${relay.url}/i/${instanceId}/api/thread/new`, {
     method: "POST",
@@ -304,7 +319,7 @@ test("Relay + RemoteBridge streams multi-MB image payloads without heartbeat dro
     body: JSON.stringify({
       provider: "claude",
       profileId: "default",
-      text: "图片压测请求",
+      text: `图片压测请求\n\n${originalLink}`,
       images: [{ name: "huge.jpg", dataUrl: largeDataUrl }],
     }),
   });
@@ -326,6 +341,7 @@ test("Relay + RemoteBridge streams multi-MB image payloads without heartbeat dro
       ? json
       : null;
   });
+  assert.ok(completedThread.thread.turns[0].items[0].content.some((b) => b.type === "text" && b.text.includes(originalLink)));
   assert.ok(completedThread.thread.turns[0].items[0].content.some((b) => b.type === "image" && b.url === largeDataUrl));
 
   // Verify multiple Relay heartbeat intervals (~360ms) pass with zero disconnects.

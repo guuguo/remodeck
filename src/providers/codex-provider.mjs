@@ -99,6 +99,17 @@ function toTimestampSeconds(value, fallback = 0) {
   return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : fallback;
 }
 
+function nextResetCreditExpiry(summary, count, nowSec) {
+  if (!count || !Array.isArray(summary?.credits)) return undefined;
+  const available = summary.credits.filter((credit) => credit?.status === "available");
+  const expiries = available.map((credit) => toTimestampSeconds(credit.expiresAt ?? credit.expires_at))
+    .filter((expiry) => expiry > nowSec);
+  if (expiries.length) return Math.min(...expiries);
+  // Missing or capped details do not establish that all credits never expire.
+  if (available.length === count && available.every((credit) => credit.expiresAt === null || credit.expires_at === null)) return null;
+  return undefined;
+}
+
 function buildCodexInputItems(text, images = []) {
   const items = [];
   for (const image of images || []) {
@@ -414,7 +425,7 @@ export class CodexProvider {
 
   async refreshProfiles() {
     const discovered = await discoverCodexProfiles({ env: this.#env, dataDir: this.#dataDir });
-    this.#profiles = await Promise.all(discovered.map(async (profile) => {
+    const next = await Promise.all(discovered.map(async (profile) => {
       const detection = this.#detectAuth(profile);
       const hasEnvApiKey = detection.localDetectionState === "api_env";
       const [rawAccount, endpoint] = await Promise.all([
@@ -459,6 +470,15 @@ export class CodexProvider {
         installed: Boolean(profile.exists || account.signedIn || endpoint.apiConfigured),
       };
     }));
+    // Clients and their rate-limit snapshots are bound to a specific home, not just the display ID.
+    const previous = this.#profiles;
+    this.#profiles = next;
+    for (const old of previous) {
+      const current = next.find((profile) => profile.id === old.id);
+      if (current?.home !== old.home || (old.account?.email && current?.account?.email !== old.account.email)) {
+        await this.closeProfile(old.id);
+      }
+    }
     return this.#profiles;
   }
 
@@ -488,6 +508,8 @@ export class CodexProvider {
     const existing = this.#clients.get(profileId);
     if (existing) return existing;
     const profile = await this.#getProfile(profileId);
+    // A login notification can start a second probe while the profile lookup is pending.
+    if (this.#clients.has(profileId)) return this.#clients.get(profileId);
     const client = new CodexAppServerClient({
       codexHome: profile.home,
       profile,
@@ -579,6 +601,9 @@ export class CodexProvider {
         this.#rateLimitsByProfile.set(profileId, {
           rateLimits: rl,
           rateLimitsByLimitId: byLimit && typeof byLimit === "object" ? byLimit : null,
+          // Rolling updates omit the account-wide reset credit summary.
+          resetCreditsAvailable: this.#rateLimitsByProfile.get(profileId)?.resetCreditsAvailable,
+          resetCreditExpiresAt: this.#rateLimitsByProfile.get(profileId)?.resetCreditExpiresAt,
           updatedAt: Math.floor(Date.now() / 1000),
           source: "rpc-push",
         });
@@ -851,7 +876,7 @@ export class CodexProvider {
     try {
       const client = existingClient || await this.#getClient(profileId);
       const res = await Promise.race([
-        client.request("account/rateLimits/read", {}),
+        client.request("account/rateLimits/read", { excludeResetCreditDetails: false }),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error("Codex rateLimits read timeout")), timeoutMs);
           timer.unref?.();
@@ -859,11 +884,16 @@ export class CodexProvider {
       ]);
       const rateLimits = res?.rateLimits || res?.rate_limits || null;
       const byLimit = res?.rateLimitsByLimitId || res?.rate_limits_by_limit_id || null;
+      const resets = res?.rateLimitResetCredits ?? res?.rate_limit_reset_credits;
+      const count = resets?.availableCount ?? resets?.available_count;
       if (!rateLimits || typeof rateLimits !== "object") return null;
+      const nowSec = Math.floor(Date.now() / 1000);
       const entry = {
         rateLimits,
         rateLimitsByLimitId: byLimit && typeof byLimit === "object" ? byLimit : null,
-        updatedAt: Math.floor(Date.now() / 1000),
+        resetCreditsAvailable: Number.isSafeInteger(count) && count >= 0 ? count : null,
+        resetCreditExpiresAt: nextResetCreditExpiry(resets, count, nowSec),
+        updatedAt: nowSec,
         source: "rpc",
       };
       this.#rateLimitsByProfile.set(profileId, entry);
@@ -873,6 +903,20 @@ export class CodexProvider {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async consumeRateLimitResetCredit(profileId, { home, email = "" } = {}) {
+    const client = await this.#getClient(profileId);
+    const matches = this.#profiles.filter((item) => item.id === profileId);
+    if (matches.length !== 1 || matches[0].home !== home || (matches[0].account?.email || "") !== email
+        || client !== this.#clients.get(profileId)) {
+      throw Object.assign(new Error("账号已变更或标识重复，请刷新后核对账号"), { status: 409 });
+    }
+    const { outcome } = await client.request("account/rateLimitResetCredit/consume", {
+      idempotencyKey: randomUUID(),
+    });
+    this.#rateLimitsByProfile.delete(profileId);
+    return { outcome };
   }
 
   async listModels(profileId = "default") {

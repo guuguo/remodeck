@@ -1,7 +1,7 @@
-import { iconSvg } from "./icons.js?v=20261216f";
-import { apiUrl, apiPost, isDemoMode } from "./api-client.js?v=20261216f";
-import { t } from "./i18n.js?v=20261216f";
-import { extractVisualEntriesFromState, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261216f";
+import { iconSvg } from "./icons.js?v=20261218d";
+import { apiUrl, apiPost, isDemoMode } from "./api-client.js?v=20261218d";
+import { t } from "./i18n.js?v=20261218d";
+import { extractVisualEntriesFromState, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261218d";
 
 export const SPRITE_PREFS_STORAGE_KEY = "agentControl.spritePrefs.v1";
 

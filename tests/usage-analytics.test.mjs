@@ -139,6 +139,16 @@ test("frontend usage-tracker classifies clicks and tracks inspector conversion &
   const topbarBtn = classifyClickElement(makeEl({ id: "openUsageModalBtn" }));
   assert.equal(topbarBtn.target, "topbar.more.usage");
 
+  assert.equal(classifyClickElement(makeEl({ dataset: { spriteAction: "open-visual-spec" } }))?.target, "acv.expand");
+  assert.equal(classifyClickElement(makeEl({ dataset: { spriteAction: "toggle-visual-stage" } }))?.target, "acv.stage_toggle");
+  assert.equal(classifyClickElement(makeEl({ dataset: { acvOpenFile: "1" } }))?.target, "acv.file_preview");
+  assert.equal(classifyClickElement(makeEl({ classes: ["acv-file-card"], dataset: { localFilePath: "src/app.js" } }))?.target, "acv.file_preview");
+  assert.equal(classifyClickElement(makeEl({ dataset: { acvCompressVideo: "1" } }))?.target, "acv.video_compress");
+  assert.equal(classifyClickElement(makeEl({ dataset: { acvPanelAction: "1", spriteSay: "继续推进" } }))?.target, "acv.panel_action");
+  for (const target of ["acv.expand", "acv.stage_toggle", "acv.file_preview", "acv.video_compress", "acv.panel_action"]) {
+    assert.ok(KNOWN_UI_FEATURES.some((f) => f.target === target), `KNOWN_UI_FEATURES missing ${target}`);
+  }
+
   tracker.syncView("tycoon3d");
   tracker.syncInspector({ open: true, mode: "topic", key: "demo-topic" });
   nowMs += 4000;

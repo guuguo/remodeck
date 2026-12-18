@@ -238,6 +238,22 @@ test("Existing relay OAuth grants gain and lose command access through host sett
   assert.equal(turn2Detail.thread.title, "完成特性模块开发与测试");
 });
 
+test("MCP setup separates local and remote URLs and keeps credentials out of the markup", () => {
+  const config = {
+    localMcpUrl: "http://127.0.0.1:43310/mcp",
+    remoteMcpUrl: "https://relay.example.com/i/demo/mcp",
+    token: "fixture-secret", maskedToken: "fi••••et",
+    snippets: { mcpJson: "Bearer fixture-secret", claudeAdd: "cli fixture-secret" },
+  };
+  const html = renderMcpPermissions(config);
+  assert.doesNotMatch(html, /fixture-secret/);
+  assert.match(html, /copy-mcp-url/);
+  assert.match(html, /copy-mcp-local-url/);
+  assert.match(html, /copy-mcp-json/);
+  assert.doesNotMatch(renderMcpPermissions({ ...config, remoteMcpUrl: "" }), /copy-mcp-url/);
+  assert.doesNotMatch(renderMcpPermissions(config, { remote: true }), /copy-mcp-token|save-mcp|rotate-mcp-token/);
+});
+
 test("Permission UI escapes skill metadata and batch selection preserves independent projects and manual roots", () => {
   const html = renderMcpPermissions({ projects: [{ path: "/demo/a", name: "<img src=x>" }], skills: [{ path: "/skills/a", name: "skill", description: "<script>bad</script>" }], allowedRoots: ["/demo/a"] });
   assert.ok(!html.includes("<img src=x>"));
@@ -247,16 +263,20 @@ test("Permission UI escapes skill metadata and batch selection preserves indepen
   assert.ok(!html.match(/id="mcpAllowCommandsCheck"[^>]*checked/));
   const projects = [{ value: "/demo/a", checked: true }, { value: "/demo/b", checked: false }];
   const skills = [{ value: "/skills/a", checked: false }, { value: "/skills/b", checked: false }];
-  const counts = { projects: {}, skills: {} };
+  const bulk = { label: {}, buttons: [{}, {}], querySelector() { return this.label; }, querySelectorAll() { return this.buttons; } };
   const rows = [{ dataset: { mcpSearch: "alpha /demo/a" }, hidden: false }, { dataset: { mcpSearch: "beta /demo/b" }, hidden: false }];
+  projects.forEach((input, i) => { input.closest = () => rows[i]; rows[i].querySelector = () => input; });
+  skills.forEach((input) => { input.closest = () => ({ hidden: false }); });
   const root = {
     querySelectorAll(selector) { const all = selector.includes("mcp-projects") ? projects : skills; return selector.endsWith(":checked") ? all.filter((item) => item.checked) : all; },
     querySelector(selector) {
       if (selector === "#mcpAllowedRootsInput") return { value: "/manual/path\n/demo/a" };
       if (selector === "#mcpAllowWriteCheck") return { checked: true };
       if (selector === "#mcpAllowCommandsCheck") return { checked: false };
-      if (selector.includes("mcp-count")) return counts[selector.includes("projects") ? "projects" : "skills"];
-      return { querySelectorAll: () => rows };
+      return {
+        querySelectorAll: () => rows,
+        querySelector: (s) => s === ".mcp-bulk" ? bulk : { getAttribute: () => "false" },
+      };
     },
   };
   applyMcpSelectionAction(root, "mcp-projects-all");
@@ -269,9 +289,17 @@ test("Permission UI escapes skill metadata and batch selection preserves indepen
   });
   filterMcpSelections(root, "projects", "alpha");
   assert.deepEqual(rows.map((row) => row.hidden), [false, true]);
+  assert.equal(bulk.label.textContent, "匹配 1 项");
+  applyMcpSelectionAction(root, "mcp-projects-none");
+  assert.deepEqual(collectMcpSelections(root).allowedRoots, ["/demo/b", "/manual/path", "/demo/a"]);
+  projects[1].checked = false;
+  applyMcpSelectionAction(root, "mcp-projects-all");
+  assert.deepEqual(projects.map((item) => item.checked), [true, false]);
+  filterMcpSelections(root, "projects", "");
+  applyMcpSelectionAction(root, "mcp-projects-all");
   applyMcpSelectionAction(root, "mcp-skills-none");
   assert.deepEqual(collectMcpSelections(root).allowedSkills, []);
-  assert.equal(counts.projects.textContent, "2/2");
+  assert.equal(bulk.label.textContent, "共 2 项");
 });
 
 test("MCP project catalog filters temporary session directories and sorts by most recently used", async (t) => {

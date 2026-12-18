@@ -813,7 +813,7 @@ export function createMcpDispatcher({
           result: {
             protocolVersion,
             capabilities: { tools: {} },
-            serverInfo: { name: "remodeck-mcp", title: "RemoDeck", version: "0.2.11", icons: buildMcpServerIcons(callContext?.publicBaseUrl) },
+            serverInfo: { name: "remodeck-mcp", title: "RemoDeck", version: "0.2.12", icons: buildMcpServerIcons(callContext?.publicBaseUrl) },
             instructions: "RemoDeck provides shared memory, tasks, handoffs, and authorized workspace collaboration. To continue work: find the task with remodeck_task_list, read its handoff, retrieve relevant shared memory, then use remodeck_workspace_roots and workspace tools to inspect or edit files. Read authorized skill instructions with remodeck_skill_list/read. File edits and commands follow the host owner's switches in settings. When finishing a workspace review, analysis, or code change, call remodeck_session_summary with cwd, concise title, Markdown summary, and key relative file paths so the user's RemoDeck console and mobile app receive the synced virtual conversation turn and clickable file previews. Never claim changes without a successful tool result.",
           },
         };

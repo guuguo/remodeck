@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import os from "node:os";
 import { resolve } from "node:path";
@@ -50,6 +50,42 @@ async function mockBridge(t, options = {}) {
   wss.emit("connection", ws);
   return { bridge, ws };
 }
+
+test("MCP steps persist only the open turn and emit completion only for the summary", async (t) => {
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-web-mcp-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const events = [];
+  const open = () => new WebProvider({ dataDir: root, onEvent: (evt) => events.push(evt) });
+  const provider = open();
+  const step = { cwd: root, profileId: "gemini", toolName: "workspace_read_file" };
+  const first = await provider.recordMcpCollaborationActivity(step);
+  const main = resolve(root, "web-threads.json");
+  const initial = await readFile(main, "utf8");
+  await provider.recordMcpCollaborationActivity({ ...step, toolName: "workspace_edit" });
+  assert.equal(await readFile(main, "utf8"), initial);
+  assert.equal(events.filter((evt) => evt.type === "turn_completed").length, 0);
+  const updates = events.filter((evt) => evt.type === "item_completed");
+  assert.deepEqual(updates.map((evt) => evt.firstStep), [true, false]);
+  assert.ok(updates.every((evt) => evt.mcpAutoStep && evt.updatedAt && evt.preview));
+
+  // A fresh reader must see the latest tool even without a graceful shutdown.
+  const resumed = open();
+  const [thread] = await resumed.listThreads("gemini");
+  assert.equal(thread.id, first.threadId);
+  assert.equal(thread.preview, updates.at(-1).preview);
+  const readTurn = async (instance) => (await instance.readThread("gemini", thread.rawId)).thread.turns.at(-1);
+  const pending = await readTurn(resumed);
+  assert.equal(pending.id, first.turnId);
+  assert.deepEqual(pending.items.filter((it) => it.type === "mcpToolCall").map((it) => it.tool),
+    ["workspace_read_file", "workspace_edit"]);
+  await resumed.recordMcpCollaborationSummary({ ...step, summary: "示例已更新" });
+  assert.deepEqual(events.filter((evt) => evt.type === "turn_completed").map((evt) => evt.turnId), [first.turnId]);
+  assert.deepEqual(await readdir(root), ["web-threads.json"]);
+  const final = await readTurn(open());
+  assert.equal(final.mcpOpen, false);
+  assert.equal(final.items.at(-1).text, "示例已更新");
+  assert.equal(final.items.filter((it) => it.type === "mcpToolCall").length, 2);
+});
 
 test("WebProvider keeps the first user title after completion and strips legacy memory footers", async (t) => {
   const root = await mkdtemp(resolve(os.tmpdir(), "ac-web-title-"));
@@ -348,6 +384,7 @@ test("WebBridgeHub + WebProvider supports Layer 1/2 local context, safe approval
   assert.equal(completed.turns[0].status, "completed");
   // Layer 1 verified: first prompt sent to mock extension includes project overview, memory brief, and @src/target.mjs (redacted!)
   assert.match(receivedPrompts[0].prompt, /RemoDeck 本地项目背景/);
+  assert.match(receivedPrompts[0].prompt, /RemoDeck ac-view 统一视觉展台协议/);
   assert.match(receivedPrompts[0].prompt, /ESM Node\.js 服务/);
   assert.match(receivedPrompts[0].prompt, /hello_from_local_workspace/);
   assert.doesNotMatch(receivedPrompts[0].prompt, new RegExp(fakeKey));

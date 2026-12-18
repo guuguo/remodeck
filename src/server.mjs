@@ -1455,9 +1455,22 @@ export async function createAgentControlServer({
         return;
       }
 
+      if (pathname === "/api/quotas/codex/reset" && request.method === "POST") {
+        if (rejectUnsafeLocalMutation(request, response, { viaRelay, requestId })) return;
+        const body = await readJsonBody(request);
+        if (typeof body?.profileId !== "string" || !body.profileId.trim()) {
+          sendJson(response, 400, { error: { message: "请选择要重置额度的 Codex 账号" } }, { requestId });
+          return;
+        }
+        const result = await hub.getProvider("codex").consumeRateLimitResetCredit(body.profileId, { home: body.home, email: body.email });
+        sendJson(response, 200, result, { requestId });
+        return;
+      }
+
       if (pathname === "/api/quotas/refresh" && request.method === "POST") {
-        await readJsonBody(request).catch(() => ({}));
-        const quotaSummary = await hub.listQuotas({ refresh: true });
+        const body = await readJsonBody(request).catch(() => ({}));
+        const refresh = body?.codexProfileId ? `codex:${body.codexProfileId}` : true;
+        const quotaSummary = await hub.listQuotas({ refresh });
         sendJson(response, 200, {
           ...quotaSummary,
           instanceId: identity.instanceId,

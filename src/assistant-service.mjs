@@ -735,13 +735,18 @@ export class AssistantService {
         this.#readCompactUsageSummary(),
         this.getOverview({ allowCached: true, maxCacheAgeMs: 20_000 }).catch(() => null),
       ]);
-      const compactTopics = ov ? topicsOf(ov).slice(0, 6).map((t) => ({
-        id: t.id,
-        name: t.name,
-        liveThreads: (t.activeThreads || []).filter((th) => th.live).length,
-        activeThreads: (t.activeThreads || []).length,
-        nextStep: shortText(t.nextStep || t.summary?.progress || "", 60),
-      })) : [];
+      const compactTopics = ov ? topicsOf(ov).slice(0, 6).map((t) => {
+        const recentFiles = [...new Set((t.activeThreads || []).flatMap((th) => Array.isArray(th?.footprints) ? th.footprints : []).filter(Boolean))].slice(0, 6);
+        return {
+          id: t.id,
+          name: t.name,
+          ...(t.primaryCwd || t.cwd ? { cwd: t.primaryCwd || t.cwd } : {}),
+          liveThreads: (t.activeThreads || []).filter((th) => th.live).length,
+          activeThreads: (t.activeThreads || []).length,
+          nextStep: shortText(t.nextStep || t.summary?.progress || "", 60),
+          ...(recentFiles.length ? { recentFiles } : {}),
+        };
+      }) : [];
       spec = await this.llm.composeVisual({
         question,
         spokenReply,

@@ -18,6 +18,21 @@ function classifyByDataset(el) {
       label: ds.usageLabel || ds.usageTarget,
     };
   }
+  if (ds.spriteAction === "open-visual-spec") {
+    return { type: "ui.click", area: "sprite", target: "acv.expand", label: "展台卡片放大" };
+  }
+  if (ds.spriteAction === "toggle-visual-stage" || ds.spriteAction === "close-visual-stage") {
+    return { type: "ui.click", area: "sprite", target: "acv.stage_toggle", label: "切换统一视觉展台" };
+  }
+  if ("acvOpenFile" in ds || el.classList?.contains?.("acv-file-card")) {
+    return { type: "ui.click", area: "modal", target: "acv.file_preview", label: "展台卡片预览文件" };
+  }
+  if ("acvCompressVideo" in ds) {
+    return { type: "ui.click", area: "modal", target: "acv.video_compress", label: "展台生成视频压缩预览" };
+  }
+  if ("acvPanelAction" in ds) {
+    return { type: "ui.click", area: "composer", target: "acv.panel_action", label: "展台动作面板点击" };
+  }
   if ("boardOpenThread" in ds) {
     const inInspector = Boolean(el.closest?.(".tycoon-hud-inspector"));
     return {

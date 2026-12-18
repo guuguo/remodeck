@@ -56,6 +56,11 @@ export const KNOWN_UI_FEATURES = Object.freeze([
   { target: "sidebar.batch_select", area: "sidebar", label: "批量多选" },
   { target: "composer.dispatch", area: "composer", label: "智能派单执行" },
   { target: "composer.turn_send", area: "composer", label: "对话发送指令" },
+  { target: "acv.expand", area: "sprite", label: "展台卡片放大" },
+  { target: "acv.stage_toggle", area: "sprite", label: "切换统一视觉展台" },
+  { target: "acv.file_preview", area: "modal", label: "展台卡片预览文件" },
+  { target: "acv.video_compress", area: "modal", label: "展台生成视频压缩预览" },
+  { target: "acv.panel_action", area: "composer", label: "展台动作面板点击" },
 ]);
 
 const KNOWN_LABEL_BY_TARGET = new Map(KNOWN_UI_FEATURES.map((item) => [item.target, item.label]));

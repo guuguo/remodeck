@@ -154,6 +154,7 @@ function readMockProbeError() {
 const threads = new Map();
 const loadedThreads = new Set();
 const slowTurns = new Map();
+const resetFile = resolve(process.env.CODEX_HOME || ".", ".mock-reset-count");
 
 function ensureThread(id, extra = {}) {
   if (!threads.has(id)) {
@@ -349,6 +350,29 @@ rl.on("line", (line) => {
 
   if (method === "initialize") {
     send({ id, result: { serverInfo: { name: "mock-codex", version: "0.0.1" } } });
+    return;
+  }
+
+  if (method === "account/rateLimits/read" && existsSync(resetFile)) {
+    const availableCount = Number(readFileSync(resetFile, "utf8"));
+    const rateLimits = { primary: { usedPercent: availableCount ? 100 : 0, windowDurationMins: 300 } };
+    const credits = params.excludeResetCreditDetails ? null : [
+      { status: "redeemed", expiresAt: 4000000000 },
+      { status: "available", expiresAt: 1000 },
+      ...[4102444800, 4070908800].slice(0, availableCount).map((expiresAt) => ({ status: "available", expiresAt })),
+    ];
+    send({ id, result: { rateLimits, rateLimitResetCredits: { availableCount, credits } } });
+    setTimeout(() => send({ method: "account/rateLimits/updated", params: { rateLimits } }), 20);
+    return;
+  }
+  if (method === "account/rateLimitResetCredit/consume" && existsSync(resetFile)) {
+    if (!/^[\da-f-]{36}$/i.test(params.idempotencyKey)) {
+      send({ id, error: { code: -32602, message: "missing idempotency key" } });
+      return;
+    }
+    const count = Number(readFileSync(resetFile, "utf8"));
+    if (count > 0) writeFileSync(resetFile, String(count - 1));
+    send({ id, result: { outcome: count > 0 ? "reset" : "noCredit" } });
     return;
   }
 

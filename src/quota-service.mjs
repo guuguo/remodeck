@@ -443,29 +443,23 @@ export class QuotaService {
 
   async collectAll(profiles = [], { refresh = false } = {}) {
     const nowMs = this.#nowFn();
-    if (!refresh && this.#cache && (nowMs - this.#cache.at) < this.#ttlMs) {
-      const sameKeys = profiles.every((p) => {
-        const key = p.key || formatProfileKey(p.provider, p.id);
-        return this.#cache.byKey.has(key);
-      });
-      if (sameKeys) {
-        return {
-          updatedAt: this.#cache.updatedAt,
-          quotas: profiles.map((p) => this.#cache.byKey.get(p.key || formatProfileKey(p.provider, p.id))),
-          byKey: Object.fromEntries(this.#cache.byKey),
-        };
-      }
+    const scope = JSON.stringify(profiles.map((p) => [
+      p.provider, p.id, p.home, p.cliConfigDir, p.account?.accountUuid, p.account?.email,
+    ]));
+    if (!refresh && this.#cache?.scope === scope && nowMs - this.#cache.at < this.#ttlMs) {
+      return this.#cache.result;
     }
+    if (!refresh && this.#inFlight?.scope === scope) return this.#inFlight.run;
 
-    if (this.#inFlight && !refresh) {
-      return this.#inFlight;
+    const run = this.#collectFresh(profiles, { refresh, nowMs });
+    this.#inFlight = { scope, run };
+    try {
+      const result = await run;
+      if (this.#inFlight?.run === run) this.#cache = { at: nowMs, scope, result };
+      return result;
+    } finally {
+      if (this.#inFlight?.run === run) this.#inFlight = null;
     }
-
-    const run = this.#collectFresh(profiles, { refresh, nowMs }).finally(() => {
-      if (this.#inFlight === run) this.#inFlight = null;
-    });
-    this.#inFlight = run;
-    return run;
   }
 
   async #collectFresh(profiles, { refresh, nowMs }) {
@@ -522,7 +516,6 @@ export class QuotaService {
       byKey.set(formatProfileKey(q.provider, q.profileId), q);
     }
     const updatedAt = Math.floor(nowMs / 1000);
-    this.#cache = { at: nowMs, updatedAt, byKey };
     return {
       updatedAt,
       quotas,
@@ -531,6 +524,10 @@ export class QuotaService {
   }
 
   async #collectForProfile(profile, ctx) {
+    // A targeted refresh must not trigger other accounts' active probes.
+    if (typeof ctx.refresh === "string") {
+      ctx = { ...ctx, refresh: ctx.refresh === formatProfileKey(profile.provider, profile.id) };
+    }
     const base = {
       provider: profile.provider,
       profileId: profile.id,
@@ -996,6 +993,8 @@ export class QuotaService {
       buckets,
       windows: buildQuotaWindows(buckets),
       credits,
+      resetCreditsAvailable: rawData.resetCreditsAvailable ?? null,
+      resetCreditExpiresAt: rawData.resetCreditExpiresAt,
       summaryText,
       updatedAt: rawData?.updatedAt || ctx.nowSec,
       source: rawData?.source || "rollout-jsonl",
@@ -1705,8 +1704,14 @@ export class QuotaService {
     } else if (desktop5hError || desktop7dError) {
       source = "claude-desktop+jsonl";
     }
+    // Claude's validity timestamp expires the hint, not necessarily the reset itself.
+    const hint = claudeJson?.unusedLimitResetStatusCache;
+    const hasResetHint = oauthMatches && accountUuid && hint?.accountUuid === accountUuid
+      && hint.holdsUnusedReset === true && Number.isFinite(hint.checkedAt) && hint.checkedAt <= ctx.nowMs
+      && Number.isFinite(hint.validUntil) && ctx.nowMs < hint.validUntil;
     return {
       ...base,
+      ...(hasResetHint ? { resetHintValidUntilMs: hint.validUntil } : {}),
       planLabel,
       accountLabel: email || base.accountLabel,
       statusTone,

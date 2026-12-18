@@ -1,8 +1,8 @@
 import { BUILTIN_SKILLS, VISUAL_STAGE_SKILL_NAME, installSkill } from "../src/skill-sync.mjs";
 import { UsageAnalyticsStore } from "../src/usage-analytics.mjs";
 import { createAgentControlServer } from "../src/server.mjs";
-import { renderMarkdown } from "../public/markdown.js";
-import { parseVisualSpec, renderVisualCodeFenceHtml, extractVisualEntriesFromState } from "../public/visual-stage.js";
+import { renderMarkdown, parseUserMessageContent } from "../public/markdown.js";
+import { bindVisualMediaExclusivity, extractVisualEntriesFromState, parseVisualSpec, pauseOtherVisualMedia, renderVisualCodeFenceHtml } from "../public/visual-stage.js";
 import { createMcpDispatcher, buildMcpServerIcons } from "../src/mcp-server.mjs";
 import { createMcpOAuth, isMcpPublicAssetPath } from "../src/mcp-oauth.mjs";
 import { createRelayServer } from "../relay/relay-server.mjs";
@@ -13,7 +13,9 @@ import os from "node:os";
 import { join } from "node:path";
 import { MemoryVault } from "../src/memory-vault.mjs";
 import { AssistantService } from "../src/assistant-service.mjs";
-import { AssistantLLM, parseChatResult } from "../src/assistant-llm.mjs";
+import { ASYNC_VISUAL_COMPOSER_PROMPT, AssistantLLM, parseChatResult } from "../src/assistant-llm.mjs";
+import { ProviderHub } from "../src/provider-hub.mjs";
+import { stripPromptNoise } from "../src/thread-display.mjs";
 import {
   buildButlerLiveLanes,
   renderSpriteFullscreenHtml,
@@ -428,6 +430,13 @@ test("Unified Visual Stage renders metrics, SVG charts, table, media, panel, and
         height: 200,
         html: "<div id='custom-viz'>Custom Timeline</div>",
       },
+      {
+        type: "files",
+        heading: "关键变更文件",
+        items: [
+          { path: "src/server.mjs#L1068", cwd: "/workspace/demo", badge: "已修改", tone: "good" },
+        ],
+      },
     ],
   };
 
@@ -442,6 +451,8 @@ test("Unified Visual Stage renders metrics, SVG charts, table, media, panel, and
   assert.match(html, /class="acv-line-svg"/);
   assert.match(html, /class="acv-hbar-list"/);
   assert.match(html, /class="acv-table"/);
+  assert.match(html, /class="acv-files-grid"/);
+  assert.match(html, /class="acv-file-card is-good"[^>]*data-local-file-path="\/workspace\/demo\/src\/server\.mjs"[^>]*data-local-file-line="1068"[^>]*data-local-file-thread-id="codex:default:t-1"/);
   const videoSrc = /<video class="acv-video"[^>]*src="[^"]*\/api\/thread\/file\?path=%2Fworkspace%2Fdemo%2Fout%2Fep03\.mp4&amp;threadId=codex%3Adefault%3At-1[^"]*&amp;mode=raw"/;
   assert.match(html, videoSrc);
   assert.match(html, /<audio class="acv-audio"[^>]*src="[^"]*\/api\/thread\/file\?[^"]*threadId=codex%3Adefault%3At-1[^"]*&amp;mode=raw"/);
@@ -859,4 +870,262 @@ test("Proactive speakerphone notices honor phoneProactiveSpeak toggle + earcon, 
   assert.equal(ttsCalls, 1, "切换为静默推卡后不应突然外放出声");
   assert.match(state.sprite.messages.at(-1)?.text || "", /漫剧工坊分镜校验也已完成/, "静默模式下屏幕通知卡仍正常推送");
   await controller.hangupSpritePhoneCall();
+});
+
+test("ac-view visual media exclusivity pauses other videos/audios on inline play, modal zoom, and fullscreen/PiP", async () => {
+  function makeFakeMedia(tagName, classes, { paused = true } = {}) {
+    let pauseCalls = 0;
+    const classSet = new Set(classes);
+    const el = {
+      tagName,
+      paused,
+      classList: {
+        contains: (c) => classSet.has(c),
+      },
+      matches(selector) {
+        return selector.split(",").some((part) => {
+          const [tag, cls] = part.trim().split(".");
+          return tag.toUpperCase() === tagName.toUpperCase() && classSet.has(cls);
+        });
+      },
+      pause() {
+        this.paused = true;
+        pauseCalls += 1;
+      },
+      get pauseCalls() {
+        return pauseCalls;
+      },
+    };
+    return el;
+  }
+
+  function makeFakeDoc(mediaList) {
+    const listeners = new Map();
+    return {
+      fullscreenElement: null,
+      webkitFullscreenElement: null,
+      documentElement: { tagName: "HTML", closest: () => null },
+      addEventListener(type, fn, capture = false) {
+        const key = `${type}:${Boolean(capture)}`;
+        if (!listeners.has(key)) listeners.set(key, new Set());
+        listeners.get(key).add(fn);
+      },
+      removeEventListener(type, fn, capture = false) {
+        listeners.get(`${type}:${Boolean(capture)}`)?.delete(fn);
+      },
+      dispatch(type, event, capture = false) {
+        for (const fn of listeners.get(`${type}:${Boolean(capture)}`) || []) {
+          fn(event);
+        }
+      },
+      querySelectorAll(selector) {
+        return mediaList.filter((m) => m.matches(selector));
+      },
+    };
+  }
+
+  const videoA = makeFakeMedia("VIDEO", ["acv-video"], { paused: false });
+  const videoB = makeFakeMedia("VIDEO", ["acv-video"], { paused: false });
+  const audioA = makeFakeMedia("AUDIO", ["acv-audio"], { paused: false });
+  const modalVideo = makeFakeMedia("VIDEO", ["file-preview-video"], { paused: true });
+  const unrelatedAudio = makeFakeMedia("AUDIO", ["tts-audio"], { paused: false });
+  const doc = makeFakeDoc([videoA, videoB, audioA, modalVideo, unrelatedAudio]);
+
+  const unbind = bindVisualMediaExclusivity(doc);
+
+  // 1. Multi-panel inline play: playing videoA pauses videoB & audioA, keeps videoA & unrelatedAudio untouched.
+  doc.dispatch("play", { target: videoA }, true);
+  assert.equal(videoA.paused, false);
+  assert.equal(videoB.paused, true);
+  assert.equal(audioA.paused, true);
+  assert.equal(unrelatedAudio.paused, false);
+
+  // 2. Modal zoom playback <-> inline video bidirectional pause.
+  modalVideo.paused = false;
+  doc.dispatch("play", { target: modalVideo }, true);
+  assert.equal(modalVideo.paused, false);
+  assert.equal(videoA.paused, true);
+
+  videoB.paused = false;
+  doc.dispatch("play", { target: videoB }, true);
+  assert.equal(videoB.paused, false);
+  assert.equal(modalVideo.paused, true);
+
+  // 3. Native fullscreen on video element pauses other playing video.
+  videoA.paused = false;
+  doc.fullscreenElement = videoA;
+  doc.dispatch("fullscreenchange", {}, false);
+  assert.equal(videoA.paused, false);
+  assert.equal(videoB.paused, true);
+
+  // 4. Native fullscreen on .acv-media-stage wrapper pauses other playing video.
+  videoB.paused = false;
+  doc.fullscreenElement = {
+    tagName: "DIV",
+    matches: () => false,
+    closest: (sel) => (sel.includes(".acv-media-stage") ? {} : null),
+    querySelector: () => videoB,
+  };
+  doc.dispatch("fullscreenchange", {}, false);
+  assert.equal(videoB.paused, false);
+  assert.equal(videoA.paused, true);
+
+  // 5. Whole-page fullscreen must NOT pause playing visual media.
+  videoA.paused = false;
+  doc.fullscreenElement = doc.documentElement;
+  doc.dispatch("fullscreenchange", {}, false);
+  assert.equal(videoA.paused, false);
+  assert.equal(videoB.paused, false);
+
+  // 6. WebKit fullscreenchange, iOS webkitbeginfullscreen, and Picture-in-Picture.
+  doc.fullscreenElement = null;
+  doc.webkitFullscreenElement = videoA;
+  doc.dispatch("webkitfullscreenchange", {}, false);
+  assert.equal(videoA.paused, false);
+  assert.equal(videoB.paused, true);
+
+  videoB.paused = false;
+  doc.dispatch("webkitbeginfullscreen", { target: videoB }, true);
+  assert.equal(videoB.paused, false);
+  assert.equal(videoA.paused, true);
+
+  modalVideo.paused = false;
+  doc.dispatch("enterpictureinpicture", { target: modalVideo }, true);
+  assert.equal(modalVideo.paused, false);
+  assert.equal(videoB.paused, true);
+
+  // 7. Non-visual element play event does not pause active visual media.
+  doc.dispatch("play", { target: unrelatedAudio }, true);
+  assert.equal(modalVideo.paused, false);
+
+  // 8. pauseOtherVisualMedia direct call pauses all active visual media when activeMedia is null.
+  videoA.paused = false;
+  const pausedCount = pauseOtherVisualMedia(null, doc);
+  assert.equal(pausedCount, 2);
+  assert.equal(videoA.paused, true);
+  assert.equal(modalVideo.paused, true);
+
+  // 9. Unbind stops intercepting subsequent events.
+  unbind();
+  videoA.paused = false;
+  videoB.paused = false;
+  doc.dispatch("play", { target: videoA }, true);
+  assert.equal(videoB.paused, false);
+
+  // 10. App wiring verification.
+  const appSrc = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  assert.ok(appSrc.includes("bindVisualMediaExclusivity(document)"));
+  assert.match(appSrc, /mediaBtn\.dataset\.acvOpenFile[\s\S]{0,220}pauseOtherVisualMedia\(\)/);
+  assert.match(appSrc, /pauseOtherVisualMedia\(bodyEl\.querySelector\("video\.file-preview-video"\)\)/);
+  assert.match(appSrc, /pauseOtherVisualMedia\(bodyEl\.querySelector\("audio\.file-preview-audio"\)\)/);
+  const compressStart = appSrc.indexOf("async function compressVisualVideo(");
+  assert.ok(compressStart >= 0);
+  const compressFn = appSrc.slice(compressStart, appSrc.indexOf("\n}", compressStart) + 2);
+  assert.match(compressFn, /pauseOtherVisualMedia\(video\);\s*video\.play\(\)/);
+});
+
+test("ac-view gap fixes: in-place thread zoom modal, thread-local panel follow-up, async media/files composer, and CLI visual pointer", async (t) => {
+  // 1. Async visual composer prompt includes media & files and forwards park.topics (with cwd & recentFiles)
+  assert.match(ASYNC_VISUAL_COMPOSER_PROMPT, /"type":"media"/);
+  assert.match(ASYNC_VISUAL_COMPOSER_PROMPT, /"type":"files"/);
+
+  const tmpRoot = await mkdtemp(join(os.tmpdir(), "ac-view-gaps-"));
+  let capturedComposerPrompt = null;
+  const llm = new AssistantLLM({
+    dataDir: tmpRoot,
+    completeImpl: async ({ system, prompt }) => {
+      assert.equal(system, ASYNC_VISUAL_COMPOSER_PROMPT);
+      capturedComposerPrompt = JSON.parse(prompt);
+      return JSON.stringify({
+        title: "项目产物展台",
+        blocks: [
+          { type: "media", items: [{ kind: "video", title: "预览", path: "out/ep01.mp4", cwd: "/demo/drama" }] },
+          { type: "files", items: [{ path: "src/pipeline.py#L42", cwd: "/demo/drama", badge: "已修改", tone: "good" }] },
+        ],
+      });
+    },
+  });
+
+  const svc = new AssistantService({
+    dataDir: tmpRoot,
+    llm,
+    getOverview: async () => ({
+      domains: [{
+        id: "d1",
+        topics: [{
+          id: "drama",
+          name: "短剧工程",
+          primaryCwd: "/demo/drama",
+          activeThreads: [{ id: "codex:default:t1", live: true, footprints: ["out/ep01.mp4", "src/pipeline.py"] }],
+        }],
+      }],
+    }),
+  });
+
+  const card = await svc.composeAsyncVisualCard({
+    intent: "custom",
+    question: "把最新视频和脚本给我看看",
+    spokenReply: "已把成片与脚本放到展台。",
+    visualBrief: "展示 ep01 视频预览和 pipeline 脚本卡片",
+  });
+  assert.ok(card?.visualMarkdown);
+  assert.equal(capturedComposerPrompt?.topics?.[0]?.cwd, "/demo/drama");
+  assert.deepEqual(capturedComposerPrompt?.topics?.[0]?.recentFiles, ["out/ep01.mp4", "src/pipeline.py"]);
+  assert.match(card.visualMarkdown, /"type":"media"/);
+  assert.match(card.visualMarkdown, /"type":"files"/);
+
+  // 2. Panel action buttons render telemetry & target attributes; app.js wires in-place #visualStageModal & handleSend
+  const panelHtml = renderVisualCodeFenceHtml(JSON.stringify({
+    title: "动作面板",
+    type: "panel",
+    actions: [
+      { label: "继续压片", prompt: "请继续执行 720p 压片", primary: true },
+      { label: "让总管统筹", prompt: "全局盘点", target: "butler" },
+    ],
+  }), { threadId: "codex:default:t1" });
+  assert.match(panelHtml, /data-acv-panel-action="1"[^>]*data-sprite-say="请继续执行 720p 压片"/);
+  assert.match(panelHtml, /data-acv-panel-action="1"[^>]*data-acv-panel-target="butler"[^>]*data-sprite-say="全局盘点"/);
+
+  const [indexHtml, appSrc] = await Promise.all([
+    readFile(new URL("../public/index.html", import.meta.url), "utf8"),
+    readFile(new URL("../public/app.js", import.meta.url), "utf8"),
+  ]);
+  assert.match(indexHtml, /id="visualStageModal"/);
+  assert.match(appSrc, /function openVisualStageModal\(/);
+  assert.match(appSrc, /void handleSend\(\{\s*overrideText:\s*promptText,\s*clearDraft:\s*false\s*\}\)/);
+
+  // 3. CLI threads initiated from RemoDeck receive lightweight ac-view pointer when remodeck-visual-stage is installed, and UI strips it from bubbles/titles
+  const fakeHome = join(tmpRoot, "home");
+  await mkdir(fakeHome, { recursive: true });
+  await installSkill({ homeDir: fakeHome, skillName: VISUAL_STAGE_SKILL_NAME, clients: ["codex", "claude"] });
+
+  const sentPayloads = [];
+  const mockCodexProvider = {
+    id: "codex",
+    async startThread(payload) {
+      sentPayloads.push(payload);
+      return { thread: { id: "codex:default:new-1", rawId: "new-1", provider: "codex", profileId: "default", cwd: payload.cwd }, turn: { id: "tu-1" } };
+    },
+  };
+  const hub = new ProviderHub({
+    dataDir: join(tmpRoot, "hub-data"),
+    providers: [mockCodexProvider],
+    env: { HOME: fakeHome, USERPROFILE: fakeHome, AC_MEMORY_VAULT: "" },
+    autoMaintainClis: false,
+    enableQueueDrain: false,
+    enableSearchIndex: false,
+  });
+  t.after(async () => {
+    await hub.close();
+    await rm(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  await hub.startThread({ provider: "codex", profileId: "default", cwd: tmpRoot, text: "对比一下本轮压测吞吐与延迟" });
+  assert.equal(sentPayloads.length, 1);
+  assert.match(sentPayloads[0].text, /^对比一下本轮压测吞吐与延迟\n\n---\n\[视觉展台\][\s\S]*ac-view/);
+
+  // User bubble and title/preview strippers cleanly hide the injected system footer
+  const userParsed = parseUserMessageContent({ type: "userMessage", content: [{ type: "text", text: sentPayloads[0].text }] });
+  assert.deepEqual(userParsed.textParts, ["对比一下本轮压测吞吐与延迟"]);
+  assert.equal(stripPromptNoise(sentPayloads[0].text), "对比一下本轮压测吞吐与延迟");
 });

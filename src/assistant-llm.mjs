@@ -68,9 +68,11 @@ export const ASYNC_VISUAL_COMPOSER_PROMPT = [
   "1. {\"type\":\"metrics\",\"items\":[{\"label\":\"名称\",\"value\":\"数值\",\"unit\":\"\",\"delta\":\"\",\"tone\":\"good|warn|urgent|accent\",\"hint\":\"\"}]}",
   "2. {\"type\":\"chart\",\"chartType\":\"donut|hbar|line\",\"heading\":\"小标题\",\"unit\":\"\",\"items\":[{\"label\":\"项\",\"value\":100}]}",
   "3. {\"type\":\"table\",\"heading\":\"\",\"columns\":[\"列1\",\"列2\"],\"rows\":[[\"值1\",\"值2\"]]}",
-  "4. {\"type\":\"panel\",\"description\":\"\",\"actions\":[{\"label\":\"按钮\",\"prompt\":\"发给总管的指令\",\"primary\":true}]}",
-  "5. {\"type\":\"html\",\"title\":\"自定义画布\",\"height\":240,\"html\":\"<div>...</div>\"}",
-  "保持精炼，组合 1～3 个最直观的 block，所有数字严格依据输入资料，绝不编造。",
+  "4. {\"type\":\"media\",\"heading\":\"音视频与产物预览\",\"items\":[{\"kind\":\"video|audio|image\",\"title\":\"标题\",\"path\":\"相对或绝对路径\",\"cwd\":\"项目根目录\"}]}",
+  "5. {\"type\":\"files\",\"heading\":\"关联文件预览\",\"items\":[{\"path\":\"相对路径#L行号\",\"cwd\":\"项目根目录\",\"label\":\"文件名\",\"badge\":\"已修改|#L行号|预览\",\"tone\":\"good|accent\"}]}",
+  "6. {\"type\":\"panel\",\"description\":\"\",\"actions\":[{\"label\":\"按钮\",\"prompt\":\"后续追问或派单指令\",\"primary\":true}]}",
+  "7. {\"type\":\"html\",\"title\":\"自定义画布\",\"height\":240,\"html\":\"<div>...</div>\"}",
+  "保持精炼，组合 1～3 个最直观的 block；涉及证据中的音视频/图片路径优先用 media，涉及源码/文档路径优先用 files，所有数字与路径严格依据输入资料，绝不编造。",
 ].join("\n");
 const CHAT_MOODS = new Set(["idle", "report", "good", "worry", "waiting"]);
 const CHAT_PROPOSAL_ACTIONS = new Set(["", "confirm", "cancel", "amend"]);
@@ -413,6 +415,7 @@ export class AssistantLLM {
         ...(visualBrief ? { visualBrief } : {}),
         sources: (Array.isArray(sources) ? sources : []).slice(0, 6),
         ...(park?.usageSummary ? { usageSummary: park.usageSummary } : {}),
+        ...(Array.isArray(park?.topics) && park.topics.length ? { topics: park.topics } : {}),
       });
       const result = await this.completeImpl({
         model: effectiveModel,

@@ -1093,3 +1093,68 @@ test("SpriteController 默认不自动弹出且不暴露巡园/工单卡片入�
   assert.equal(state.sprite.unreadCount, 1);
   assert.ok(state.sprite.toastBubble?.text);
 });
+
+test("SpriteController 展台放大与关闭展台时自动暂停正在播放的 ac-view 媒体", () => {
+  const inlineVideo = {
+    tagName: "VIDEO",
+    paused: false,
+    classList: { contains: (c) => c === "acv-video" },
+    pause() { this.paused = true; },
+  };
+  const stageVideo = {
+    tagName: "VIDEO",
+    paused: false,
+    classList: { contains: (c) => c === "acv-video" },
+    pause() { this.paused = true; },
+  };
+  const stageEl = {
+    querySelectorAll: () => [stageVideo],
+  };
+  const doc = {
+    activeElement: null,
+    hidden: false,
+    getElementById: () => null,
+    querySelector: (sel) => (sel === ".butler-visual-stage" ? stageEl : null),
+    querySelectorAll: () => [inlineVideo, stageVideo],
+  };
+
+  const elements = createButlerFeedMount();
+  const { state, controller } = createTestHarness({ doc, elements });
+
+  const specRaw = JSON.stringify({ type: "media", items: [{ path: "/workspace/demo/a.mp4" }] });
+  const openBtn = {
+    dataset: {
+      spriteAction: "open-visual-spec",
+      visualThreadId: "codex:default:t-1",
+      visualRaw: encodeURIComponent(specRaw),
+    },
+    closest: (sel) => (sel === "[data-sprite-action]" ? openBtn : null),
+  };
+  controller.handleSpriteDelegatedClick({ target: openBtn, stopPropagation() {} });
+  assert.equal(state.sprite.visualStageOpen, true);
+  assert.equal(inlineVideo.paused, true);
+  assert.equal(stageVideo.paused, true);
+
+  // Closing the stage via close-visual-stage pauses media playing inside .butler-visual-stage.
+  stageVideo.paused = false;
+  inlineVideo.paused = false;
+  const closeBtn = {
+    dataset: { spriteAction: "close-visual-stage" },
+    closest: (sel) => (sel === "[data-sprite-action]" ? closeBtn : null),
+  };
+  controller.handleSpriteDelegatedClick({ target: closeBtn, stopPropagation() {} });
+  assert.equal(state.sprite.visualStageOpen, false);
+  assert.equal(stageVideo.paused, true);
+  assert.equal(inlineVideo.paused, false);
+
+  // Toggling stage off via toggle-visual-stage also pauses stage media.
+  state.sprite.visualStageOpen = true;
+  stageVideo.paused = false;
+  const toggleBtn = {
+    dataset: { spriteAction: "toggle-visual-stage" },
+    closest: (sel) => (sel === "[data-sprite-action]" ? toggleBtn : null),
+  };
+  controller.handleSpriteDelegatedClick({ target: toggleBtn, stopPropagation() {} });
+  assert.equal(state.sprite.visualStageOpen, false);
+  assert.equal(stageVideo.paused, true);
+});

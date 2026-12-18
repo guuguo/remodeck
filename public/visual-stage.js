@@ -1,4 +1,4 @@
-import { apiUrl } from "./api-client.js?v=20261216f";
+import { apiUrl } from "./api-client.js?v=20261218d";
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -22,6 +22,7 @@ function defaultTitleForType(type = "") {
     case "chart": return "数据图表";
     case "table": return "数据明细";
     case "media": return "音视频与产物预览";
+    case "files": return "关联文件与源码预览";
     case "panel": return "交互控制面板";
     case "html":
     case "sandbox": return "自定义画布";
@@ -250,6 +251,73 @@ function renderMediaBlockHtml(block = {}, ctx = {}) {
   }).join("") + "</div>";
 }
 
+function splitVisualFileAnchor(rawPath = "") {
+  let clean = String(rawPath || "").trim();
+  let line = 0;
+  let anchorLabel = "";
+  const hashMatch = clean.match(/#L(\d+)(?:-L?\d+)?$/i);
+  if (hashMatch) {
+    line = Number(hashMatch[1]) || 0;
+    anchorLabel = hashMatch[0];
+    clean = clean.slice(0, hashMatch.index);
+  } else {
+    const colonMatch = clean.match(/:(\d+)(?::\d+)?$/);
+    if (colonMatch) {
+      line = Number(colonMatch[1]) || 0;
+      anchorLabel = line ? ("#L" + line) : "";
+      clean = clean.slice(0, colonMatch.index);
+    }
+  }
+  if (/^file:\/\//i.test(clean)) {
+    try {
+      const u = new URL(clean);
+      clean = decodeURIComponent(u.pathname || "");
+      if (/^\/[A-Za-z]:(?:\/|$)/.test(clean)) clean = clean.slice(1);
+    } catch {}
+  }
+  return { cleanPath: clean.trim(), line, anchorLabel };
+}
+
+function renderFilesBlockHtml(block = {}, ctx = {}) {
+  const rawList = Array.isArray(block.items) ? block.items : (Array.isArray(block.files) ? block.files : []);
+  const items = rawList
+    .map((entry) => (typeof entry === "string" ? { path: entry } : entry))
+    .filter((entry) => entry && typeof entry === "object" && (entry.path || entry.src || entry.file))
+    .slice(0, 24);
+  if (!items.length) return "";
+  const headHtml = block.heading ? ('<div class="acv-subhead">' + escapeHtml(block.heading) + "</div>") : "";
+  const cards = items.map((it) => {
+    const rawRef = String(it.path || it.src || it.file || "").trim();
+    const { cleanPath, line: parsedLine, anchorLabel } = splitVisualFileAnchor(rawRef);
+    if (!cleanPath) return "";
+    const line = Number(it.line) || parsedLine || 0;
+    const cwd = String(it.cwd || block.cwd || "").trim();
+    const resolvedPath = resolveMediaTargetPath(cleanPath, cwd);
+    const threadId = String(it.threadId || block.threadId || inferThreadIdFromThreads(cwd, resolvedPath, ctx.threads, ctx.threadId) || "").trim();
+    const slashNorm = cleanPath.replace(/\\/g, "/");
+    const parts = slashNorm.split("/").filter(Boolean);
+    const fileName = String(it.label || it.title || parts[parts.length - 1] || cleanPath);
+    const dirHint = String(it.detail ?? (parts.length > 1 ? parts.slice(0, -1).join("/") : ""));
+    const extMatch = fileName.match(/\.([a-z0-9]{1,8})$/i);
+    const extLabel = (extMatch ? extMatch[1] : "FILE").toUpperCase();
+    const tone = ["good", "warn", "urgent", "accent"].includes(it.tone) ? (" is-" + it.tone) : "";
+    const badgeText = String(it.badge || (line ? ("#L" + line) : (anchorLabel || ""))).trim();
+    const attrs = ' data-local-file-path="' + escapeHtml(resolvedPath) + '"'
+      + (line > 0 ? (' data-local-file-line="' + line + '"') : "")
+      + (threadId ? (' data-local-file-thread-id="' + escapeHtml(threadId) + '"') : "");
+    return '<button type="button" class="acv-file-card' + tone + '"' + attrs + ' title="点击预览 ' + escapeHtml(cleanPath + (line ? ("#L" + line) : "")) + '">'
+      + '<span class="acv-file-ext">' + escapeHtml(extLabel) + "</span>"
+      + '<span class="acv-file-main">'
+      + '<strong class="acv-file-name">' + escapeHtml(fileName) + "</strong>"
+      + (dirHint ? ('<span class="acv-file-meta">' + escapeHtml(dirHint) + "</span>") : "")
+      + "</span>"
+      + (badgeText ? ('<span class="acv-file-badge">' + escapeHtml(badgeText) + "</span>") : "")
+      + "</button>";
+  }).filter(Boolean).join("");
+  if (!cards) return "";
+  return '<div class="acv-files-wrap">' + headHtml + '<div class="acv-files-grid">' + cards + "</div></div>";
+}
+
 function renderPanelBlockHtml(block = {}) {
   const actions = Array.isArray(block.actions) ? block.actions.slice(0, 8) : [];
   const kv = Array.isArray(block.fields) ? block.fields.slice(0, 8) : [];
@@ -259,11 +327,12 @@ function renderPanelBlockHtml(block = {}) {
     + (actions.length ? ('<div class="acv-panel-actions">' + actions.map((act) => {
       const label = escapeHtml(act.label || "执行");
       const cls = act.primary ? "btn-primary btn-xs" : "mo-ctrl-btn";
-      if (act.threadId) return '<button type="button" class="' + cls + '" data-board-open-thread="' + escapeHtml(act.threadId) + '">' + label + "</button>";
-      if (act.topicId) return '<button type="button" class="' + cls + '" data-sprite-focus-topic="' + escapeHtml(act.topicId) + '">' + label + "</button>";
-      if (act.url && /^https?:\/\//i.test(String(act.url))) return '<a class="' + cls + '" href="' + escapeHtml(act.url) + '" target="_blank" rel="noopener noreferrer">' + label + " ↗</a>";
+      if (act.threadId) return '<button type="button" class="' + cls + '" data-acv-panel-action="1" data-board-open-thread="' + escapeHtml(act.threadId) + '">' + label + "</button>";
+      if (act.topicId) return '<button type="button" class="' + cls + '" data-acv-panel-action="1" data-sprite-focus-topic="' + escapeHtml(act.topicId) + '">' + label + "</button>";
+      if (act.url && /^https?:\/\//i.test(String(act.url))) return '<a class="' + cls + '" data-acv-panel-action="1" href="' + escapeHtml(act.url) + '" target="_blank" rel="noopener noreferrer">' + label + " ↗</a>";
       const prompt = String(act.prompt || act.say || act.label || "").trim();
-      return '<button type="button" class="' + cls + '" data-sprite-say="' + escapeHtml(prompt) + '">' + label + "</button>";
+      const targetAttr = act.target ? (' data-acv-panel-target="' + escapeHtml(String(act.target).toLowerCase()) + '"') : "";
+      return '<button type="button" class="' + cls + '" data-acv-panel-action="1"' + targetAttr + ' data-sprite-say="' + escapeHtml(prompt) + '">' + label + "</button>";
     }).join("") + "</div>") : "")
     + "</div>";
 }
@@ -282,6 +351,7 @@ function renderSingleBlockInnerHtml(block = {}, ctx = {}) {
   if (t === "chart") return renderChartBlockHtml(block);
   if (t === "table") return renderTableBlockHtml(block);
   if (t === "media") return renderMediaBlockHtml(block, ctx);
+  if (t === "files") return renderFilesBlockHtml(block, ctx);
   if (t === "panel") return renderPanelBlockHtml(block);
   if (t === "html" || t === "sandbox") return renderSandboxHtmlBlock(block);
   return "";
@@ -317,7 +387,7 @@ export function renderVisualCodeFenceHtml(rawCode = "", { closed = true, showSta
     + '<header class="acv-card-head"><div class="acv-card-titles"><span class="acv-card-badge">展台</span><strong>' + escapeHtml(spec.title || "视觉面板") + "</strong>"
     + (spec.subtitle ? ('<span class="acv-card-sub">' + escapeHtml(spec.subtitle) + "</span>") : "")
     + "</div>"
-    + (showStageButton ? ('<button type="button" class="mo-ctrl-btn acv-expand-btn" data-sprite-action="open-visual-spec" data-visual-raw="' + escapeHtml(encodedSpec) + '"' + threadAttr + ' title="在总管展台抽屉中放大查看">展台放大</button>') : "")
+    + (showStageButton ? ('<button type="button" class="mo-ctrl-btn acv-expand-btn" data-sprite-action="open-visual-spec" data-visual-raw="' + escapeHtml(encodedSpec) + '"' + threadAttr + ' title="放大查看可视化展台卡片">展台放大</button>') : "")
     + '</header><div class="acv-card-body">' + inner + "</div></section>";
 }
 
@@ -367,4 +437,69 @@ export function extractVisualEntriesFromState(messages = [], threads = []) {
     }
   }
   return entries.slice(0, 12);
+}
+
+export const VISUAL_MEDIA_SELECTOR = "video.acv-video, video.file-preview-video, audio.acv-audio, audio.file-preview-audio";
+
+export function isVisualMediaElement(el) {
+  if (!el || typeof el !== "object") return false;
+  if (typeof el.matches === "function") {
+    try {
+      return Boolean(el.matches(VISUAL_MEDIA_SELECTOR));
+    } catch {}
+  }
+  const tag = String(el.tagName || "").toUpperCase();
+  const hasClass = (cls) => Boolean(el.classList?.contains?.(cls));
+  if (tag === "VIDEO") return hasClass("acv-video") || hasClass("file-preview-video");
+  if (tag === "AUDIO") return hasClass("acv-audio") || hasClass("file-preview-audio");
+  return false;
+}
+
+export function pauseOtherVisualMedia(activeMedia = null, root = typeof document !== "undefined" ? document : null) {
+  if (!root || typeof root.querySelectorAll !== "function") return 0;
+  let pausedCount = 0;
+  for (const media of root.querySelectorAll(VISUAL_MEDIA_SELECTOR)) {
+    if (!media || media === activeMedia || media.paused) continue;
+    try {
+      media.pause?.();
+      pausedCount += 1;
+    } catch {}
+  }
+  return pausedCount;
+}
+
+function resolveFullscreenVisualMedia(doc) {
+  const fsEl = doc?.fullscreenElement || doc?.webkitFullscreenElement || null;
+  if (!fsEl) return null;
+  if (isVisualMediaElement(fsEl)) return fsEl;
+  if (typeof fsEl.closest === "function" && fsEl.closest(".acv-media-stage, .file-preview-media-wrap")) {
+    return fsEl.querySelector?.(VISUAL_MEDIA_SELECTOR) || null;
+  }
+  return null;
+}
+
+export function bindVisualMediaExclusivity(doc = typeof document !== "undefined" ? document : null) {
+  if (!doc || typeof doc.addEventListener !== "function") return () => {};
+  const onPlay = (e) => {
+    if (isVisualMediaElement(e?.target)) pauseOtherVisualMedia(e.target, doc);
+  };
+  const onFullscreenChange = () => {
+    const active = resolveFullscreenVisualMedia(doc);
+    if (active) pauseOtherVisualMedia(active, doc);
+  };
+  const onMediaZoom = (e) => {
+    if (isVisualMediaElement(e?.target)) pauseOtherVisualMedia(e.target, doc);
+  };
+  doc.addEventListener("play", onPlay, true);
+  doc.addEventListener("fullscreenchange", onFullscreenChange);
+  doc.addEventListener("webkitfullscreenchange", onFullscreenChange);
+  doc.addEventListener("webkitbeginfullscreen", onMediaZoom, true);
+  doc.addEventListener("enterpictureinpicture", onMediaZoom, true);
+  return () => {
+    doc.removeEventListener?.("play", onPlay, true);
+    doc.removeEventListener?.("fullscreenchange", onFullscreenChange);
+    doc.removeEventListener?.("webkitfullscreenchange", onFullscreenChange);
+    doc.removeEventListener?.("webkitbeginfullscreen", onMediaZoom, true);
+    doc.removeEventListener?.("enterpictureinpicture", onMediaZoom, true);
+  };
 }

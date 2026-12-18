@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { formatCompositeThreadId, registerDynamicProvider } from "../composite-id.mjs";
 import { defaultDataDir } from "../instance-identity.mjs";
@@ -52,6 +52,17 @@ const WEB_READ_PROTOCOL_PROMPT = [
   '- search_code: {"query":"关键词","dir":"."}',
   '- memory_read: {"query":"关键词"}',
   "当你已掌握足够信息、或只需直接给用户最终结论/方案时，请不要输出 remodeck-tool 代码块，直接用自然语言回复即可。",
+].join("\n");
+
+const WEB_VISUAL_STAGE_PROMPT = [
+  "[RemoDeck ac-view 统一视觉展台协议]",
+  "RemoDeck 前端原生支持 `ac-view` 高级可视化卡片渲染（自动同步至总管「展台」）。当回复包含指标、对比表、结构化结论、音视频/图片预览或关联代码文件时，请用 ` ```ac-view ` 标准 JSON 代码块替代纯文本文件列表罗列：",
+  '- `metrics`：{ "type": "metrics", "items": [{ "label": "核心指标", "value": "42", "unit": "项", "tone": "good" }] }',
+  '- `chart`：{ "type": "chart", "chartType": "hbar", "heading": "排行对比", "items": [{ "label": "模块A", "value": 18 }] }',
+  '- `table`：{ "type": "table", "heading": "结构化清单", "columns": ["模块", "结论"], "rows": [["A", "已通过"]] }',
+  '- `media`：{ "type": "media", "items": [{ "path": "相对路径.mp4", "title": "产物预览" }] }',
+  '- `files`：{ "type": "files", "heading": "关键文件", "items": [{ "path": "src/app.mjs#L12", "badge": "定位", "tone": "accent" }] }',
+  '支持通过 { "title": "看板标题", "subtitle": "副标题", "blocks": [...] } 组合复合看板（严禁 JSON 注释或尾逗号）。',
 ].join("\n");
 
 export function parseWebToolCall(text = "") {
@@ -366,7 +377,21 @@ export class WebProvider {
         if (!raw) return;
         const parsed = JSON.parse(raw);
         for (const thread of parsed?.threads || []) {
-          if (thread?.rawId) this.#threads.set(thread.rawId, thread);
+          if (!thread?.rawId) continue;
+          const tail = thread.turns?.at(-1);
+          if (tail?.mcpOpen) {
+            const pending = await readFile(this.#progressPath(thread), "utf8").catch((err) => {
+              if (err.code === "ENOENT") return "";
+              throw err;
+            });
+            const progress = pending && JSON.parse(pending);
+            if (progress && progress.turn.id === tail.id) {
+              thread.turns[thread.turns.length - 1] = progress.turn;
+              thread.updatedAt = progress.turn.updatedAt;
+              thread.preview = progress.preview;
+            }
+          }
+          this.#threads.set(thread.rawId, thread);
         }
       })().catch((err) => {
         this.#loaded = null;
@@ -376,14 +401,22 @@ export class WebProvider {
     await this.#loaded;
   }
 
-  #save() {
+  #progressPath(thread) {
+    return `${this.#dataPath}.${encodeURIComponent(thread.rawId)}.progress.json`;
+  }
+
+  #save(progressThread = null) {
     if (!this.#dataPath) return Promise.resolve();
-    const json = JSON.stringify({ version: 1, threads: [...this.#threads.values()] }, null, 2);
+    // The first step anchors the turn in the main file. Later steps replace only its open tail.
+    const path = progressThread ? this.#progressPath(progressThread) : this.#dataPath;
+    const json = progressThread
+      ? JSON.stringify({ turn: progressThread.turns.at(-1), preview: progressThread.preview })
+      : JSON.stringify({ version: 1, threads: [...this.#threads.values()] }, null, 2);
     this.#writes = this.#writes.catch(() => {}).then(async () => {
-      await mkdir(dirname(this.#dataPath), { recursive: true, mode: 0o700 });
-      const tmp = `${this.#dataPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
       await writeFile(tmp, json, { mode: 0o600 });
-      await rename(tmp, this.#dataPath);
+      await rename(tmp, path);
     });
     return this.#writes;
   }
@@ -616,18 +649,18 @@ export class WebProvider {
     turn.completedAt = nowSec;
     thread.updatedAt = nowSec;
     thread.preview = cleanPreviewText(autoText, 120);
-    await this.#save();
+    await this.#save(reuseTurn ? thread : null);
 
     if (created) {
       this.#emit("thread_list_changed", site.id, thread.rawId, {});
     }
-    this.#emit("item_completed", site.id, thread.rawId, { turnId: turn.id, item: toolItem });
-    this.#emit("turn_completed", site.id, thread.rawId, {
+    this.#emit("item_completed", site.id, thread.rawId, {
       turnId: turn.id,
-      status: "completed",
-      lastAgentMessage: autoText,
+      item: toolItem,
       mcpAutoStep: true,
-      error: null,
+      firstStep: !reuseTurn,
+      updatedAt: thread.updatedAt,
+      preview: thread.preview,
     });
     return {
       threadId: formatCompositeThreadId(this.id, site.id, thread.rawId),
@@ -758,6 +791,9 @@ export class WebProvider {
     }
 
     await this.#save();
+    if (this.#dataPath && reuseOpenTurn) {
+      await rm(this.#progressPath(thread), { force: true }).catch(() => {});
+    }
 
     const compositeThreadId = formatCompositeThreadId(this.id, site.id, thread.rawId);
     if (created) {
@@ -878,6 +914,7 @@ export class WebProvider {
       if (thread.permissionMode !== "plan") {
         sections.push(WEB_READ_PROTOCOL_PROMPT);
       }
+      sections.push(WEB_VISUAL_STAGE_PROMPT);
     }
 
     if (cwd) {

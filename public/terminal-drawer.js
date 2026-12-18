@@ -1,4 +1,4 @@
-import { apiGet, apiPost, apiRequest } from "./api-client.js?v=20261216f";
+import { apiGet, apiPost, apiRequest } from "./api-client.js?v=20261218d";
 
 const HEIGHT_STORAGE_KEY = "ac-terminal-drawer-height";
 const DEFAULT_HEIGHT = 290;

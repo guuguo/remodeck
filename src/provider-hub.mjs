@@ -48,6 +48,7 @@ import { WebProvider } from "./providers/web-provider.mjs";
 import { ZCodeProvider } from "./providers/zcode-provider.mjs";
 import { isTurboPermissionMode, normalizePermissionMode } from "./permissions.mjs";
 import { isSubpathOrEqual, isUserHomePath, resolveUserHome } from "./platform.mjs";
+import { VISUAL_STAGE_SKILL_NAME, skillTargetPaths } from "./skill-sync.mjs";
 import { readClaudeDesktopSessionsMeta } from "./providers/profile-discovery.mjs";
 import {
   classifyProfileError,
@@ -4067,6 +4068,25 @@ export class ProviderHub {
     }
   }
 
+  #visualStagePointer({ provider = "", cwd = "", hasProjectContext = false } = {}) {
+    if (provider === "web") return "";
+    if (!hasProjectContext) {
+      const cleanCwd = String(cwd || "").trim();
+      if (!cleanCwd || !existsSync(cleanCwd)) return "";
+      try {
+        const homeDir = resolveUserHome(this.#env);
+        if (!homeDir) return "";
+        const targets = skillTargetPaths({ homeDir, skillName: VISUAL_STAGE_SKILL_NAME });
+        const clientKey = provider === "claude" ? "claude" : (provider === "antigravity" ? "antigravity" : "codex");
+        const installed = existsSync(targets[clientKey]) || Object.values(targets).some((p) => existsSync(p));
+        if (!installed) return "";
+      } catch {
+        return "";
+      }
+    }
+    return "[视觉展台] 当前会话运行在 RemoDeck 控制台：当回复包含指标对比、趋势分布、结构化明细、生成的音视频/图片预览或关键变更文件时，可按 remodeck-visual-stage 技能附上 ```ac-view JSON 卡片（支持 metrics / chart / table / media / files / panel / html）；普通对话无需附带。";
+  }
+
   async #buildTaskPromptLine(task, { currentCwd = "", excludeThreadId = "", parentTask = null } = {}) {
     if (!task?.id || !this.#taskStore) return "";
     const parent = parentTask || (task.parentId ? await this.#taskStore.get(task.parentId).catch(() => null) : null);
@@ -4230,7 +4250,10 @@ export class ProviderHub {
             parentTask: preparedTask.parent,
           })
         : "";
-      const injectedLines = [brief, taskLine].filter(Boolean);
+      const visualLine = (!internal && memoryBrief && provider !== "web" && !isSlash)
+        ? this.#visualStagePointer({ provider, cwd, hasProjectContext: Boolean(brief || taskLine) })
+        : "";
+      const injectedLines = [brief, taskLine, visualLine].filter(Boolean);
       res = await impl.startThread({
         profileId,
         cwd,

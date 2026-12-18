@@ -1,8 +1,8 @@
-import { apiGet, apiPost } from "./api-client.js?v=20261216f";
-import { renderPasteResult } from "./unified-accounts.js?v=20261216f";
-import { t as translate } from "./i18n.js?v=20261216f";
-import { escapeHtml } from "./markdown.js?v=20261216f";
-import { apiTemplate, authorizeProfileWrite, createAccount, humanizeApiError, normalizeApiInput } from "./account-setup.js?v=20261216f";
+import { apiGet, apiPost } from "./api-client.js?v=20261218d";
+import { renderPasteResult } from "./unified-accounts.js?v=20261218d";
+import { t as translate } from "./i18n.js?v=20261218d";
+import { escapeHtml } from "./markdown.js?v=20261218d";
+import { apiTemplate, authorizeProfileWrite, createAccount, humanizeApiError, normalizeApiInput } from "./account-setup.js?v=20261218d";
 
 const t = (key, vars) => translate(key, vars, typeof window === "undefined" ? "zh-CN" : undefined);
 

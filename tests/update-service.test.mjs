@@ -1668,7 +1668,7 @@ test("UpdateService.applyUpdate reuses working proxy for git pull and npm instal
   assert.equal(restartCalled, true);
 });
 
-test("parseReleaseNotes parses top v0.2.11 entry cleanly from RELEASE_NOTES.md and RELEASE_NOTES.en.md", async () => {
+test("parseReleaseNotes parses top v0.2.12 entry cleanly from RELEASE_NOTES.md and RELEASE_NOTES.en.md", async () => {
   const { fileURLToPath } = await import("node:url");
   const [zhRaw, enRaw] = await Promise.all([
     readFile(fileURLToPath(new URL("../RELEASE_NOTES.md", import.meta.url)), "utf8"),
@@ -1678,14 +1678,14 @@ test("parseReleaseNotes parses top v0.2.11 entry cleanly from RELEASE_NOTES.md a
   const zhEntries = parseReleaseNotes(zhRaw, { locale: "zh" });
   const enEntries = parseReleaseNotes(enRaw, { locale: "en" });
 
-  assert.equal(zhEntries[0]?.version, "0.2.11");
+  assert.equal(zhEntries[0]?.version, "0.2.12");
   assert.ok(zhEntries[0]?.summary?.length > 10, "RELEASE_NOTES.md top summary must be non-empty");
   assert.equal(zhEntries[0]?.items?.length, 12);
   assert.ok(zhEntries[0].items.some((item) => item.category === "new"));
   assert.ok(zhEntries[0].items.some((item) => item.category === "improve"));
   assert.ok(zhEntries[0].items.some((item) => item.category === "fix"));
 
-  assert.equal(enEntries[0]?.version, "0.2.11");
+  assert.equal(enEntries[0]?.version, "0.2.12");
   assert.ok(enEntries[0]?.summary?.length > 10, "RELEASE_NOTES.en.md top summary must be non-empty");
   assert.equal(enEntries[0]?.items?.length, 12);
   assert.ok(enEntries[0].items.some((item) => item.category === "new"));

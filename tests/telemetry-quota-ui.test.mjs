@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hasElapsedQuotaReset, renderAgentTelemetryBarHtml } from "../public/instance-switcher.js";
+import { expiredCodexCreditProfile, hasElapsedQuotaReset, renderAgentTelemetryBarHtml, renderInstanceManagerListHtml } from "../public/instance-switcher.js";
 
 function renderQuota(windows, options = {}) {
   return renderAgentTelemetryBarHtml([{
@@ -134,4 +134,54 @@ test("hasElapsedQuotaReset detects expired resetsAt windows across profiles", ()
       buckets: [{ id: "3p-5h", remainingPercent: 0, resetsAt: (nowSec - 5) * 1000 }],
     },
   }], nowSec), true);
+});
+
+test("Codex reset credits are independent of ordinary credits and the expiry countdown", () => {
+  const profile = { provider: "codex", id: "work", installed: true, authenticated: true,
+    quota: { credits: { balance: "100" }, resetCreditsAvailable: 2 } };
+  const render = (refreshing = false) => renderAgentTelemetryBarHtml([profile], {}, { expanded: true, refreshing });
+  assert.match(render(), /data-reset-codex-quota="work"[^>]*>重置额度（剩 2 次）/);
+  assert.match(render(), /到期时间未提供/);
+  assert.match(render(true), /data-reset-codex-quota="work" disabled/);
+  profile.quota.resetCreditsAvailable = 0;
+  assert.match(render(), /剩余重置次数为 0/);
+  assert.doesNotMatch(render(), /data-reset-codex-quota/);
+  profile.quota.resetCreditsAvailable = null;
+  assert.doesNotMatch(render(), /重置次数|data-reset-codex-quota/);
+  profile.quota.resetCreditsAvailable = 3;
+  profile.provider = "claude";
+  assert.doesNotMatch(render(), /data-reset-codex-quota/);
+});
+
+test("Codex reset credit expiry uses local date and time on both surfaces, independently of the weekly reset", () => {
+  const year = new Date().getFullYear() + 1;
+  const expiry = new Date(year, 0, 2, 9, 5).getTime() / 1000;
+  const profile = { provider: "codex", id: "work", installed: true, authenticated: true,
+    quota: { resetCreditsAvailable: 2, resetCreditExpiresAt: expiry, windows: { weekly: { resetsAt: expiry + 86400, remainingPercent: 76 } } } };
+  const render = () => renderAgentTelemetryBarHtml([profile], {}, { expanded: true });
+  for (const html of [render(), renderInstanceManagerListHtml([profile])]) {
+    assert.ok(html.includes(`最早 ${year}/01/02 09:05 到期`));
+  }
+  assert.equal(hasElapsedQuotaReset([profile], expiry - 1), false);
+  assert.equal(expiredCodexCreditProfile([profile], expiry - 1), undefined);
+  assert.equal(expiredCodexCreditProfile([profile], expiry), "work");
+  assert.equal(hasElapsedQuotaReset([profile], expiry), false);
+  profile.quota.resetCreditsAvailable = 1;
+  const sameYear = renderAgentTelemetryBarHtml([profile], {}, { expanded: true, nowSec: expiry - 3600 });
+  assert.match(sameYear, />01\/02 09:05 到期</);
+  profile.quota.resetCreditExpiresAt = null;
+  assert.match(render(), /长期有效/);
+  assert.equal(hasElapsedQuotaReset([profile], expiry), false);
+  profile.quota.resetCreditsAvailable = 0;
+  assert.doesNotMatch(render(), /长期有效|reset-credit-expiry/);
+});
+
+test("Claude reset hint links to Usage without presenting the cache expiry as a redemption deadline", () => {
+  const profile = { provider: "claude", id: "work", installed: true, authenticated: true,
+    quota: { resetHintValidUntilMs: Date.now() + 60000 } };
+  const render = () => renderAgentTelemetryBarHtml([profile], {}, { expanded: true });
+  assert.match(render(), /data-claude-reset-hint href="https:\/\/claude\.ai\/settings\/usage"/);
+  assert.doesNotMatch(render(), /data-reset-codex-quota|剩余重置次数|到期时间/);
+  profile.quota.resetHintValidUntilMs = Date.now() - 1;
+  assert.doesNotMatch(render(), /data-claude-reset-hint/);
 });

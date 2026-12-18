@@ -1,7 +1,7 @@
-import { t } from "./i18n.js?v=20261216f";
-import { apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261216f";
-import { renderMarkdown } from "./markdown.js?v=20261216f";
-import { replaceHtmlPreservingUiState } from "./dom-preserve.js?v=20261216f";
+import { t } from "./i18n.js?v=20261218d";
+import { apiPost, apiRequest, apiUrl, isDemoMode } from "./api-client.js?v=20261218d";
+import { renderMarkdown } from "./markdown.js?v=20261218d";
+import { replaceHtmlPreservingUiState } from "./dom-preserve.js?v=20261218d";
 import {
   buildSpriteOpeningBriefing,
   buildSpriteTicketReply,
@@ -19,10 +19,11 @@ import {
   renderSpriteFullscreenHtml,
   renderSpritePhoneCallHtml,
   saveSpritePrefs,
-} from "./sprite-assistant.js?v=20261216f";
+} from "./sprite-assistant.js?v=20261218d";
 export { resolveTopicSignalNavigation };
-import { createSpriteAudioPipeline } from "./sprite-audio-pipeline.js?v=20261216f";
-import { createSpritePhoneController } from "./sprite-phone-controller.js?v=20261216f";
+import { createSpriteAudioPipeline } from "./sprite-audio-pipeline.js?v=20261218d";
+import { createSpritePhoneController } from "./sprite-phone-controller.js?v=20261218d";
+import { pauseOtherVisualMedia } from "./visual-stage.js?v=20261218d";
 
 const SPRITE_LAST_BRIEF_KEY = "agentControl.sprite.lastOpeningBrief.v1";
 
@@ -658,12 +659,19 @@ export function createSpriteController({
       state.sprite.speakerphoneEchoGate = state.sprite.speakerphoneEchoGate === "strict" ? "smart" : "strict";
       renderSpriteAssistantMount();
     } else if (sAct === "toggle-visual-stage") {
+      if (state.sprite.visualStageOpen) {
+        const stageEl = getDoc()?.querySelector?.(".butler-visual-stage");
+        if (stageEl) pauseOtherVisualMedia(null, stageEl);
+      }
       state.sprite.visualStageOpen = !state.sprite.visualStageOpen;
       renderSpriteAssistantMount();
     } else if (sAct === "close-visual-stage") {
+      const stageEl = getDoc()?.querySelector?.(".butler-visual-stage");
+      if (stageEl) pauseOtherVisualMedia(null, stageEl);
       state.sprite.visualStageOpen = false;
       renderSpriteAssistantMount();
     } else if (sAct === "open-visual-spec") {
+      pauseOtherVisualMedia(null, getDoc());
       state.sprite.activeVisualThreadId = spriteActionBtn?.dataset?.visualThreadId || "";
       const encoded = spriteActionBtn?.dataset?.visualRaw || "";
       if (encoded) {

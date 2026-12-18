@@ -1,6 +1,6 @@
-import { renderUnifiedAccountRows } from "./unified-accounts.js?v=20261216f";
-import { accountTypeLabel, credentialSourceLabel, MISSING_KEY_HINT } from "./account-setup.js?v=20261216f";
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261216f";
+import { renderQuotaResetAction, renderUnifiedAccountRows } from "./unified-accounts.js?v=20261218d";
+import { accountTypeLabel, credentialSourceLabel, MISSING_KEY_HINT } from "./account-setup.js?v=20261218d";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261218d";
 
 export const PROVIDER_META = Object.freeze({
   all: { id: "all", label: "全部", short: "全部" },
@@ -1690,7 +1690,7 @@ export function renderAgentTelemetryBarHtml(profiles = [], telemetry = null, {
           ${expanded ? `<button type="button" class="telemetry-card-filter ${isFiltered ? "is-active" : ""}" data-telemetry-filter-provider="${escapeAttrHtml(prov)}" title="${isFiltered ? "取消只看此 Agent" : "只看此 Agent"}">${isFiltered ? "取消筛选" : "只看"}</button>` : ""}
         </div>
       </div>
-      <div class="telemetry-card-quotas">${chipsHtml}</div>
+      <div class="telemetry-card-quotas">${chipsHtml}${renderQuotaResetAction(item.profiles[0], refreshing, nowSec)}</div>
       ${meterPct != null ? `<div class="telemetry-meter"><span class="telemetry-meter-fill is-${meterTone}" style="width:${meterPct}%"></span></div>` : ""}
     </div>`;
   }).join("");
@@ -2188,11 +2188,12 @@ export function renderProfilePillsHtml(profiles = [], {
 
 export function renderInstanceManagerListHtml(profiles = [], {
   provider = "codex",
+  refreshing = false,
   probingKeys = new Set(),
   hostName = "",
   isRemoteRequest = false,
 } = {}) {
-  return renderUnifiedAccountRows(profiles, { provider, probingKeys, hostName, isRemoteRequest });
+  return renderUnifiedAccountRows(profiles, { provider, probingKeys, hostName, isRemoteRequest, refreshing });
 }
 
 export function filterProfilesByProvider(profiles = [], provider = "all") {
@@ -2388,6 +2389,11 @@ export function formatQuotaResetRelative(resetsAtSec, nowSec = Math.floor(Date.n
   const days = Math.floor(hours / 24);
   const remHours = hours % 24;
   return remHours > 0 ? `${days}天${remHours}小时后重置` : `${days}天后重置`;
+}
+
+export function expiredCodexCreditProfile(profiles, nowSec) {
+  return profiles.find(({ provider, quota }) => provider === "codex" && quota?.resetCreditsAvailable > 0
+    && quota.resetCreditExpiresAt > 0 && quota.resetCreditExpiresAt <= nowSec)?.id;
 }
 
 export function hasElapsedQuotaReset(profiles = [], nowSec = Math.floor(Date.now() / 1000)) {

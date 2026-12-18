@@ -1027,3 +1027,75 @@ test("GET /api/thread?detail=compact offloads inline images and lazy-loads turn 
   );
   assert.equal(missingTurnRes.status, 404);
 });
+
+test("Codex quota resets target only the chosen profile and survive rolling updates", async (t) => {
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-quota-reset-"));
+  const profiles = ["default", "alt"].map((id) => ({ id, home: resolve(root, id) }));
+  for (const { home } of profiles) {
+    await mkdir(home);
+    await writeFile(resolve(home, ".mock-reset-count"), home === profiles[0].home ? "2" : "1");
+  }
+  const srv = await createAgentControlServer({
+    port: 0, disableRelay: true, disableTunnel: true, disableUpdateCheck: true,
+    dataDir: resolve(root, "data"),
+    env: {
+      ...process.env, HOME: root, USERPROFILE: root, CODEX_HOME: profiles[0].home,
+      AGENT_CONTROL_DISABLE_AUTOMATIONS: "1", AGENT_CONTROL_AUTO_INSTALL_CLI: "0",
+      CODEX_BIN: MOCK_CODEX_BIN, CLAUDE_BIN: MOCK_CLAUDE_BIN, AGY_BIN: MOCK_AGY_BIN,
+      AGENT_CONTROL_CODEX_HOMES: JSON.stringify(profiles),
+    },
+  });
+  t.after(async () => {
+    await srv.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await srv.start();
+  const refresh = async () => (await jsonReq(srv.url, "/api/quotas/refresh", { method: "POST", body: {} })).data.byKey;
+  const reset = (profileId) => jsonReq(srv.url, "/api/quotas/codex/reset", { method: "POST", body: { profileId, home: profiles.find((p) => p.id === profileId)?.home } });
+  const before = await refresh();
+  assert.equal(before["codex:alt"].resetCreditsAvailable, 1);
+  assert.equal(before["codex:alt"].resetCreditExpiresAt, 4102444800);
+  assert.equal(before["codex:default"].resetCreditExpiresAt, 4070908800);
+  const codex = srv.hub.getProvider("codex");
+  let snapshot;
+  await waitFor(() => {
+    void codex.readRateLimits("alt").then((entry) => { snapshot = entry; });
+    return snapshot?.source === "rpc-push";
+  });
+  assert.equal(snapshot.resetCreditsAvailable, 1);
+  assert.equal(snapshot.resetCreditExpiresAt, 4102444800);
+  assert.equal((await reset("")).status, 400);
+  assert.equal((await reset("missing")).status, 404);
+  assert.equal((await reset("alt")).data.outcome, "reset");
+  const after = await refresh();
+  assert.equal(after["codex:default"].resetCreditsAvailable, 2);
+  assert.equal(after["codex:alt"].resetCreditsAvailable, 0);
+  assert.equal(after["codex:alt"].resetCreditExpiresAt, undefined);
+  assert.equal(after["codex:alt"].primary.remainingPercent, 100);
+  assert.equal((await reset("alt")).data.outcome, "noCredit");
+});
+
+test("Codex refuses ambiguous and stale reset targets after the same profile ID changes home", async (t) => {
+  const { CodexProvider } = await import("../src/providers/codex-provider.mjs");
+  const root = await mkdtemp(resolve(os.tmpdir(), "ac-quota-home-"));
+  const a = resolve(root, "a"), b = resolve(root, "b");
+  for (const home of [a, b]) {
+    await mkdir(home);
+    await writeFile(resolve(home, ".mock-reset-count"), home === a ? "2" : "1");
+  }
+  const env = { ...process.env, HOME: root, USERPROFILE: root, CODEX_BIN: MOCK_CODEX_BIN,
+    AGENT_CONTROL_CODEX_HOMES: JSON.stringify([{ id: "work", home: a }]) };
+  const provider = new CodexProvider({ env, dataDir: root });
+  t.after(async () => { await provider.close(); await rm(root, { recursive: true, force: true }); });
+  await provider.refreshProfiles();
+  assert.equal((await provider.readRateLimits("work", { refresh: true })).resetCreditsAvailable, 2);
+  env.AGENT_CONTROL_CODEX_HOMES = JSON.stringify([{ id: "work", home: b }]);
+  await provider.refreshProfiles();
+  await assert.rejects(provider.consumeRateLimitResetCredit("work", { home: a }), { status: 409 });
+  assert.equal((await provider.readRateLimits("work", { refresh: true })).resetCreditsAvailable, 1);
+  assert.equal((await provider.consumeRateLimitResetCredit("work", { home: b })).outcome, "reset");
+  assert.equal(await readFile(resolve(a, ".mock-reset-count"), "utf8"), "2");
+  env.AGENT_CONTROL_CODEX_HOMES = JSON.stringify([{ id: "work", home: a }, { id: "work", home: b }]);
+  await provider.refreshProfiles();
+  await assert.rejects(provider.consumeRateLimitResetCredit("work", { home: a }), { status: 409 });
+});

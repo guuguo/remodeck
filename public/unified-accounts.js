@@ -1,7 +1,7 @@
-import { t as translate } from "./i18n.js?v=20261216f";
-import { iconSvg } from "./icons.js?v=20261216f";
-import { escapeHtml } from "./markdown.js?v=20261216f";
-import { accountTypeLabel, credentialSourceLabel, isRemoteHost } from "./account-setup.js?v=20261216f";
+import { t as translate } from "./i18n.js?v=20261218d";
+import { iconSvg } from "./icons.js?v=20261218d";
+import { escapeHtml } from "./markdown.js?v=20261218d";
+import { accountTypeLabel, credentialSourceLabel, isRemoteHost } from "./account-setup.js?v=20261218d";
 
 const t = (key, vars) => translate(key, vars, typeof window === "undefined" ? "zh-CN" : undefined);
 
@@ -25,7 +25,28 @@ function accountStatusMeta(profile = {}) {
   return { dotClass: "is-unknown", text: profile?.ready ? t("已就绪") : t("待测") };
 }
 
-export function renderUnifiedAccountRows(profiles = [], { provider = "codex", probingKeys = new Set(), hostName = "", isRemoteRequest = false } = {}) {
+function resetCreditExpiryLabel(quota, nowSec) {
+  const expiry = quota.resetCreditExpiresAt;
+  if (expiry === null) return t("长期有效");
+  const date = new Date(expiry * 1000);
+  if (!Number.isFinite(date.getTime()) || expiry <= nowSec) return t("到期时间未提供");
+  const pad = (value) => String(value).padStart(2, "0");
+  const year = date.getFullYear() === new Date(nowSec * 1000).getFullYear() ? "" : `${date.getFullYear()}/`;
+  const time = `${year}${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return t(quota.resetCreditsAvailable > 1 ? "最早 {time} 到期" : "{time} 到期", { time });
+}
+
+export function renderQuotaResetAction(profile, refreshing, nowSec = Math.floor(Date.now() / 1000)) {
+  if (profile?.provider === "claude" && profile.quota?.resetHintValidUntilMs > Date.now()) {
+    return `<a class="btn-secondary btn-xs" data-claude-reset-hint href="https://claude.ai/settings/usage" target="_blank" rel="noopener noreferrer">${t("有未用重置机会，前往 Claude 查看")}</a>`;
+  }
+  const count = profile?.quota?.resetCreditsAvailable;
+  if (profile?.provider !== "codex" || !Number.isSafeInteger(count) || count < 0) return "";
+  if (!count) return `<span class="telemetry-quota-chip is-muted">${t("剩余重置次数为 0")}</span>`;
+  return `<button type="button" class="btn-secondary btn-xs" data-reset-codex-quota="${escapeHtml(profile.id)}" ${refreshing ? "disabled" : ""}>${t("重置额度（剩 {count} 次）", { count })}<small class="reset-credit-expiry">${resetCreditExpiryLabel(profile.quota, nowSec)}</small></button>`;
+}
+
+export function renderUnifiedAccountRows(profiles = [], { provider = "codex", probingKeys = new Set(), hostName = "", isRemoteRequest = false, refreshing = false } = {}) {
   const list = profiles.filter((p) => p.provider === provider);
   if (!list.length) list.push({ provider, id: "default", installed: false });
   return list.map((p) => {
@@ -68,8 +89,10 @@ export function renderUnifiedAccountRows(profiles = [], { provider = "codex", pr
       ${metaParts.length ? `<div class="instance-mgr-meta">${escapeHtml(metaParts.join(" · "))}</div>` : ""}
       ${dirText ? `<div class="instance-path-row"><span class="instance-mgr-path" title="${escapeHtml(dirText)}">${escapeHtml(dirText)}</span>${openFolder}</div>` : ""}
       ${missing ? `<p class="account-shell-hint"><a href="#" data-read-login-shell="${id}">${t("从登录 Shell 读取一次")}</a></p>` : ""}
-      ${quota ? `<div class="account-quota${lowQuota ? " is-low" : ""}">${escapeHtml(quota)}</div>` : ""}</div>
+      ${quota ? `<div class="account-quota${lowQuota ? " is-low" : ""}">${escapeHtml(quota)}</div>` : ""}
+      ${renderQuotaResetAction(p, refreshing)}</div>
       <div class="instance-mgr-actions"><span data-account-primary>${primary}</span><details class="account-more"><summary class="account-more-trigger" aria-label="${t("更多操作")}">⋯</summary><div class="account-more-menu">
+      ${p.health?.disabled ? button(`data-toggle-disable-profile="${id}" data-profile-provider="${engine}" data-next-disabled="0"`, "重新启用") : ""}
       ${p.provider === "codex" ? button(`data-template-account="${id}"`, "以它为模板新建") : ""}
       ${["codex", "claude"].includes(p.provider) ? button(`data-config-${engine}-api="${id}"`, "编辑 API") : ""}
       ${api && p.provider === "codex" ? button(`data-clone-account="${id}" data-account-provider="${engine}"`, "复制为独立账号") : ""}

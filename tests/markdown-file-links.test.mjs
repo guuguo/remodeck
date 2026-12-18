@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
-import { escapeHtml, renderMarkdown } from "../public/markdown.js";
+import { escapeHtml, renderHtmlPreviewFrame, renderMarkdown } from "../public/markdown.js";
 
 const threadId = "codex:default:preview-test";
 const basePath = "story-demo/小说/目录.md";
@@ -44,38 +44,36 @@ test("预览使用服务端解析出的实际目录，二次点击沿用新文�
 });
 
 test("HTML links and closed HTML fences support preview without injecting code into the page", () => {
-  const content = '<h1>Example</h1><script>document.title="test"</script>';
+  const content = '<h1>Example</h1><script>document.title="test"</script></iframe><img src="x">';
   for (const lang of ["htm", "HTML"]) {
     const path = "demo." + lang;
     assert.ok(renderMarkdown("[示例](" + path + ")", { threadId }).includes('data-local-file-path="' + path + '"'));
     const fence = "```" + lang + "\n" + content;
-    assert.doesNotMatch(renderMarkdown(fence), /data-preview-html/);
+    assert.doesNotMatch(renderMarkdown(fence), /data-preview-html|<iframe|data-lang="[^"]+" hidden/);
     const html = renderMarkdown(fence + "\n```");
-    assert.match(html, /data-preview-html/);
-    assert.ok(html.includes(escapeHtml(content)));
-    assert.doesNotMatch(html, /<script>|<iframe/);
+    assert.match(html, /data-preview-html aria-pressed="true"/);
+    assert.ok(html.includes(renderHtmlPreviewFrame(content)));
+    assert.ok(html.includes(`data-lang="${lang}" hidden><code>${escapeHtml(content)}</code>`));
+    assert.equal(html.match(/<\/iframe>/g)?.length, 1);
+    assert.doesNotMatch(html, /<script>|<img|allow-same-origin/);
   }
   assert.doesNotMatch(renderMarkdown("```js\n1\n```"), /data-preview-html/);
 });
 
 test("HTML file preview uses an isolated frame and keeps raw or truncated source escaped", async () => {
   const source = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
-  const body = { replaceChildren(frame) { this.frame = frame; } };
+  const body = { innerHTML: "", querySelector: () => null };
   const meta = { kind: "code", language: "html", content: '<h1>Example</h1>' };
   const context = vm.createContext({
-    $: () => body, escapeHtml, meta, t: (key) => key, formatByteSize: String,
-    document: { createElement(tag) { return { tag, setAttribute(key, val) { this[key] = val; } }; } },
+    $: () => body, escapeHtml, meta, renderHtmlPreviewFrame, formatByteSize: String,
   });
   vm.runInContext(source.slice(source.indexOf("function renderFileCodeLinesHtml("), source.indexOf("function syncFilePreviewDownloadButton(")), context);
-  context.renderFilePreviewBody(meta);
-  assert.equal(body.frame.tag, "iframe");
-  assert.equal(body.frame.sandbox, "allow-scripts");
-  assert.equal(body.frame.referrerPolicy, "no-referrer");
-  assert.match(body.frame.srcdoc, /Content-Security-Policy.*default-src 'none'.*<h1>Example/);
+  context.renderFilePreviewBody({ ...meta, startLine: 1 });
+  assert.match(body.innerHTML, /<iframe .*sandbox="allow-scripts" referrerpolicy="no-referrer"/);
+  assert.match(body.innerHTML, /srcdoc=".*Content-Security-Policy.*default-src &#39;none&#39;.*&lt;h1&gt;Example/);
   for (const rawMode of [true, false]) {
-    body.frame = null;
     context.renderFilePreviewBody({ ...meta, truncated: !rawMode }, { rawMode });
-    assert.equal(body.frame, null);
+    assert.doesNotMatch(body.innerHTML, /<iframe/);
     assert.ok(body.innerHTML.includes(escapeHtml(meta.content)));
   }
 });

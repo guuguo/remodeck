@@ -2,6 +2,31 @@
 
 > Plain-language English release notes for end users covering key additions, improvements, and fixes in each version. Keep this file in sync with `RELEASE_NOTES.md` whenever user-visible changes ship; the in-app "Version & Updates" modal loads it automatically for non-Chinese UI locales.
 
+## v0.2.12 (2026-12-18) — Quota resets, original images, and the Visual Stage
+
+Check available resets, keep original image files, and explore charts and files directly in a conversation.
+
+### Added
+
+- Live monitoring and account management show remaining Codex resets and the earliest known expiration. Review the account and confirm before spending a reset.
+- When Claude Code reports an unused reset, open Claude’s official usage page from the account or quota panel to check and use it.
+- Select Original for any pasted, dropped, or attached image. Sending saves the unchanged file on the host and shares its path with the conversation. Each original can be up to 15 MB.
+- Expand Visual Stage cards in the current conversation, open linked files, ask follow-up questions, or move a card to the Command Deck.
+- Copy or download Mermaid diagrams as PNGs. Each diagram can use a light or dark theme or follow the page.
+
+### Improved
+
+- MCP settings show separate instructions for ChatGPT and Gemini and hide credentials by default. Search projects and skills, review selected items, or undo pending changes.
+- Collapse individual projects in sidebar search results. Changing the query reopens matching projects. Clearing it restores your previous layout.
+- Web AI now updates only the affected conversation and current turn during a series of MCP tool calls, reducing list refreshes and disk writes.
+- HTML files and complete HTML code blocks open in preview mode with a source toggle. Links with line numbers go straight to the relevant source.
+
+### Fixed
+
+- Changing account directories no longer reuses the previous account’s quota data. A reset stops if the account no longer matches your confirmation.
+- Switching accounts, tasks, or conversations during an original image upload no longer sends it to the new destination. Failed Visual Stage follow-ups preserve your draft and attachments.
+- Closing a Visual Stage preview stops its video from resuming in the background. Starting another video or audio clip pauses the previous one.
+
 ## v0.2.11 (2026-12-16) — Command Deck, Web AI Bridge, and Conversation Previews
 
 Summary: Track projects in the Command Deck, preview HTML and video in chats, and give wide tables more room.

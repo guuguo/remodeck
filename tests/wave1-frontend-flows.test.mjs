@@ -7,6 +7,9 @@ import { authorizeProfileWrite, apiTemplate, createAuthStatusPoller, isRemoteHos
 import { bindAccountApiForm, renderAccountApiFields } from "../public/account-api-form.js";
 import { createUsageTracker } from "../public/usage-tracker.js";
 import { buildProjectGroups } from "../public/project-board.js";
+import { composePromptWithAttachedFiles, formatByteSize } from "../public/image-attachment.js";
+import { formatPastedFileMarkdownLink } from "../public/markdown.js";
+import { uint8ArrayToBase64 } from "../public/voice-copilot.js";
 import { setLocale } from "../public/i18n.js";
 
 const source = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
@@ -20,13 +23,42 @@ function handlerSource(id, event) {
   let result = "";
   const walk = (node) => {
     if (!node || typeof node !== "object") return;
-    if (node.type === "CallExpression" && node.callee?.property?.name === "addEventListener" && node.callee.object?.callee?.name === "$" && node.callee.object.arguments[0]?.value === id && node.arguments[0]?.value === event) result = source.slice(node.arguments[1].start, node.arguments[1].end);
+    if (node.type === "CallExpression" && node.callee?.property?.name === "addEventListener" && node.arguments[0]?.value === event) {
+      const target = node.callee.object;
+      if (target.name === id || (target.callee?.name === "$" && target.arguments[0]?.value === id)) {
+        result = source.slice(node.arguments[1].start, node.arguments[1].end);
+      }
+    }
     for (const value of Object.values(node)) if (Array.isArray(value)) value.forEach(walk); else if (value?.type) walk(value);
   };
   walk(ast);
   assert.ok(result, `${id}:${event}`);
   return result;
 }
+test("MCP progress updates only the affected row and the open conversation", () => {
+  const state = { threads: [], activeThreadId: "" };
+  let lists = 0;
+  const details = [];
+  const handle = vm.runInNewContext(`${functionSource("syncThreadSummaryIntoList")}\n(${handlerSource("es", "provider_event")})`, {
+    state, refreshThreads: async () => { lists++; },
+    scheduleThreadListLiveRender() {}, scheduleActiveThreadReload: (id) => details.push(id),
+  });
+  const step = { provider: "web", threadId: "web:gemini:test", type: "item_completed", mcpAutoStep: true };
+  const send = (data) => handle({ data: JSON.stringify({ ...step, ...data }) });
+  send({ firstStep: true });
+  send({ firstStep: false });
+  assert.equal(lists, 1);
+  state.threads.push({ id: step.threadId, title: "自定义标题" });
+  send({ preview: "读取文件", updatedAt: 100 });
+  assert.equal(state.threads[0].preview, "读取文件");
+  assert.deepEqual(details, []);
+  state.activeThreadId = step.threadId;
+  send({ preview: "更新文件", updatedAt: 101 });
+  assert.deepEqual(details, [step.threadId]);
+  assert.deepEqual(state.threads[0], { id: step.threadId, title: "自定义标题", preview: "更新文件", updatedAt: 101 });
+  assert.equal(lists, 1);
+});
+
 function element() {
   return { value: "", hidden: false, disabled: false, checked: false, textContent: "", dataset: {}, classList: { add() {}, remove() {} } };
 }
@@ -304,6 +336,72 @@ test("inline first send remains visible when switching away from the sidebar pro
   assert.deepEqual(ui.snapshots.at(-1), ["codex:managed-demo:real"]);
 });
 
+function originalImageHarness(post) {
+  const ui = composerHarness(post);
+  Object.assign(ui.context, { composePromptWithAttachedFiles, formatPastedFileMarkdownLink, uint8ArrayToBase64, formatByteSize });
+  vm.runInContext([
+    source.match(/^const MAX_UPLOAD_SINGLE_BYTES = .*;/m)[0],
+    functionSource("uploadComposerFiles"),
+    functionSource("uploadOriginalImages"),
+  ].join("\n"), ui.context);
+  const sourceFile = new File([Uint8Array.of(137, 80, 78, 71, 0, 255)], "frame.png", { type: "image/png" });
+  ui.state.images = [{ name: "frame.jpg", dataUrl: "data:image/jpeg;base64,AA==", sourceFile }];
+  const toggle = vm.runInContext(`(${handlerSource("composerImages", "change")})`, ui.context);
+  toggle({ target: { closest: () => ({ dataset: { sendOriginal: "0" }, checked: true }) } });
+  return ui;
+}
+
+test("original image sends source bytes first, then only its path alongside inline images", async () => {
+  const requests = [];
+  const ui = originalImageHarness(async (path, payload) => {
+    requests.push({ path, payload });
+    return { files: [{ path: "/tmp/uploads/frame.png" }] };
+  });
+  ui.state.images.push({ name: "other.jpg", dataUrl: "data:image/jpeg;base64,AQ==" });
+  await ui.context.handleSend();
+  assert.deepEqual(requests.map((r) => r.path), ["api/thread/upload", "./api/thread/new"]);
+  const [file] = requests[0].payload.files;
+  assert.equal(file.name, "frame.png");
+  assert.equal(file.type, "image/png");
+  assert.equal(file.dataBase64, "iVBORwD/");
+  assert.equal(requests[1].payload.text, "检查示例项目\n\n[frame.png](file:///tmp/uploads/frame.png)");
+  assert.equal(requests[1].payload.images.length, 1);
+  assert.equal(requests[1].payload.images[0].name, "other.jpg");
+  assert.equal(ui.state.images.length, 0);
+});
+
+test("leaving during an original upload preserves the destination draft on success or failure", async () => {
+  for (const fail of [false, true]) {
+    const paths = [];
+    const ui = originalImageHarness(async (path) => {
+      paths.push(path);
+      ui.state.newThreadCwd = "/example/other";
+      ui.$("promptInput").value = "新草稿";
+      ui.state.images = [];
+      ui.state.attachedFiles = [{ path: "/example/other/file.txt" }];
+      if (fail) throw new Error("mock upload failure");
+      return { files: [{ path: "/tmp/uploads/frame.png" }] };
+    });
+    await ui.context.handleSend();
+    assert.deepEqual(paths, ["api/thread/upload"]);
+    assert.equal(ui.$("promptInput").value, "新草稿");
+    assert.equal(ui.state.images.length, 0);
+    assert.equal(ui.state.attachedFiles[0].path, "/example/other/file.txt");
+    assert.equal(ui.state.isSubmitting, false);
+  }
+});
+
+test("missing original path stops submission and keeps the original checked for retry", async () => {
+  const requests = [];
+  const ui = originalImageHarness(async (path) => { requests.push(path); return { files: [] }; });
+  ui.$("promptInput").value = "";
+  await ui.context.handleSend();
+  assert.deepEqual(requests, ["api/thread/upload"]);
+  assert.equal(ui.state.images[0].sendOriginal, true);
+  assert.equal(ui.state.images[0].sourceFile.name, "frame.png");
+  assert.equal(ui.state.isSubmitting, false);
+});
+
 test("inline failed first send removes the optimistic row and preserves the instruction, images and task for retry", async () => {
   const ui = composerHarness(async () => { throw new Error("mock unavailable"); });
   ui.state.images = [{ name: "demo.png", dataUrl: "data:image/png;base64,AA==" }];
@@ -480,4 +578,36 @@ test("conversation width defaults to constrained, persists toggles and respects 
   reload.button.click();
   assert.deepEqual(reload.events, ["bottom"]);
   assert.equal(mount(true).viewport["is-fit-width"], false);
+});
+
+test("original upload never follows account, provider or task switches in the same directory", async () => {
+  for (const change of ["profile", "provider", "task"]) {
+    const calls = [];
+    const ui = originalImageHarness(async (path) => {
+      calls.push(path);
+      if (change === "profile") ui.$("composerProfileSelect").value = "alt";
+      if (change === "provider") ui.$("composerProviderSelect").value = "claude";
+      if (change === "task") ui.state.newThreadTaskDraft = { taskId: "new-task" };
+      ui.$("promptInput").value = "另一个草稿";
+      return { files: [{ path: "/example/upload/image.png" }] };
+    });
+    await ui.context.handleSend();
+    assert.deepEqual(calls, ["api/thread/upload"]);
+    assert.equal(ui.$("promptInput").value, "另一个草稿");
+    assert.equal(ui.state.isSubmitting, false);
+  }
+});
+
+test("failed visual follow-up preserves composer text, image and file", async () => {
+  const ui = originalImageHarness();
+  ui.state.activeThreadId = "codex:default:demo";
+  ui.state.attachedFiles = [{ path: "/example/a.txt" }];
+  let sent;
+  ui.context.submitComposerRequest = async (_, request) => { sent = request.payload; throw new Error("mock failure"); };
+  await ui.context.handleSend({ overrideText: "面板追问", clearDraft: false });
+  assert.equal(sent.text, "面板追问");
+  assert.equal(sent.images.length, 0);
+  assert.equal(ui.$("promptInput").value, "检查示例项目");
+  assert.equal(ui.state.images[0].sendOriginal, true);
+  assert.equal(ui.state.attachedFiles[0].path, "/example/a.txt");
 });

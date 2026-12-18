@@ -1,6 +1,6 @@
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261216f";
-import { compactThreadSourceChip, providerVisualMeta } from "./instance-switcher.js?v=20261216f";
-import { escapeHtml } from "./markdown.js?v=20261216f";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261218d";
+import { compactThreadSourceChip, providerVisualMeta } from "./instance-switcher.js?v=20261218d";
+import { escapeHtml } from "./markdown.js?v=20261218d";
 
 export const SIDEBAR_STALE_PROJECT_AGE_SEC = 18 * 3600;
 export const SIDEBAR_STALE_THREAD_AGE_SEC = 12 * 3600;
@@ -146,8 +146,8 @@ export function resolveProjectGroupCollapsed(group, {
   autoExpandLiveCount = SIDEBAR_AUTO_EXPAND_LIVE_COUNT,
 } = {}) {
   if (!group) return false;
-  if (hasQuery) return false;
   if (collapsedGroups?.has?.(group.cwd)) return true;
+  if (hasQuery) return false;
   const pref = readSidebarFoldPref(sidebarFoldPrefs, group.cwd);
   if (isSidebarManualPrefActive(pref, nowMs, manualHoldMs)) {
     return pref.action === "collapse";

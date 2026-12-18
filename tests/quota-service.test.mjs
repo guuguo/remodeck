@@ -749,3 +749,49 @@ test("QuotaService ignores stale Cockpit cache when Antigravity daemon is unavai
   assert.equal(q.summaryText, "待连接");
   assert.equal(q.buckets.length, 0);
 });
+
+test("Claude only exposes fresh reset hints for the bound account, and Codex refresh skips other probes", async (t) => {
+  const root = await mkdtemp(join(os.tmpdir(), "ac-reset-hint-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const now = Date.now();
+  const calls = [];
+  const service = new QuotaService({
+    homeDir: root, cockpitDir: root, nowFn: () => now,
+    codexQuotaReader: async (p, { refresh }) => { if (refresh) calls.push(p.id); return null; },
+    claudeQuotaReader: async (p, { refresh }) => { if (refresh) calls.push(p.id); return null; },
+  });
+  const profiles = [
+    { provider: "claude", id: "work", home: root, installed: true, account: { accountUuid: "alice" } },
+    { provider: "codex", id: "first", installed: true },
+    { provider: "codex", id: "second", installed: true },
+  ];
+  for (const [override, shown] of [[{}, true], [{ accountUuid: "bob" }, false], [{ validUntil: now }, false], [{ holdsUnusedReset: false }, false]]) {
+    await writeFile(join(root, ".claude.json"), JSON.stringify({
+      oauthAccount: { accountUuid: "alice", emailAddress: "alice@example.com" },
+      unusedLimitResetStatusCache: { accountUuid: "alice", holdsUnusedReset: true, checkedAt: now - 1, validUntil: now + 60000, ...override },
+    }));
+    calls.length = 0;
+    const result = await service.collectAll(profiles, { refresh: "codex:second" });
+    assert.deepEqual(calls, ["second"]);
+    assert.equal(result.byKey["claude:work"].resetHintValidUntilMs, shown ? now + 60000 : undefined);
+  }
+  calls.length = 0;
+  await service.collectAll(profiles, { refresh: true });
+  assert.deepEqual(calls.sort(), ["first", "second", "work"]);
+});
+
+test("quota cache and pending reads do not follow a reused profile ID to a different home", async (t) => {
+  const root = await mkdtemp(join(os.tmpdir(), "ac-reset-binding-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const service = new QuotaService({
+    homeDir: root, cockpitDir: root,
+    codexQuotaReader: async (p) => ({
+      rateLimits: { primary: { usedPercent: 50, windowDurationMins: 300 } },
+      resetCreditsAvailable: p.home === join(root, "one") ? 2 : 0,
+    }),
+  });
+  const read = async (dir) => (await service.collectAll([{ provider: "codex", id: "work", installed: true, home: join(root, dir) }])).byKey["codex:work"].resetCreditsAvailable;
+  assert.deepEqual(await Promise.all([read("one"), read("two")]), [2, 0]);
+  assert.equal(await read("one"), 2);
+  assert.equal(await read("two"), 0);
+});

@@ -1923,6 +1923,19 @@ test("multi-instance public endpoint extraction, manual /api/profile/probe, and 
   assert.equal(disabledAlt?.health?.disabled, true);
   assert.equal(disabledAlt?.health?.alias, "工作号");
 
+  const disabledRow = renderInstanceManagerListHtml([disabledAlt], { provider: "claude" });
+  assert.match(disabledRow, /data-toggle-disable-profile="alt" data-profile-provider="claude" data-next-disabled="0">重新启用</);
+  const enableRes = await fetch(`${srv.url}/api/profile/meta`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "claude", profileId: "alt", disabled: false }),
+  });
+  assert.equal(enableRes.status, 200);
+  const enabledAlt = (await enableRes.json()).profiles.find((p) => p.key === "claude:alt");
+  assert.equal(enabledAlt.health.disabled, false);
+  assert.equal(enabledAlt.health.alias, "工作号");
+  assert.doesNotMatch(renderInstanceManagerListHtml([enabledAlt], { provider: "claude" }), /data-toggle-disable-profile/);
+
   // Probe ping sessions must never pollute /api/threads list.
   const threadsRes = await fetch(`${srv.url}/api/threads`);
   const threadsJson = await threadsRes.json();
@@ -2974,6 +2987,8 @@ test("sidebar auto-expands busy projects, collapses idle ones with manual-expand
   const expiredTtlPrefs = { "/tmp/idle-recent-proj": { action: "expand", updatedAt: nowMs - 31 * 60 * 1000 } };
   assert.equal(resolveProjectGroupCollapsed(idleGroup, { sidebarFoldPrefs: withinTtlPrefs, nowMs }), false);
   assert.equal(resolveProjectGroupCollapsed(idleGroup, { sidebarFoldPrefs: expiredTtlPrefs, nowMs }), true);
+  assert.equal(resolveProjectGroupCollapsed(idleGroup, { hasQuery: true, nowMs }), false);
+  assert.equal(resolveProjectGroupCollapsed(idleGroup, { hasQuery: true, collapsedGroups: new Set([idleGroup.cwd]), nowMs }), true);
 
   // Expanding stale projects + manually clicking into an all-stale project guarantees min 2 fallback threads
   const openedStaleHtml = renderSidebarThreadListHtml(groups, {
@@ -6074,6 +6089,10 @@ test("renderMarkdown and mermaid-renderer render Mermaid diagrams with streaming
   assert.match(closedHtml, />Mermaid · 流程图</);
   assert.match(closedHtml, /data-mermaid-toggle="1"/);
   assert.match(closedHtml, /data-mermaid-zoom="1" hidden/);
+  assert.match(closedHtml, /data-mermaid-theme-select.*value="".*value="light".*value="dark"/);
+  assert.match(closedHtml, /data-mermaid-export="copy"/);
+  assert.match(closedHtml, /data-mermaid-export="download"/);
+  assert.match(closedHtml, /data-copy-code/);
   assert.match(closedHtml, /<pre class="md-pre md-mermaid-source" data-lang="mermaid" hidden>/);
   assert.equal(closedHtml.includes("<script>"), false);
   assert.equal(closedHtml.includes("&lt;script&gt;"), true);
@@ -6087,7 +6106,8 @@ test("renderMarkdown and mermaid-renderer render Mermaid diagrams with streaming
 
   // Hydration with mock mermaidRuntime + lightweight DOM stub
   const makeBlock = (codeText, { state = "pending", view = "diagram" } = {}) => {
-    const stageEl = { innerHTML: "", hidden: view === "source" };
+    const stageEl = { innerHTML: "", hidden: view === "source", querySelectorAll: () => [] };
+    const themeSelect = { value: "" };
     const sourceEl = { hidden: view !== "source" };
     const errorEl = { hidden: true, textContent: "" };
     const toggleBtn = { hidden: state === "streaming", disabled: false, textContent: view === "source" ? "图表" : "源码", attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
@@ -6101,7 +6121,10 @@ test("renderMarkdown and mermaid-renderer render Mermaid diagrams with streaming
       _error: errorEl,
       _toggle: toggleBtn,
       _zoom: zoomBtn,
+      matches: (sel) => sel === "[data-mermaid-block]",
+      querySelectorAll: () => [],
       querySelector(sel) {
+        if (sel === "[data-mermaid-theme-select]") return themeSelect;
         if (sel === "[data-mermaid-stage]") return stageEl;
         if (sel === "pre.md-mermaid-source") return sourceEl;
         if (sel === "[data-mermaid-error]") return errorEl;
@@ -6160,6 +6183,19 @@ test("renderMarkdown and mermaid-renderer render Mermaid diagrams with streaming
   assert.equal(sumLight.rendered, 1);
   assert.equal(bGood.dataset.mermaidTheme, "light");
   assert.match(bGood._stage.innerHTML, /data-theme="default"/);
+
+  // Select a theme for just one chart, including when both copies share a cache key.
+  const picker = bGood.querySelector("[data-mermaid-theme-select]");
+  picker.value = "dark";
+  await hydrateMermaidBlocks(bGood, { theme: "light", mermaidRuntime: mockRuntime });
+  assert.equal(bGood.dataset.mermaidTheme, "dark");
+  const pair = { querySelectorAll: () => [bGood, bGoodDup] };
+  await hydrateMermaidBlocks(pair, { theme: "light", forceThemeSync: true, mermaidRuntime: mockRuntime });
+  assert.equal(bGood.dataset.mermaidTheme, "dark");
+  assert.equal(bGoodDup.dataset.mermaidTheme, "light");
+  picker.value = "";
+  await hydrateMermaidBlocks(bGood, { theme: "light", mermaidRuntime: mockRuntime });
+  assert.equal(bGood.dataset.mermaidTheme, "light");
 });
 
 test("release-notes UI renders multi-dimensional version tabs, category filters, and concise copy without emojis", async () => {

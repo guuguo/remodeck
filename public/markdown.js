@@ -1,8 +1,8 @@
-import { t } from "./i18n.js?v=20261216f";
-import { isVisualCodeLang, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261216f";
-import { iconSvg, providerIconSvg } from "./icons.js?v=20261216f";
-import { extractCodexGoalContext } from "./codex-goal-context.js?v=20261216f";
-import { extractCodexSkillContexts } from "./codex-skill-context.js?v=20261216f";
+import { t } from "./i18n.js?v=20261218d";
+import { isVisualCodeLang, renderVisualCodeFenceHtml } from "./visual-stage.js?v=20261218d";
+import { iconSvg, providerIconSvg } from "./icons.js?v=20261218d";
+import { extractCodexGoalContext } from "./codex-goal-context.js?v=20261218d";
+import { extractCodexSkillContexts } from "./codex-skill-context.js?v=20261218d";
 
 export function escapeHtml(value) {
   return String(value ?? "")
@@ -11,6 +11,12 @@ export function escapeHtml(value) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+export function renderHtmlPreviewFrame(content) {
+  const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'";
+  const srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${content}`;
+  return `<iframe class="html-preview-frame" title="HTML · ${t("预览")}" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" srcdoc="${escapeHtml(srcdoc)}"></iframe>`;
 }
 
 function sanitizeHref(rawHref) {
@@ -741,14 +747,32 @@ export function renderMarkdown(source, { depth = 0, threadId = "", deferImages =
         const initialState = closed ? "pending" : "streaming";
         const initialView = closed ? "diagram" : "source";
         html.push(
-          `<div class="md-code-block md-mermaid-block" data-mermaid-block="1" data-mermaid-state="${initialState}" data-mermaid-view="${initialView}"><div class="md-code-head md-mermaid-head"><span class="md-code-lang md-mermaid-lang">Mermaid${escapeHtml(typeSuffix)}</span><div class="md-mermaid-actions"><button type="button" class="md-copy-btn md-mermaid-btn" data-mermaid-toggle="1" aria-pressed="${closed ? "false" : "true"}"${closed ? "" : " hidden"} title="切换图表与源码">${closed ? "源码" : "图表"}</button><button type="button" class="md-copy-btn md-mermaid-btn" data-mermaid-zoom="1" hidden title="全屏缩放查看">放大</button><button type="button" class="md-copy-btn" data-copy-code title="复制代码">复制</button></div></div><div class="md-mermaid-stage" data-mermaid-stage${closed ? "" : " hidden"}>${closed ? '<div class="md-mermaid-placeholder">正在渲染图表…</div>' : ""}</div><div class="md-mermaid-error" data-mermaid-error hidden></div><pre class="md-pre md-mermaid-source" data-lang="mermaid"${closed ? " hidden" : ""}><code>${escapeHtml(codeText)}</code></pre></div>`,
+          `<div class="md-code-block md-mermaid-block" data-mermaid-block="1" data-mermaid-state="${initialState}" data-mermaid-view="${initialView}">`,
+          `<div class="md-code-head md-mermaid-head">`,
+          `<span class="md-code-lang md-mermaid-lang">Mermaid${escapeHtml(typeSuffix)}</span>`,
+          `<select class="md-copy-btn md-mermaid-theme" data-mermaid-theme-select aria-label="${t("图表主题")}" title="${t("图表主题")}">`,
+          `<option value="">${t("跟随页面")}</option>`,
+          `<option value="light">${t("日间")}</option>`,
+          `<option value="dark">${t("深色")}</option>`,
+          `</select>`,
+          `<div class="md-mermaid-actions">`,
+          `<button type="button" class="md-copy-btn md-mermaid-btn" data-mermaid-toggle="1" aria-pressed="${closed ? "false" : "true"}"${closed ? "" : " hidden"} title="切换图表与源码">${closed ? "源码" : "图表"}</button>`,
+          `<button type="button" class="md-copy-btn md-mermaid-btn" data-mermaid-zoom="1" hidden title="全屏缩放查看">放大</button>`,
+          `<button type="button" class="md-copy-btn" data-mermaid-export="copy">${t("复制图片")}</button>`,
+          `<button type="button" class="md-copy-btn" data-mermaid-export="download">${t("下载图片")}</button>`,
+          `<button type="button" class="md-copy-btn" data-copy-code title="复制代码">${t("复制源码")}</button>`,
+          `</div></div>`,
+          `<div class="md-mermaid-stage" data-mermaid-stage${closed ? "" : " hidden"}>${closed ? '<div class="md-mermaid-placeholder">正在渲染图表…</div>' : ""}</div>`,
+          `<div class="md-mermaid-error" data-mermaid-error hidden></div>`,
+          `<pre class="md-pre md-mermaid-source" data-lang="mermaid"${closed ? " hidden" : ""}><code>${escapeHtml(codeText)}</code></pre></div>`,
         );
         continue;
       }
-      const previewButton = closed && /^html?$/i.test(codeLang)
-        ? `<button type="button" class="md-copy-btn" data-preview-html aria-pressed="false">${t("预览")}</button>` : "";
+      const htmlPreview = closed && /^html?$/i.test(codeLang);
+      const previewButton = htmlPreview
+        ? `<button type="button" class="md-copy-btn" data-preview-html aria-pressed="true">${t("源码")}</button>` : "";
       html.push(
-        `<div class="md-code-block"><div class="md-code-head"><span class="md-code-lang">${escapeHtml(codeLang || "text")}</span>${previewButton}<button type="button" class="md-copy-btn" data-copy-code title="复制代码">复制</button></div><pre class="md-pre" data-lang="${escapeHtml(codeLang)}"><code>${escapeHtml(codeText)}</code></pre></div>`,
+        `<div class="md-code-block"><div class="md-code-head"><span class="md-code-lang">${escapeHtml(codeLang || "text")}</span>${previewButton}<button type="button" class="md-copy-btn" data-copy-code title="复制代码">复制</button></div>${htmlPreview ? renderHtmlPreviewFrame(codeText) : ""}<pre class="md-pre" data-lang="${escapeHtml(codeLang)}"${htmlPreview ? " hidden" : ""}><code>${escapeHtml(codeText)}</code></pre></div>`,
       );
       continue;
     }
@@ -1347,6 +1371,7 @@ function extractClientFilesMentionedHeader(text = "") {
 
 function cleanUserBubbleText(value) {
   let working = String(value || "").replace(/\r\n?/g, "\n");
+  working = working.replace(/\n+\s*---\s*\n+\[(?:共享记忆|任务\s|视觉展台)\][\s\S]*$/, "");
   if (/<(?:USER_REQUEST|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|environment_context|system-reminder|skills_instructions|multi_agent_)\b/i.test(working)) {
     const matched = working.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
     const base = matched ? matched[1] : working;

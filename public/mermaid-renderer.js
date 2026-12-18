@@ -1,4 +1,4 @@
-import { apiUrl } from "./api-client.js?v=20261216f";
+import { apiUrl } from "./api-client.js?v=20261218d";
 
 const MAX_SVG_CACHE = 120;
 const svgCache = new Map();
@@ -66,6 +66,10 @@ export function buildMermaidInitConfig(theme = "dark") {
     themeVariables: isLight
       ? {
           background: "transparent",
+          mainBkg: "#eff6ff",
+          nodeBorder: "#7295c6",
+          nodeTextColor: "#142944",
+          edgeLabelBackground: "#e8eff8",
           fontSize: "13px",
           primaryColor: "#eff6ff",
           primaryBorderColor: "#93c5fd",
@@ -76,6 +80,10 @@ export function buildMermaidInitConfig(theme = "dark") {
         }
       : {
           background: "transparent",
+          mainBkg: "#172438",
+          nodeBorder: "#6387b7",
+          nodeTextColor: "#e6edf3",
+          edgeLabelBackground: "#25354a",
           fontSize: "13px",
           primaryColor: "#172438",
           primaryBorderColor: "#4c8dff",
@@ -157,6 +165,34 @@ export async function loadMermaidLibrary() {
   return loadLibraryPromise;
 }
 
+function relativeLuminance(color) {
+  const rgb = /^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/.exec(color);
+  if (!rgb) return null;
+  const [r, g, b] = rgb.slice(1).map((channel) => {
+    const c = Number(channel) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+// Mermaid style/classDef can override a node's fill without changing its label.
+// Write corrections onto the SVG itself so zoom and PNG export inherit them.
+function improveNodeContrast(stage) {
+  const changes = [];
+  for (const node of stage.querySelectorAll("g.node")) {
+    const shape = node.querySelector(".label-container, :scope > :is(rect, polygon, circle, ellipse, path)");
+    const bg = shape && relativeLuminance(getComputedStyle(shape).fill);
+    if (bg == null) continue;
+    for (const label of node.querySelectorAll(".nodeLabel, .nodeLabel p, .label text, .label tspan")) {
+      const property = label.ownerSVGElement ? "fill" : "color";
+      const fg = relativeLuminance(getComputedStyle(label)[property]);
+      if (fg == null || (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05) >= 4.5) continue;
+      changes.push({ label, property, color: (bg + 0.05) / 0.05 >= 4.5 ? "#000" : "#fff" });
+    }
+  }
+  for (const { label, property, color } of changes) label.style.setProperty(property, color, "important");
+}
+
 function applyRenderedSvg(block, svg, theme, bindFunctions = null) {
   if (!block || block.isConnected === false) return;
   const stage = block.querySelector("[data-mermaid-stage]");
@@ -169,6 +205,7 @@ function applyRenderedSvg(block, svg, theme, bindFunctions = null) {
   if (stage) {
     stage.innerHTML = svg;
     stage.hidden = showSource;
+    improveNodeContrast(stage);
     if (typeof bindFunctions === "function" && !showSource) {
       try {
         bindFunctions(stage);
@@ -253,14 +290,15 @@ export async function hydrateMermaidBlocks(
   const summary = { rendered: 0, cached: 0, errors: 0, skipped: 0 };
   if (!root || typeof root.querySelectorAll !== "function") return summary;
 
-  const blocks = Array.from(root.querySelectorAll("[data-mermaid-block]"));
+  const blocks = root.matches?.("[data-mermaid-block]") ? [root] : root.querySelectorAll("[data-mermaid-block]");
   if (!blocks.length) return summary;
 
-  const currentTheme = theme
+  const themeFor = (block) => block.querySelector("[data-mermaid-theme-select]")?.value || theme
     || (typeof document !== "undefined" && document?.documentElement?.dataset?.theme === "light" ? "light" : "dark");
 
   const work = [];
   for (const block of blocks) {
+    const currentTheme = themeFor(block);
     const state = block.dataset?.mermaidState || "";
     const prevTheme = block.dataset?.mermaidTheme || "";
     if (state === "streaming") {
@@ -288,7 +326,7 @@ export async function hydrateMermaidBlocks(
       summary.cached += 1;
       continue;
     }
-    work.push({ block, source, cacheKey });
+    work.push({ block, source, cacheKey, currentTheme });
   }
 
   if (!work.length) return summary;
@@ -298,13 +336,14 @@ export async function hydrateMermaidBlocks(
     lib = mermaidRuntime || await loadMermaidLibrary();
   } catch (loadError) {
     for (const item of work) {
-      applyErrorFallback(item.block, loadError, currentTheme);
+      applyErrorFallback(item.block, loadError, item.currentTheme);
       summary.errors += 1;
     }
     return summary;
   }
 
   for (const item of work) {
+    const { currentTheme } = item;
     if (item.block.isConnected === false) {
       summary.skipped += 1;
       continue;
@@ -312,14 +351,47 @@ export async function hydrateMermaidBlocks(
     try {
       const { svg, bindFunctions } = await renderWithQueue(lib, item.source, currentTheme);
       setCachedSvg(item.cacheKey, svg);
+      if (themeFor(item.block) !== currentTheme) continue;
       applyRenderedSvg(item.block, svg, currentTheme, bindFunctions);
       summary.rendered += 1;
     } catch (renderError) {
+      if (themeFor(item.block) !== currentTheme) continue;
       applyErrorFallback(item.block, renderError, currentTheme);
       summary.errors += 1;
     }
   }
   return summary;
+}
+
+export async function renderMermaidPng(svg) {
+  const box = svg.viewBox.baseVal;
+  const width = box.width || svg.width.baseVal.value;
+  const height = box.height || svg.height.baseVal.value;
+  if (!(width > 0 && height > 0)) throw new Error("无法读取图表尺寸");
+
+  // Use the diagram's own dimensions even when its container scrolls or is hidden.
+  const scale = Math.min(2, 8192 / Math.max(width, height), Math.sqrt(16_000_000 / (width * height)));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(width * scale);
+  canvas.height = Math.ceil(height * scale);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = getComputedStyle(svg.closest("[data-mermaid-stage]")).backgroundColor;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const clone = svg.cloneNode(true);
+  clone.style.removeProperty("max-width");
+  clone.setAttribute("width", String(canvas.width));
+  clone.setAttribute("height", String(canvas.height));
+  // Preserve XHTML namespaces in Mermaid's foreignObject labels. A blob URL
+  // for this SVG would taint the canvas in Chromium.
+  const xml = new window.XMLSerializer().serializeToString(clone);
+  const image = new Image();
+  image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+  await image.decode();
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("PNG 生成失败")), "image/png");
+  });
 }
 
 function parseSvgNumericAttr(attrs = "", attrName = "") {

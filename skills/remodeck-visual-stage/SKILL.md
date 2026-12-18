@@ -38,11 +38,12 @@ description: Render rich interactive visual cards, dashboards, SVG charts, table
 ```
 ```
 
-## 支持的 6 类通用原语（`type`）
+## 支持的 7 类通用原语（`type`）
 
-1. **`metrics`（指标卡网格）**：`items: [{ label, value, delta?, hint?, tone?: "good" | "warn" | "urgent" | "accent" }]`。
+1. **`metrics`（指标卡网格）**：`items: [{ label, value, unit?, delta?, hint?, tone?: "good" | "warn" | "urgent" | "accent" }]`。
 2. **`chart`（矢量 SVG 图表）**：`chartType: "donut" | "hbar" | "line"`，`heading?`，`unit?`，`items: [{ label, value, color? }]`。
 3. **`table`（对齐数据表）**：`heading?`，`columns: ["列1", "列2"]`，`rows: [["值1", "值2"]]`。
 4. **`media`（本地工作区音视频/图片直览）**：`items: [{ kind: "video" | "audio" | "image", title, path: "相对或绝对路径", cwd: "项目根目录" }]`（自动走 RemoDeck 安全文件预览流，视频支持按需压缩流式播放）。
-5. **`panel`（快捷追问/派单动作面板）**：`heading?`，`description?`，`actions: [{ label, prompt, primary?: true }]`。
-6. **`html`（零源沙箱自定义画布）**：`heading?`，`height?: 320`，`html: "<!doctype html>..."`（运行于 `sandbox="allow-scripts"` 零权限沙箱 iframe，适合自定义 SVG/Canvas 动效或特殊布局预览）。
+5. **`files`（源码与文档交互预览卡）**：`heading?`，`items: [{ path: "相对路径#L行号", cwd?: "项目根目录", label?, detail?, badge?: "已修改" | "#L42", tone?: "good" | "accent" }]`（点击卡片直接弹出本地源码预览并定位到行，替代纯文本文件列表罗列）。
+6. **`panel`（快捷追问/派单动作面板）**：`heading?`，`description?`，`actions: [{ label, prompt, primary?: true }]`。
+7. **`html`（零源沙箱自定义画布）**：`heading?`，`height?: 320`，`html: "<!doctype html>..."`（运行于 `sandbox="allow-scripts"` 零权限沙箱 iframe，适合自定义 SVG/Canvas 动效或特殊布局预览）。
